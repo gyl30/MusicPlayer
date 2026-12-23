@@ -192,7 +192,7 @@ void player_window::setup_ui()
     }
     row->addStretch();
     volume_icon_ = new QLabel(controls);
-    volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(14, 14));
+    volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(QSize(14, 14), devicePixelRatioF()));
     volume_icon_->setToolTip("音量");
     row->addWidget(volume_icon_);
     volume_meter_ = new volume_meter(controls);
@@ -458,7 +458,8 @@ void player_window::refresh_cover_art()
 {
     if (cover_pixmap_.isNull())
     {
-        cover_art_label_->setPixmap(themed_icon(":/icons/song.svg").pixmap(32, 32));
+        const int side = cover_art_label_->width() * 2 / 5;
+        cover_art_label_->setPixmap(themed_icon(":/icons/song.svg").pixmap(QSize(side, side), devicePixelRatioF()));
         return;
     }
     const qreal ratio = devicePixelRatioF();
@@ -483,7 +484,8 @@ void player_window::changeEvent(QEvent* event)
     // 标签上的图标是固定位图，主题切换后按新主题重新生成。
     if (event->type() == QEvent::StyleChange && volume_icon_ != nullptr)
     {
-        volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(14, 14));
+        volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(QSize(14, 14), devicePixelRatioF()));
+        if (cover_pixmap_.isNull()) refresh_cover_art();
     }
 }
 

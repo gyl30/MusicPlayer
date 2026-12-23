@@ -1,10 +1,19 @@
 #include <QApplication>
 #include <QPainter>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QWidget>
 
 #include "song_delegate.h"
+#include "themed_icon.h"
 
-song_delegate::song_delegate(rows layout, QObject* parent) : QStyledItemDelegate(parent), layout_(layout) {}
+song_delegate::song_delegate(rows layout, QObject* parent)
+    : QStyledItemDelegate(parent),
+      layout_(layout),
+      collapsed_icon_(themed_icon(":/icons/chevron-right.svg")),
+      expanded_icon_(themed_icon(":/icons/chevron-down.svg"))
+{
+}
 
 QSize song_delegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& /*index*/) const
 {
@@ -14,36 +23,70 @@ QSize song_delegate::sizeHint(const QStyleOptionViewItem& option, const QModelIn
 void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
     painter->save();
+    const bool dark = qApp->property("darkMode").toBool();
+    const QColor accent(dark ? "#74B6FF" : "#0D5DBC");
     const bool song = layout_ == rows::all_songs || index.parent().isValid();
+    const bool first_column = index.column() == 0;
     const bool playing = song && index.siblingAtColumn(0).data(kPlayingRole).toBool();
     const bool selected = option.state & QStyle::State_Selected;
     const bool hovered = option.state & QStyle::State_MouseOver;
-    const bool dark = qApp->property("darkMode").toBool();
-    if (playing || selected || hovered)
-        painter->fillRect(option.rect, playing ? QColor(dark ? "#304D6C" : "#E4F0FF")
-                                                  : selected ? QColor(dark ? "#30445F" : "#E1E7F0")
-                                                             : QColor(dark ? "#29394D" : "#EEF3FA"));
+
+    // 首列连同左侧缩进区一起绘制，整行只有一种底色。
+    QRect row = option.rect;
+    if (first_column) row.setLeft(0);
+    if (selected)
+        painter->fillRect(row, QColor(dark ? "#30445F" : "#D5E1F0"));
+    else if (playing)
+        painter->fillRect(row, QColor(dark ? "#1F3A58" : "#E4F0FF"));
+    else if (hovered)
+        painter->fillRect(row, QColor(dark ? "#223042" : "#EEF3FA"));
+    if (song)
+    {
+        painter->setPen(QColor(dark ? "#3B4C61" : "#E8EDF5"));
+        painter->drawLine(row.bottomLeft(), row.bottomRight());
+    }
+    // 不用 setAllColumnsShowFocus：Fusion 会在整行上叠加自己的渐变和边框。
+    const auto* view = qobject_cast<const QTreeWidget*>(option.widget);
+    if (view != nullptr && view->hasFocus() && view->currentIndex().siblingAtColumn(index.column()) == index)
+    {
+        painter->setPen(accent);
+        painter->drawLine(row.bottomLeft(), row.bottomRight());
+    }
+    if (playing && first_column) painter->fillRect(QRect(row.topLeft(), QSize(3, row.height())), accent);
+
+    QRect text = option.rect.adjusted(4, 0, -12, 0);
+    if (first_column) text.setLeft(layout_ == rows::all_songs ? 10 : kGroupArrowWidth);
+    if (first_column && !song && index.model()->hasChildren(index))
+    {
+        QRect arrow(0, 0, 18, 18);
+        arrow.moveCenter(QRect(0, row.top(), kGroupArrowWidth, row.height()).center());
+        (option.state & QStyle::State_Open ? expanded_icon_ : collapsed_icon_).paint(painter, arrow);
+    }
+
     QFont font = option.font;
     font.setPointSize(option.widget != nullptr && option.widget->width() >= 460 ? 11 : 10);
     font.setBold(playing || !song);
     painter->setFont(font);
-    painter->setPen(playing ? QColor(dark ? "#74B6FF" : "#1478E8")
-                            : song && index.column() == 0 ? QColor(dark ? "#E6EDF7" : "#26364E")
-                                                          : QColor(dark ? "#A2B2C7" : "#64758D"));
-    QRect text = option.rect.adjusted(4, 0, -12, 0);
+    painter->setPen(playing ? accent
+                            : song && first_column ? QColor(dark ? "#E6EDF7" : "#26364E")
+                                                   : QColor(dark ? "#A2B2C7" : "#526279"));
     painter->drawText(text, Qt::AlignVCenter | (index.column() == 1 ? Qt::AlignRight : Qt::AlignLeft),
                       painter->fontMetrics().elidedText(index.data().toString(), Qt::ElideRight, text.width()));
-    if (song)
-    {
-        painter->setPen(QColor(dark ? "#3B4C61" : "#E8EDF5"));
-        painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
-    }
-    if (option.state & QStyle::State_HasFocus)
-    {
-        painter->setPen(QPen(QColor(dark ? "#83ACD8" : "#7899C2"), 1, Qt::DotLine));
-        painter->drawLine(option.rect.bottomLeft(), option.rect.bottomRight());
-    }
     painter->restore();
+}
+
+void update_duration_column_width(QTreeWidget* tree)
+{
+    QFont duration_font = tree->font();
+    duration_font.setPointSize(11);
+    duration_font.setBold(true);
+    const QFontMetrics metrics(duration_font);
+    int text_width = metrics.horizontalAdvance(QStringLiteral("--:--"));
+    for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it)
+    {
+        text_width = qMax(text_width, metrics.horizontalAdvance((*it)->text(1)));
+    }
+    tree->setColumnWidth(1, qMax(text_width + 24, 64));
 }
 
 QString normalize_display_text(const QString& text)

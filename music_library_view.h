@@ -4,6 +4,8 @@
 #include <QSet>
 #include <QTreeWidget>
 
+class QPushButton;
+class list_empty_hint;
 class playlist_manager;
 class song_delegate;
 
@@ -19,6 +21,11 @@ class music_library_view : public QTreeWidget
     // 选中并聚焦第一首未被过滤的歌曲，分组时会展开它所在的分组。
     void focus_first_match();
 
+    // 按当前显示顺序列出所有歌曲（忽略搜索过滤），数据有变化时先刷新。
+    QStringList song_paths();
+    // 标记正在播放的歌曲，空路径清除标记；刷新后保持。
+    void set_playing_path(const QString& file_path);
+
     enum class grouping
     {
         none,
@@ -33,19 +40,26 @@ class music_library_view : public QTreeWidget
     void on_cleanup_invalid_action();
 
    signals:
+    // 空音乐库中点击了“添加音乐”，button 用于定位菜单。
+    void add_requested(QPushButton* button);
     void play_requested(const QString& file_path);
 
    protected:
     void showEvent(QShowEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
    private:
     void refresh();
     void refresh_when_visible();
+    void update_empty_hint();
     void show_context_menu(const QPoint& position);
     [[nodiscard]] QStringList selected_paths() const;
 
     playlist_manager* manager_ = nullptr;
     song_delegate* delegate_ = nullptr;
+    list_empty_hint* empty_hint_ = nullptr;
+    QString playing_path_;
+    int row_height_ = 0;
     grouping grouping_ = grouping::none;
     // 用户折叠的分组名称，刷新后保持折叠。
     QSet<QString> collapsed_groups_;

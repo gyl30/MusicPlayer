@@ -6,8 +6,11 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QShortcut>
+#include <QTreeWidgetItemIterator>
 #include <algorithm>
 
+#include "confirm_dialog.h"
+#include "list_empty_hint.h"
 #include "music_library_view.h"
 #include "playlist_manager.h"
 #include "song_delegate.h"
@@ -24,7 +27,6 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     setItemDelegate(delegate_);
     setUniformRowHeights(true);
     setMouseTracking(true);
-    setAllColumnsShowFocus(true);
     setRootIsDecorated(false);
     setIndentation(0);
     setExpandsOnDoubleClick(false);
@@ -37,6 +39,8 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     setFrameShape(QFrame::NoFrame);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setContextMenuPolicy(Qt::CustomContextMenu);
+    empty_hint_ = new list_empty_hint(this);
+    connect(empty_hint_, &list_empty_hint::action_clicked, this, &music_library_view::add_requested);
 
     connect(this, &QTreeWidget::customContextMenuRequested, this, &music_library_view::show_context_menu);
     // 分组节点单击展开或折叠，歌曲双击或回车播放。
@@ -96,10 +100,48 @@ void music_library_view::set_grouping(grouping mode)
     refresh();
 }
 
+QStringList music_library_view::song_paths()
+{
+    if (dirty_) refresh();
+    QStringList paths;
+    for (int i = 0; i < topLevelItemCount(); ++i)
+    {
+        const QTreeWidgetItem* top = topLevelItem(i);
+        if (top->childCount() == 0) paths.append(top->data(0, Qt::UserRole).toString());
+        for (int j = 0; j < top->childCount(); ++j) paths.append(top->child(j)->data(0, Qt::UserRole).toString());
+    }
+    return paths;
+}
+
+void music_library_view::set_playing_path(const QString& file_path)
+{
+    if (playing_path_ == file_path) return;
+    playing_path_ = file_path;
+    for (QTreeWidgetItemIterator it(this, QTreeWidgetItemIterator::NoChildren); *it != nullptr; ++it)
+    {
+        const bool playing = (*it)->data(0, Qt::UserRole).toString() == playing_path_;
+        if ((*it)->data(0, kPlayingRole).toBool() != playing) (*it)->setData(0, kPlayingRole, playing);
+    }
+    // 标记只存在第 0 列，时长列的高亮需要一并重绘。
+    viewport()->update();
+}
+
 void music_library_view::showEvent(QShowEvent* event)
 {
     QTreeWidget::showEvent(event);
     if (dirty_) refresh();
+}
+
+void music_library_view::resizeEvent(QResizeEvent* event)
+{
+    QTreeWidget::resizeEvent(event);
+    // 行高随视图宽度变化，视图会缓存行高，变化时需要重新布局。
+    QStyleOptionViewItem option;
+    option.widget = this;
+    const int row_height = delegate_->sizeHint(option, {}).height();
+    if (row_height == row_height_) return;
+    row_height_ = row_height;
+    doItemsLayout();
 }
 
 void music_library_view::refresh_when_visible()
@@ -151,6 +193,7 @@ void music_library_view::refresh()
         item->setText(1, available ? format_duration_ms(song.duration_ms) : QStringLiteral("失效"));
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         item->setData(0, Qt::UserRole, song.file_path);
+        item->setData(0, kPlayingRole, song.file_path == playing_path_);
         item->setData(0, kSearchTextRole, QStringList{song.file_name, song.title, song.artist, song.album}.join('\n'));
         QStringList tip{song.file_path};
         if (!song.title.isEmpty()) tip.append(QString("标题：%1").arg(song.title));
@@ -186,6 +229,7 @@ void music_library_view::refresh()
         }
     }
     addTopLevelItems(rows);
+    update_duration_column_width(this);
 
     for (int i = 0; i < topLevelItemCount(); ++i)
     {
@@ -227,6 +271,25 @@ void music_library_view::set_filter(const QString& keyword)
         }
         top->setHidden(!any_visible);
     }
+    update_empty_hint();
+}
+
+void music_library_view::update_empty_hint()
+{
+    if (topLevelItemCount() == 0)
+    {
+        empty_hint_->show_message("音乐库还是空的，添加音乐后会显示在这里", "添加音乐");
+        return;
+    }
+    for (int i = 0; i < topLevelItemCount(); ++i)
+    {
+        if (!topLevelItem(i)->isHidden())
+        {
+            empty_hint_->hide();
+            return;
+        }
+    }
+    empty_hint_->show_no_match(filter_);
 }
 
 void music_library_view::focus_first_match()
@@ -331,9 +394,8 @@ void music_library_view::on_delete_action()
     {
         return;
     }
-    const auto answer = QMessageBox::question(this, "从音乐库删除",
-        QString("从音乐库删除所选的 %1 首歌曲？\n这些歌曲也会从所有歌单中移除，音乐文件本身不会被删除。").arg(paths.size()));
-    if (answer != QMessageBox::Yes)
+    if (!confirm_action(this, "从音乐库删除",
+            QString("从音乐库删除所选的 %1 首歌曲？\n这些歌曲也会从所有歌单中移除，音乐文件本身不会被删除。").arg(paths.size()), "删除"))
     {
         return;
     }
@@ -355,9 +417,8 @@ void music_library_view::on_cleanup_invalid_action()
         QMessageBox::information(this, "清理失效文件", "音乐库中没有失效的文件。");
         return;
     }
-    const auto answer = QMessageBox::question(this, "清理失效文件",
-        QString("音乐库中有 %1 个文件已不存在或无法访问，是否从音乐库和所有歌单中移除？").arg(missing.size()));
-    if (answer != QMessageBox::Yes)
+    if (!confirm_action(this, "清理失效文件",
+            QString("音乐库中有 %1 个文件已不存在或无法访问，是否从音乐库和所有歌单中移除？").arg(missing.size()), "移除"))
     {
         return;
     }

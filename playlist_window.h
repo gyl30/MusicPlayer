@@ -18,6 +18,7 @@ class QPushButton;
 class QLineEdit;
 class QStackedWidget;
 class music_library_view;
+class list_empty_hint;
 
 class playback_controller;
 class playlist_manager;
@@ -113,6 +114,13 @@ class playlist_window : public QMainWindow
     // 让用户选择文件夹并返回其中（含子文件夹）的音频文件；取消或没有音频文件时为空。
     QStringList choose_folder_audio_files();
     void play_library_song(const QString& file_path);
+    // 按音乐库显示顺序（随机模式下打乱，以 file_path 开头）建立播放队列。
+    void build_library_queue(const QString& file_path);
+    void play_library_entry(int index, qint64 restore_position_ms = 0);
+    bool step_library_queue(int step);
+    void open_search();
+    void close_search();
+    void update_empty_hint();
     [[nodiscard]] bool library_page_active() const;
     QList<int> selected_song_indices(QTreeWidgetItem*& playlist_item) const;
     // position 为目标歌单中的插入位置，-1 表示追加到末尾。
@@ -136,6 +144,7 @@ class playlist_window : public QMainWindow
 
     QTreeWidget* song_tree_widget_ = nullptr;
     QLineEdit* search_edit_ = nullptr;
+    list_empty_hint* empty_hint_ = nullptr;
     QStackedWidget* list_stack_ = nullptr;
     music_library_view* library_view_ = nullptr;
     // 开始过滤前各歌单的展开状态，清除关键字后恢复。
@@ -149,6 +158,9 @@ class playlist_window : public QMainWindow
     qint64 current_playing_playlist_id_ = -1;
     // 正在播放的歌曲被移出歌单后，以它原来的位置决定上一首/下一首。
     int detached_index_ = -1;
+    // 播放未加入歌单的歌曲时的播放队列；从歌单播放时为空。
+    QStringList library_queue_;
+    int library_queue_index_ = -1;
     bool is_creating_playlist_ = false;
     qint64 current_progress_ms_ = 0;
     qint64 current_duration_ms_ = 0;

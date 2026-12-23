@@ -1,5 +1,8 @@
 QWidget { color: #26364E; font-size: 10pt; }
-QMainWindow { background: #F5F8FC; }
+QMainWindow, QDialog { background: #F5F8FC; }
+quick_editor { background: #F5F8FC; border: 1px solid #BCCADD; }
+QDialog QAbstractItemView, QDialog QComboBox, QDialog QHeaderView::section { background: #FFFFFF; border: 1px solid #BCCADD; }
+QDialog QAbstractItemView::item:selected { background: #DCEAFF; color: #26364E; }
 #appFrame { background: #F5F8FC; border: 1px solid #BCCADD; }
 #appTitleBar { background: #F5F8FC; }
 QLabel, QStackedWidget { background: transparent; }
@@ -12,34 +15,31 @@ QPushButton:disabled { color: #8895A7; background: #EDF1F7; border-color: #E5EBF
 #windowMinButton, #windowMaxButton, #windowCloseButton, #themeButton { min-width: 44px; max-width: 44px; min-height: 36px; max-height: 36px; padding: 0; border: none; background: transparent; qproperty-iconSize: 24px 24px; }
 #windowMinButton:hover, #windowMaxButton:hover, #themeButton:hover { background: #E4F0FF; }
 #windowCloseButton:hover { background: #F4DDDA; color: #A23931; }
-#addMusicButton, #lyricsButton { min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
-#addMusicButton:hover, #lyricsButton:hover { background: #E4F0FF; }
-#addMusicButton:focus, #lyricsButton:focus { border-color: #1478E8; }
+#searchButton, #addMusicButton, #lyricsButton { min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
+#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover { background: #E4F0FF; }
+#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus { border-color: #1478E8; }
 #trackTitleLabel { font-size: 14pt; font-weight: 600; color: #26364E; }
-#timeLabel { color: #64758D; font-size: 10pt; }
+#timeLabel { color: #526279; font-size: 10pt; }
 #coverArtLabel { background: #E5EBF4; border: none; }
 #controlsContainer { background: transparent; }
 #controlsContainer QPushButton { min-width: 30px; max-width: 30px; min-height: 34px; max-height: 34px; padding: 0; border-color: transparent; background: transparent; }
 #controlsContainer QPushButton:hover { background: #E4F0FF; }
 #controlsContainer QPushButton:focus { border-color: #1478E8; }
-#controlsContainer #playPauseButton { min-width: 44px; max-width: 44px; min-height: 44px; max-height: 44px; background: #1478E8; border-radius: 22px; qproperty-iconSize: 24px 24px; }
+#controlsContainer #playPauseButton { min-width: 38px; max-width: 38px; min-height: 38px; max-height: 38px; padding: 2px; border: 2px solid transparent; background: #1478E8; border-radius: 23px; qproperty-iconSize: 24px 24px; }
+#controlsContainer #playPauseButton:focus { border-color: #1478E8; background: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5, stop: 0 #1478E8, stop: 0.84 #1478E8, stop: 0.86 #F5F8FC, stop: 1 #F5F8FC); }
 #controlsContainer #playPauseButton:hover { background: #0966CD; }
 #controlsContainer #playPauseButton:pressed { background: #0959AC; }
-#volumeMeter { qproperty-barColor: #83B6EE; qproperty-trackColor: #D4DEEA; }
+#volumeMeter { qproperty-barColor: #1478E8; qproperty-trackColor: #D4DEEA; }
 QSlider#progressSlider { background: transparent; }
-QSlider#progressSlider::groove:horizontal { background: #D8E0EA; height: 3px; border: none; border-radius: 1px; }
-QSlider#progressSlider::add-page:horizontal { background: #D8E0EA; height: 3px; border: none; border-radius: 1px; }
-QSlider#progressSlider::sub-page:horizontal { background: #90B4DB; height: 3px; border: none; border-radius: 1px; }
-QSlider#progressSlider::handle:horizontal { background: #90B4DB; border: none; width: 6px; height: 6px; margin: -2px 0; border-radius: 3px; }
-QSlider#progressSlider::handle:horizontal:hover { background: #4B96DF; }
-QSlider#progressSlider::handle:horizontal:pressed { background: #2678C8; }
-QTreeWidget, QListWidget { background: #F5F8FC; alternate-background-color: #F5F8FC; border: none; border-radius: 0; padding: 4px; selection-background-color: #DCEAFF; selection-color: #26364E; }
-QTreeWidget::item, QListWidget::item { min-height: 28px; padding: 3px 6px; }
-QTreeWidget::item:hover, QListWidget::item:hover { background: #ECF3FC; }
-QTreeWidget::item:selected, QListWidget::item:selected { background: #DCEAFF; color: #26364E; }
-QListWidget::item:focus { border: 1px solid #1478E8; }
+QSlider#progressSlider::groove:horizontal { background: #D8E0EA; height: 4px; border: none; border-radius: 2px; }
+QSlider#progressSlider::add-page:horizontal { background: #D8E0EA; height: 4px; border: none; border-radius: 2px; }
+QSlider#progressSlider::sub-page:horizontal { background: #1478E8; height: 4px; border: none; border-radius: 2px; }
+QSlider#progressSlider::handle:horizontal { background: #1478E8; border: none; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }
+QSlider#progressSlider::handle:horizontal:hover { background: #0966CD; }
+QSlider#progressSlider::handle:horizontal:pressed { background: #0959AC; }
+QTreeWidget { background: #F5F8FC; border: none; }
 QTreeWidget::branch { background: transparent; }
-#lyricsView { background: transparent; qproperty-normalColor: #64758D; qproperty-activeColor: #1478E8; }
+#lyricsView { background: transparent; qproperty-normalColor: #526279; qproperty-activeColor: #0D5DBC; }
 QToolTip, QMenu { color: #26364E; background: #FFFFFF; border: 1px solid #BCCADD; padding: 4px; }
 QMenu::item { padding: 7px 20px; }
 QMenu::item:selected { background: #DCEAFF; }
@@ -52,26 +52,21 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 QLineEdit { background: #FFFFFF; color: #26364E; border: 1px solid #BCCADD; border-radius: 4px; padding: 6px; }
 QLineEdit:focus { border-color: #1478E8; }
 
-#durationLabel, #artistLabel { color: #64758D; }
+#durationLabel, #artistLabel, #listEmptyHintText { color: #526279; }
 
 #coverArtLabel { border-radius: 10px; }
-#albumLabel { color: #64758D; font-size: 9pt; }
+#albumLabel { color: #526279; font-size: 9pt; }
 #playerView[compact="false"] #trackTitleLabel { font-size: 18pt; }
 #playerView[compact="false"] #artistLabel { font-size: 12pt; }
 #playerView[compact="false"] #albumLabel { font-size: 10pt; }
-#playerView[compact="false"] #controlsContainer #playPauseButton { min-width: 54px; max-width: 54px; min-height: 54px; max-height: 54px; border-radius: 27px; qproperty-iconSize: 28px 28px; }
+#playerView[compact="false"] #controlsContainer #playPauseButton { min-width: 48px; max-width: 48px; min-height: 48px; max-height: 48px; border-radius: 28px; qproperty-iconSize: 28px 28px; }
 #playerView[compact="false"] #controlsContainer QPushButton { qproperty-iconSize: 22px 22px; }
-#songTreeWidget, #musicLibraryView { padding: 0; }
-#songTreeWidget::item, #musicLibraryView::item { padding: 0; border: none; }
-#songTreeWidget::item:focus, #musicLibraryView::item:focus { border: none; }
 
-#songTreeWidget::branch:has-children:closed { image: url(:/icons/chevron-right.svg); }
-#songTreeWidget::branch:has-children:open { image: url(:/icons/chevron-down.svg); }
-
-#addMusicButton:pressed, #lyricsButton:pressed { background: #CFDFF4; }
-#addMusicButton:disabled, #lyricsButton:disabled { background: #EDF1F7; }
-#libraryTabButton, #playlistTabButton { background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 2px 4px; min-height: 0; color: #64758D; font-weight: 600; }
+#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed { background: #CFDFF4; }
+#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled { background: #EDF1F7; }
+#libraryTabButton, #playlistTabButton { background: transparent; border: 1px solid transparent; border-bottom: 2px solid transparent; border-radius: 0; padding: 1px 3px 2px 3px; min-height: 0; color: #526279; font-weight: 600; }
 #libraryTabButton:hover, #playlistTabButton:hover { color: #26364E; }
-#libraryTabButton:checked, #playlistTabButton:checked { color: #1478E8; border-bottom: 2px solid #1478E8; }
+#libraryTabButton:checked, #playlistTabButton:checked { color: #0D5DBC; border-bottom-color: #1478E8; }
+#libraryTabButton:focus, #playlistTabButton:focus { border-color: #1478E8; }
 #playerBody, #playbackPage { background: #F5F8FC; }
 #lyricsPanel { background: #F5F8FC; border-left: 1px solid #D4DEEA; }

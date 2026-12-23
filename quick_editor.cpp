@@ -8,6 +8,8 @@ quick_editor::quick_editor(const QString& initial_text, QWidget* parent) : QWidg
 {
     setWindowFlags(Qt::Popup);
     setAttribute(Qt::WA_DeleteOnClose);
+    // 普通 QWidget 子类默认不绘制样式表里的背景。
+    setAttribute(Qt::WA_StyledBackground);
 
     line_edit_ = new QLineEdit(initial_text, this);
     confirm_button_ = new QPushButton("确认", this);

@@ -18,7 +18,8 @@
     <file alias="icons/shuffle.svg">icons/shuffle.svg</file>
     <file alias="icons/add.svg">icons/add.svg</file>
     <file alias="icons/lyrics.svg">icons/lyrics.svg</file>
-    <file alias="icons/lyrics-hide.svg">icons/lyrics-hide.svg</file>
+    <file alias="icons/lyrics-active.svg">icons/lyrics-active.svg</file>
+    <file alias="icons/search.svg">icons/search.svg</file>
     <file alias="icons/lyrics-unavailable.svg">icons/lyrics-unavailable.svg</file>
     <file alias="icons/moon.svg">icons/moon.svg</file>
     <file alias="icons/sun.svg">icons/sun.svg</file>
