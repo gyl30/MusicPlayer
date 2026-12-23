@@ -98,6 +98,10 @@ class playlist_window : public QMainWindow
     bool play_first_song_in_list();
     void attach_playing_item(QTreeWidgetItem* item);
     QTreeWidgetItem* detached_neighbor(int step) const;
+    // step 为 1 播放下一首，为 -1 播放上一首。
+    void step_song(int step);
+    // 在随机播放顺序中前进或后退，还没有播放顺序时无法后退，返回 false。
+    bool step_shuffle(QTreeWidgetItem* playlist_item, int step);
     enum class song_transfer
     {
         copy,

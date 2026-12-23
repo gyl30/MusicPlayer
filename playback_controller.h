@@ -50,10 +50,8 @@ class playback_controller : public QObject
    private slots:
     void on_duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
     void on_decoder_seek_finished(qint64 session_id, qint64 actual_seek_ms);
-    void on_decoding_error(qint64 session_id, const QString& error_message);
     void on_player_ready(qint64 session_id);
     void on_player_seek_handled(qint64 session_id);
-    void on_player_error(qint64 session_id, const QString& error_message);
     void on_progress_update(qint64 session_id, qint64 current_ms);
     void on_playback_completed(qint64 session_id);
     void on_buffer_level_low(qint64 session_id);
@@ -64,6 +62,8 @@ class playback_controller : public QObject
    private:
     void cleanup_player();
     void resume_decoding(qint64 session_id);
+    // source 是出错的组件名，只用于日志。
+    void fail_session(const char* source, qint64 session_id, const QString& error_message);
 
     QThread* decoder_thread_ = nullptr;
     audio_decoder* decoder_ = nullptr;

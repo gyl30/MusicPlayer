@@ -2,6 +2,7 @@
 #include "log.h"
 #include "scoped_exit.h"
 #include "tag_text.h"
+#include "ffmpeg_error.h"
 
 extern "C"
 {
@@ -9,13 +10,6 @@ extern "C"
 }
 
 constexpr int kScanBatchSize = 64;
-
-static std::string ffmpeg_error_string(int error_code)
-{
-    char buffer[AV_ERROR_MAX_STRING_SIZE] = {0};
-    av_strerror(error_code, buffer, sizeof(buffer));
-    return buffer;
-}
 
 song_scanner::song_scanner(QObject* parent) : QObject(parent)
 {

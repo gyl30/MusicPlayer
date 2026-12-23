@@ -26,16 +26,13 @@ void volume_meter::paintEvent(QPaintEvent* /*event*/)
 {
     QStylePainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    const bool horizontal = orientation() == Qt::Horizontal;
-    QRectF track = horizontal ? QRectF(1, height() / 2.0 - 2, width() - 2, 4)
-                              : QRectF(width() / 2.0 - 2, 1, 4, height() - 2);
+    QRectF track(1, height() / 2.0 - 2, width() - 2, 4);
     painter.setPen(Qt::NoPen);
     painter.setBrush(track_color_);
     painter.drawRoundedRect(track, 2, 2);
     const double fraction = maximum() > minimum()
                                 ? qBound(0.0, double(value() - minimum()) / (maximum() - minimum()), 1.0) : 0.0;
-    if (horizontal) track.setWidth(track.width() * fraction);
-    else track.setTop(track.bottom() - track.height() * fraction);
+    track.setWidth(track.width() * fraction);
     painter.setBrush(bar_color_);
     painter.drawRoundedRect(track, 2, 2);
     if (hasFocus())
@@ -119,15 +116,7 @@ void volume_meter::keyPressEvent(QKeyEvent* event)
 
 void volume_meter::setValueFromPosition(const QPoint& pos)
 {
-    double ratio = 0.0;
-    if (orientation() == Qt::Horizontal)
-    {
-        ratio = static_cast<double>(pos.x()) / static_cast<double>(width());
-    }
-    else
-    {
-        ratio = static_cast<double>(height() - pos.y()) / static_cast<double>(height());
-    }
+    const double ratio = static_cast<double>(pos.x()) / static_cast<double>(width());
     int newValue = static_cast<int>(ratio * maximum());
     newValue = qBound(minimum(), newValue, maximum());
 

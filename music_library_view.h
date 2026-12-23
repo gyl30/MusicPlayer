@@ -1,10 +1,10 @@
 #ifndef MUSIC_LIBRARY_VIEW_H
 #define MUSIC_LIBRARY_VIEW_H
 
+#include <QPushButton>
 #include <QSet>
 #include <QTreeWidget>
 
-class QPushButton;
 class list_empty_hint;
 class playlist_manager;
 class song_delegate;

@@ -153,7 +153,8 @@ void music_library_view::refresh_when_visible()
 void music_library_view::refresh()
 {
     dirty_ = false;
-    const QStringList selected = selected_paths();
+    const QStringList selected_list = selected_paths();
+    const QSet<QString> selected(selected_list.cbegin(), selected_list.cend());
     const QString current = currentItem() != nullptr ? currentItem()->data(0, Qt::UserRole).toString() : QString();
 
     QList<LibrarySong> songs = manager_->get_library_songs();
@@ -231,6 +232,8 @@ void music_library_view::refresh()
     addTopLevelItems(rows);
     update_duration_column_width(this);
 
+    // 逐首选中的耗时随数量平方增长，先合并相邻的行，最后一次选中。
+    QItemSelection selection;
     for (int i = 0; i < topLevelItemCount(); ++i)
     {
         QTreeWidgetItem* top = topLevelItem(i);
@@ -238,12 +241,25 @@ void music_library_view::refresh()
         const auto restore = [&](QTreeWidgetItem* item)
         {
             const QString path = item->data(0, Qt::UserRole).toString();
-            item->setSelected(selected.contains(path));
+            if (selected.contains(path))
+            {
+                const QModelIndex first = indexFromItem(item, 0);
+                const QModelIndex last = indexFromItem(item, columnCount() - 1);
+                if (!selection.isEmpty() && selection.last().parent() == first.parent() && selection.last().bottom() + 1 == first.row())
+                {
+                    selection.last() = QItemSelectionRange(selection.last().topLeft(), last);
+                }
+                else
+                {
+                    selection.append(QItemSelectionRange(first, last));
+                }
+            }
             if (path == current) setCurrentItem(item, 0, QItemSelectionModel::NoUpdate);
         };
         if (top->childCount() == 0) restore(top);
         for (int j = 0; j < top->childCount(); ++j) restore(top->child(j));
     }
+    selectionModel()->select(selection, QItemSelectionModel::Select);
     set_filter(filter_);
 }
 
@@ -383,7 +399,7 @@ void music_library_view::add_selected_to_playlist(qint64 playlist_id)
     }
     if (!manager_->add_songs_to_playlist(playlist_id, to_add))
     {
-        QMessageBox::warning(this, "保存失败", "歌单修改未能保存，请检查磁盘空间和文件访问权限后重试。");
+        warn_save_failed(this, "歌单修改未能保存");
     }
 }
 
@@ -401,7 +417,7 @@ void music_library_view::on_delete_action()
     }
     if (!manager_->delete_songs_from_library(paths))
     {
-        QMessageBox::warning(this, "保存失败", "音乐库修改未能保存，请检查磁盘空间和文件访问权限后重试。");
+        warn_save_failed(this, "音乐库修改未能保存");
     }
 }
 
@@ -424,6 +440,6 @@ void music_library_view::on_cleanup_invalid_action()
     }
     if (!manager_->delete_songs_from_library(missing))
     {
-        QMessageBox::warning(this, "保存失败", "音乐库修改未能保存，请检查磁盘空间和文件访问权限后重试。");
+        warn_save_failed(this, "音乐库修改未能保存");
     }
 }

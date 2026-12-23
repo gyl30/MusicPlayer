@@ -20,7 +20,8 @@ playback_controller::playback_controller(QObject* parent) : QObject(parent)
 
     connect(decoder_, &audio_decoder::duration_ready, this, &playback_controller::on_duration_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::seek_finished, this, &playback_controller::on_decoder_seek_finished, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::decoding_error, this, &playback_controller::on_decoding_error, Qt::QueuedConnection);
+    connect(decoder_, &audio_decoder::decoding_error, this,
+            [this](qint64 session_id, const QString& message) { fail_session("解码器", session_id, message); }, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::metadata_ready, this, &playback_controller::on_metadata_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::cover_art_ready, this, &playback_controller::on_cover_art_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
@@ -41,7 +42,8 @@ playback_controller::~playback_controller()
 void playback_controller::play_file(const QString& file_path, qint64 start_position_ms)
 {
     stop();
-    if (!QFileInfo(file_path).isFile())
+    const QFileInfo file_info(file_path);
+    if (!file_info.isFile())
     {
         LOG_WARN("文件不存在 file {}", file_path.toStdString());
         emit file_unavailable(file_path);
@@ -52,9 +54,7 @@ void playback_controller::play_file(const QString& file_path, qint64 start_posit
     current_session_id_ = ++session_id_counter_;
     LOG_INFO("开始播放 session {} file {} start_ms {}", current_session_id_, file_path.toStdString(), playback_start_position_ms_);
 
-    QFileInfo file_info(file_path);
-    QString file_name = file_info.fileName();
-    emit playback_started(file_path, file_name);
+    emit playback_started(file_path, file_info.fileName());
 
     QMetaObject::invokeMethod(decoder_,
                               "start_decoding",
@@ -171,7 +171,8 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
     connect(player_, &audio_player::progress_update, this, &playback_controller::on_progress_update, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_finished, this, &playback_controller::on_playback_completed, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_ready, this, &playback_controller::on_player_ready, Qt::QueuedConnection);
-    connect(player_, &audio_player::playback_error, this, &playback_controller::on_player_error, Qt::QueuedConnection);
+    connect(player_, &audio_player::playback_error, this,
+            [this](qint64 session_id, const QString& message) { fail_session("播放器", session_id, message); }, Qt::QueuedConnection);
     connect(player_, &audio_player::seek_handled, this, &playback_controller::on_player_seek_handled, Qt::QueuedConnection);
     connect(player_, &audio_player::buffer_level_low, this, &playback_controller::on_buffer_level_low, Qt::QueuedConnection);
     // pause_decoding 只修改互斥保护的状态，必须在生产下一包前施加背压。
@@ -217,24 +218,13 @@ void playback_controller::resume_decoding(qint64 session_id)
     QMetaObject::invokeMethod(decoder_, "resume_decoding", Qt::QueuedConnection);
 }
 
-void playback_controller::on_player_error(qint64 session_id, const QString& error_message)
+void playback_controller::fail_session(const char* source, qint64 session_id, const QString& error_message)
 {
     if (session_id != current_session_id_)
     {
         return;
     }
-    LOG_ERROR("播放器错误 session {} error {}", session_id, error_message.toStdString());
-    emit playback_error(error_message);
-    stop();
-}
-
-void playback_controller::on_decoding_error(qint64 session_id, const QString& error_message)
-{
-    if (session_id != current_session_id_)
-    {
-        return;
-    }
-    LOG_ERROR("解码器错误 session {} error {}", session_id, error_message.toStdString());
+    LOG_ERROR("{}错误 session {} error {}", source, session_id, error_message.toStdString());
     emit playback_error(error_message);
     stop();
 }

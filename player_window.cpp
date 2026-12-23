@@ -228,37 +228,34 @@ void player_window::setup_connections()
     connect(shuffle_button_, &QPushButton::clicked, this, &player_window::on_playback_mode_clicked);
     connect(volume_meter_, &volume_meter::value_changed, this, &player_window::on_volume_changed);
 
-    if (controller_ != nullptr)
+    connect(controller_, &playback_controller::track_info_ready, this, &player_window::update_track_info);
+    connect(controller_, &playback_controller::playback_started, this, &player_window::on_playback_started);
+    connect(controller_, &playback_controller::progress_updated, this, &player_window::update_progress);
+    connect(controller_,
+            &playback_controller::seek_completed,
+            this,
+            [this](qint64 actual_ms)
+            {
+                const qint64 safe_actual_ms = qMax<qint64>(0, actual_ms);
+                const qint64 slider_min = static_cast<qint64>(progress_slider_->minimum());
+                const qint64 slider_max = static_cast<qint64>(progress_slider_->maximum());
+                progress_slider_->setValue(static_cast<int>(qBound<qint64>(slider_min, safe_actual_ms, slider_max)));
+                const qint64 total_ms = progress_slider_->maximum();
+                const QTime current_time = QTime(0, 0).addMSecs(static_cast<int>(safe_actual_ms));
+                const QString format = total_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
+                set_time_text(current_time.toString(format));
+            });
+    connect(controller_, &playback_controller::playback_error, this, &player_window::handle_playback_error);
+    connect(controller_, &playback_controller::file_unavailable, this, [this](const QString& file_path)
     {
-        connect(controller_, &playback_controller::track_info_ready, this, &player_window::update_track_info);
-        connect(controller_, &playback_controller::playback_started, this, &player_window::on_playback_started);
-        connect(controller_, &playback_controller::progress_updated, this, &player_window::update_progress);
-        connect(controller_,
-                &playback_controller::seek_completed,
-                this,
-                [this](qint64 actual_ms)
-                {
-                    const qint64 safe_actual_ms = qMax<qint64>(0, actual_ms);
-                    const qint64 slider_min = static_cast<qint64>(progress_slider_->minimum());
-                    const qint64 slider_max = static_cast<qint64>(progress_slider_->maximum());
-                    progress_slider_->setValue(static_cast<int>(qBound<qint64>(slider_min, safe_actual_ms, slider_max)));
-                    const qint64 total_ms = progress_slider_->maximum();
-                    const QTime current_time = QTime(0, 0).addMSecs(static_cast<int>(safe_actual_ms));
-                    const QString format = total_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
-                    set_time_text(current_time.toString(format));
-                });
-        connect(controller_, &playback_controller::playback_error, this, &player_window::handle_playback_error);
-        connect(controller_, &playback_controller::file_unavailable, this, [this](const QString& file_path)
-        {
-            handle_playback_error(QString("音乐文件不存在或无法访问：%1").arg(QFileInfo(file_path).fileName()));
-        });
-        connect(controller_, &playback_controller::metadata_ready, this, &player_window::on_metadata_updated);
-        connect(controller_, &playback_controller::cover_art_ready, this, &player_window::on_cover_art_updated);
-        connect(controller_, &playback_controller::playback_finished, this, &player_window::on_playback_finished);
-        connect(controller_, &playback_controller::playback_paused, this, &player_window::on_playback_paused);
+        handle_playback_error(QString("音乐文件不存在或无法访问：%1").arg(QFileInfo(file_path).fileName()));
+    });
+    connect(controller_, &playback_controller::metadata_ready, this, &player_window::on_metadata_updated);
+    connect(controller_, &playback_controller::cover_art_ready, this, &player_window::on_cover_art_updated);
+    connect(controller_, &playback_controller::playback_finished, this, &player_window::on_playback_finished);
+    connect(controller_, &playback_controller::playback_paused, this, &player_window::on_playback_paused);
 
-        controller_->set_volume(volume_meter_->value());
-    }
+    controller_->set_volume(volume_meter_->value());
 }
 
 void player_window::reset_ui()
@@ -292,15 +289,12 @@ void player_window::on_playback_paused(bool is_paused)
 
 void player_window::on_play_pause_clicked()
 {
-    if (controller_ != nullptr)
+    if (!controller_->is_media_loaded())
     {
-        if (!controller_->is_media_loaded())
-        {
-            emit play_requested();
-            return;
-        }
-        controller_->pause_resume();
+        emit play_requested();
+        return;
     }
+    controller_->pause_resume();
 }
 
 void player_window::on_next_clicked() { emit next_requested(); }
@@ -314,10 +308,7 @@ void player_window::on_volume_changed(int value)
     QSettings settings("MusicPlayer", "MusicPlayer");
     settings.setValue("playback/volume", value);
 
-    if (controller_ != nullptr)
-    {
-        controller_->set_volume(value);
-    }
+    controller_->set_volume(value);
 }
 
 void player_window::on_playback_started(const QString& file_path, const QString& file_name)
@@ -332,11 +323,6 @@ void player_window::on_playback_started(const QString& file_path, const QString&
 
 void player_window::on_cover_art_updated(const QByteArray& image_data)
 {
-    if (cover_art_label_ == nullptr)
-    {
-        return;
-    }
-
     if (image_data.isEmpty())
     {
         clear_cover_art();
@@ -445,11 +431,6 @@ void player_window::set_track_title(const QString& title)
 
 void player_window::clear_cover_art()
 {
-    if (cover_art_label_ == nullptr)
-    {
-        return;
-    }
-
     cover_pixmap_ = QPixmap();
     refresh_cover_art();
 }
@@ -512,11 +493,6 @@ void player_window::resizeEvent(QResizeEvent* event)
 
 void player_window::set_time_text(const QString& text)
 {
-    if (time_label_ == nullptr)
-    {
-        return;
-    }
-
     if (time_label_->text() == text)
     {
         return;
@@ -528,7 +504,7 @@ void player_window::set_time_text(const QString& text)
 void player_window::on_seek_requested()
 {
     is_slider_pressed_ = false;
-    if (controller_ != nullptr && controller_->is_media_loaded())
+    if (controller_->is_media_loaded())
     {
         controller_->seek(progress_slider_->value());
     }

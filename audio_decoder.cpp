@@ -7,15 +7,9 @@
 #include "log.h"
 #include "scoped_exit.h"
 #include "audio_decoder.h"
+#include "ffmpeg_error.h"
 #include "lyrics_parser.h"
 #include "tag_text.h"
-
-static std::string ffmpeg_error_string(int error_code)
-{
-    char errbuf[AV_ERROR_MAX_STRING_SIZE] = {0};
-    av_strerror(error_code, errbuf, AV_ERROR_MAX_STRING_SIZE);
-    return errbuf;
-}
 
 static AVSampleFormat get_av_sample_format(QAudioFormat::SampleFormat format)
 {

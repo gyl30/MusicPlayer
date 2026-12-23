@@ -13,7 +13,6 @@
     <file alias="icons/stop.svg">icons/stop.svg</file>
     <file alias="icons/next.svg">icons/next.svg</file>
     <file alias="icons/previous.svg">icons/previous.svg</file>
-    <file alias="icons/playlist.svg">icons/playlist.svg</file>
     <file alias="icons/song.svg">icons/song.svg</file>
     <file alias="icons/shuffle.svg">icons/shuffle.svg</file>
     <file alias="icons/add.svg">icons/add.svg</file>

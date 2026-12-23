@@ -43,7 +43,6 @@ class audio_decoder : public QObject
    signals:
     void duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
     void packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
-    void decoding_finished();
     void seek_finished(qint64 session_id, qint64 actual_seek_ms);
     void decoding_error(qint64 session_id, const QString& error_message);
     void metadata_ready(qint64 session_id, const QMap<QString, QString>& metadata);

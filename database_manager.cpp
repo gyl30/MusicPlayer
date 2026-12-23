@@ -249,13 +249,8 @@ QList<Playlist> database_manager::get_all_playlist_summaries()
 {
     (void)this;
     QList<Playlist> playlists;
-    QSqlQuery query(R"(
-        SELECT playlist_id, name
-        FROM Playlists
-        ORDER BY playlist_id
-    )");
-
-    if (!query.exec())
+    QSqlQuery query;
+    if (!query.exec("SELECT playlist_id, name FROM Playlists ORDER BY playlist_id"))
     {
         LOG_ERROR("获取所有播放列表失败 {}", query.lastError().text().toStdString());
         return playlists;
@@ -344,14 +339,14 @@ QList<LibrarySong> database_manager::get_library_songs()
 {
     (void)this;
     QList<LibrarySong> songs;
-    QSqlQuery query(R"(
+    QSqlQuery query;
+    if (!query.exec(R"(
         SELECT s.file_path, s.file_name, s.duration_ms, p.name, s.title, s.artist, s.album
         FROM Songs s
         LEFT JOIN PlaylistSongs ps ON ps.song_id = s.song_id
         LEFT JOIN Playlists p ON p.playlist_id = ps.playlist_id
         ORDER BY s.song_id, p.playlist_id
-    )");
-    if (!query.exec())
+    )"))
     {
         LOG_ERROR("读取音乐库失败 {}", query.lastError().text().toStdString());
         return songs;
@@ -386,20 +381,20 @@ bool database_manager::add_songs_to_library(const QStringList& file_paths)
         LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
         return false;
     }
+    auto rollback = make_scoped_exit([&] { db_.rollback(); });
     for (const QString& path : file_paths)
     {
         if (get_or_create_song_id(path) == -1)
         {
-            db_.rollback();
             return false;
         }
     }
     if (!db_.commit())
     {
         LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        db_.rollback();
         return false;
     }
+    rollback.cancel();
     return true;
 }
 
@@ -411,6 +406,11 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
         return false;
     }
+    auto rollback = make_scoped_exit([&]
+    {
+        db_.rollback();
+        affected_playlist_ids.clear();
+    });
     QSqlQuery query_playlists;
     query_playlists.prepare(R"(
         SELECT DISTINCT ps.playlist_id
@@ -426,7 +426,6 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         if (!query_playlists.exec())
         {
             LOG_ERROR("查询歌曲 {} 所在歌单失败 {}", path.toStdString(), query_playlists.lastError().text().toStdString());
-            db_.rollback();
             return false;
         }
         while (query_playlists.next())
@@ -438,17 +437,15 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         if (!query_delete.exec())
         {
             LOG_ERROR("删除歌曲 {} 失败 {}", path.toStdString(), query_delete.lastError().text().toStdString());
-            db_.rollback();
             return false;
         }
     }
     if (!db_.commit())
     {
         LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        db_.rollback();
-        affected_playlist_ids.clear();
         return false;
     }
+    rollback.cancel();
     std::sort(affected_playlist_ids.begin(), affected_playlist_ids.end());
     return true;
 }
@@ -460,6 +457,7 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
         return false;
     }
+    auto rollback = make_scoped_exit([&] { db_.rollback(); });
 
     QSqlQuery query_max_pos;
     query_max_pos.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id = :id");
@@ -468,7 +466,6 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
     if (!query_max_pos.exec() || !query_max_pos.next())
     {
         LOG_ERROR("读取歌曲位置失败 {}", query_max_pos.lastError().text().toStdString());
-        db_.rollback();
         return false;
     }
     int current_max_pos = query_max_pos.value(0).isNull() ? -1 : query_max_pos.value(0).toInt();
@@ -481,7 +478,6 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         qint64 song_id = get_or_create_song_id(path);
         if (song_id == -1)
         {
-            db_.rollback();
             return false;
         }
         query_insert.bindValue(":pid", playlist_id);
@@ -490,7 +486,6 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         if (!query_insert.exec())
         {
             LOG_ERROR("添加歌曲 {} 到播放列表 ID {} 失败 {}", path.toStdString(), playlist_id, query_insert.lastError().text().toStdString());
-            db_.rollback();
             return false;
         }
         current_max_pos += query_insert.numRowsAffected();
@@ -499,9 +494,9 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
     if (!db_.commit())
     {
         LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        db_.rollback();
         return false;
     }
+    rollback.cancel();
     return true;
 }
 

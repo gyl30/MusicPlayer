@@ -574,6 +574,47 @@ private slots:
         view->set_grouping(music_library_view::grouping::none);
     }
 
+    // 刷新会重建列表，之前选中的歌曲（含不相邻的和分组内的）应保持选中，且不多选。
+    void library_selection_kept()
+    {
+        QStringList paths;
+        for (int i = 0; i < 6; ++i)
+        {
+            paths.append(temp_.filePath(QString("keep-%1.wav").arg(i)));
+            QVERIFY(QFile::copy(tone_, paths.last()));
+        }
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->add_songs_to_library(paths));
+        window.findChild<QPushButton*>("libraryTabButton")->click();
+        auto* view = window.findChild<music_library_view*>("musicLibraryView");
+        const auto selected = [view]
+        {
+            QStringList result;
+            for (const QTreeWidgetItem* item : view->selectedItems()) result.append(item->data(0, Qt::UserRole).toString());
+            result.sort();
+            return result;
+        };
+        const QStringList chosen{paths[0], paths[1], paths[3], paths[5]};
+        for (const auto mode : {music_library_view::grouping::none, music_library_view::grouping::artist})
+        {
+            view->set_grouping(mode);
+            view->clearSelection();
+            for (QTreeWidgetItemIterator it(view, QTreeWidgetItemIterator::NoChildren); *it != nullptr; ++it)
+            {
+                (*it)->setSelected(chosen.contains((*it)->data(0, Qt::UserRole).toString()));
+            }
+            QCOMPARE(selected(), chosen);
+            emit manager->library_changed();
+            QCOMPARE(selected(), chosen);
+            view->selectAll();
+            emit manager->library_changed();
+            QCOMPARE(selected(), paths);
+        }
+        view->set_grouping(music_library_view::grouping::none);
+    }
+
     void library_song_paths()
     {
         const QString a1 = temp_.filePath("paths-1.mp3");
