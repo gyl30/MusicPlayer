@@ -11,6 +11,9 @@
 #include "log.h"
 #include "database_manager.h"
 
+// 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
+constexpr int kTagTextVersion = 1;
+
 database_manager::database_manager(QObject* parent) : QObject(parent) {}
 
 database_manager::~database_manager()
@@ -135,6 +138,49 @@ static bool create_tables()
     return success;
 }
 
+// 旧版本会把西文标签误转成汉字。清空可能受影响歌曲的标题即可重新扫描，
+// 歌手和专辑留到扫描成功时才覆盖，文件暂时无法访问也不会丢失。
+static void upgrade_song_tags(QSqlDatabase& db)
+{
+    QSqlQuery query(db);
+    if (!query.exec("PRAGMA user_version") || !query.next())
+    {
+        LOG_WARN("读取数据库版本失败 {}", query.lastError().text().toStdString());
+        return;
+    }
+    if (query.value(0).toInt() >= kTagTextVersion)
+    {
+        return;
+    }
+    query.finish();
+
+    if (!db.transaction())
+    {
+        LOG_WARN("开启标签升级事务失败 {}", db.lastError().text().toStdString());
+        return;
+    }
+    auto rollback = make_scoped_exit([&] { db.rollback(); });
+    if (!query.exec("UPDATE Songs SET title = NULL "
+                    "WHERE title GLOB '*[^ -~]*' OR artist GLOB '*[^ -~]*' OR album GLOB '*[^ -~]*'"))
+    {
+        LOG_WARN("标记待重新扫描的歌曲失败 {}", query.lastError().text().toStdString());
+        return;
+    }
+    const int affected = query.numRowsAffected();
+    if (!query.exec(QString("PRAGMA user_version = %1").arg(kTagTextVersion)))
+    {
+        LOG_WARN("更新数据库版本失败 {}", query.lastError().text().toStdString());
+        return;
+    }
+    if (!db.commit())
+    {
+        LOG_WARN("提交标签升级失败 {}", db.lastError().text().toStdString());
+        return;
+    }
+    rollback.cancel();
+    LOG_INFO("标签升级完成 待重新扫描 {} 首", affected);
+}
+
 bool database_manager::initialize()
 {
     if (!open_database())
@@ -145,6 +191,8 @@ bool database_manager::initialize()
     {
         return false;
     }
+    // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
+    upgrade_song_tags(db_);
     return true;
 }
 

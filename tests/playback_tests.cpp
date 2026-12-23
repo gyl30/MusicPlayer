@@ -1651,6 +1651,11 @@ private slots:
         load_lyrics(gbk_audio);
         QCOMPARE(lines, QStringList({"1000 第一句", "2500 第二句"}));
 
+        // 整个文件不是 UTF-8 时按 GBK 解码，单个繁体字或中英相连也不例外。
+        write(temp_.filePath("ext-gbk.LRC"), QByteArray("[00:01.00]\xEF\x4C\n[00:02.50]Love\xEF\x4C\n"));
+        load_lyrics(gbk_audio);
+        QCOMPARE(lines, QStringList({"1000 風", "2500 Love風"}));
+
         // 带 BOM 的 UTF-8 .lrc 优先于内嵌歌词。
         const QString embedded = temp_.filePath("ext-embedded.flac");
         encode({"-i", tone_, "-t", "3", "-metadata", "lyrics=[00:00.50]内嵌歌词", embedded});
@@ -1678,28 +1683,195 @@ private slots:
             for (int shift = 24; shift >= 0; shift -= 8) result.append(static_cast<char>((body.size() >> shift) & 0xFF));
             return result + QByteArray(2, '\0') + body;
         };
-        const QByteArray frames = frame("TIT2", QByteArray("\xB2\xE2\xCA\xD4\xB1\xEA\xCC\xE2"))
-                                + frame("TPE1", QByteArray("\xB2\xE2\xCA\xD4\xB8\xE8\xCA\xD6"))
-                                + frame("TALB", QByteArray("Caf\xE9"));
-        QByteArray tag("ID3\x03\x00\x00", 6);
-        for (int shift = 21; shift >= 0; shift -= 7) tag.append(static_cast<char>((frames.size() >> shift) & 0x7F));
-        QFile source(plain);
-        QVERIFY(source.open(QFile::ReadOnly));
-        const QString tagged = temp_.filePath("gbk-tagged.mp3");
-        QFile target(tagged);
-        QVERIFY(target.open(QFile::WriteOnly));
-        target.write(tag + frames + source.readAll());
-        target.close();
+        const auto check = [&](const QByteArray& title, const QByteArray& artist, const QByteArray& album, const QStringList& expected)
+        {
+            const QByteArray frames = frame("TIT2", title) + frame("TPE1", artist) + frame("TALB", album);
+            QByteArray tag("ID3\x03\x00\x00", 6);
+            for (int shift = 21; shift >= 0; shift -= 7) tag.append(static_cast<char>((frames.size() >> shift) & 0x7F));
+            QFile source(plain);
+            QVERIFY(source.open(QFile::ReadOnly));
+            const QString tagged = temp_.filePath("gbk-tagged.mp3");
+            QFile target(tagged);
+            QVERIFY(target.open(QFile::WriteOnly));
+            target.write(tag + frames + source.readAll());
+            target.close();
 
-        playback_controller controller;
-        QSignalSpy metadata(&controller, &playback_controller::metadata_ready);
-        controller.play_file(tagged);
-        QTRY_VERIFY_WITH_TIMEOUT(!metadata.isEmpty(), 3000);
-        const auto values = metadata.last().first().value<QMap<QString, QString>>();
-        QCOMPARE(values.value("title"), QString("测试标题"));
-        QCOMPARE(values.value("artist"), QString("测试歌手"));
-        QCOMPARE(values.value("album"), QString("Café"));
-        controller.stop();
+            playback_controller controller;
+            QSignalSpy metadata(&controller, &playback_controller::metadata_ready);
+            controller.play_file(tagged);
+            QTRY_VERIFY_WITH_TIMEOUT(!metadata.isEmpty(), 3000);
+            const auto values = metadata.last().first().value<QMap<QString, QString>>();
+            QCOMPARE(QStringList({values.value("title"), values.value("artist"), values.value("album")}), expected);
+            controller.stop();
+        };
+        check("\xB2\xE2\xCA\xD4\xB1\xEA\xCC\xE2", "\xB2\xE2\xCA\xD4\xB8\xE8\xCA\xD6", "Caf\xE9", {"测试标题", "测试歌手", "Café"});
+        if (QTest::currentTestFailed()) return;
+        check("T\xD0\xF4", "\xD6\xDC\xBD\xDC\xC2\xD7Jay", "\xC4\xC7\xD0\xA9\xC4\xEA", {"T恤", "周杰伦Jay", "那些年"});
+        if (QTest::currentTestFailed()) return;
+        // 繁体字的第二字节可能小于 0x80。
+        check("\x96\x7C\xEF\x4C\xC6\xC6", "\xEF\x4C\xC0\x5E\xC0\x6D\xB4\xB5", "\x96\x7C\xEF\x4C\xC6\xC6 (Live)", {"東風破", "風繼續吹", "東風破 (Live)"});
+    }
+
+    void latin_tags()
+    {
+        const QList<QStringList> names{{"Mötley Crüe", "Björk", "Sigur Rós"},
+                                       {"Señorita", "Die Ärzte", "Blue Öyster Cult"},
+                                       {"für Elise", "Édith Piaf", "Queensrÿche"},
+                                       {"Ça va", "Él", "Été"},
+                                       {"Ölüm", "Ólöf Arnalds", "étés"},
+                                       {"Canção", "Größenwahn", "CORAÇÃO"},
+                                       {"La journée créée", "Þórr", "Äänet"}};
+        const auto check = [](const QString& path, const QStringList& expected)
+        {
+            playback_controller controller;
+            QSignalSpy metadata(&controller, &playback_controller::metadata_ready);
+            controller.play_file(path);
+            QTRY_VERIFY_WITH_TIMEOUT(!metadata.isEmpty(), 3000);
+            const auto values = metadata.last().first().value<QMap<QString, QString>>();
+            controller.stop();
+            QCOMPARE(QStringList({values.value("title"), values.value("artist"), values.value("album")}), expected);
+
+            // 音乐库与播放页的结果必须一致。
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QVERIFY(manager.add_songs_to_library({path}));
+            QTRY_VERIFY_WITH_TIMEOUT(manager.get_library_songs().last().song.duration_ms > 0, 3000);
+            const Song song = manager.get_library_songs().last().song;
+            QCOMPARE(song.file_path, path);
+            QCOMPARE(QStringList({song.title, song.artist, song.album}), expected);
+        };
+        // ID3v1 没有编码标记，FFmpeg 原样返回字节，西文和 GBK 中文都要能识别。
+        const auto id3v1 = [this](const QString& name, const QByteArrayList& tags)
+        {
+            const QString path = temp_.filePath(name);
+            encode({"-i", tone_, "-t", "0.3", "-id3v2_version", "0", "-write_xing", "0", path});
+            QByteArray trailer("TAG");
+            for (const auto& tag : tags) trailer.append(tag.leftJustified(30, '\0'));
+            QFile file(path);
+            if (file.open(QFile::Append)) file.write(trailer.leftJustified(128, '\0'));
+            return path;
+        };
+        check(id3v1("latin-v1.mp3", {"F\xFCr Elise", "Bj\xF6rk", "Sigur R\xF3s"}), {"Für Elise", "Björk", "Sigur Rós"});
+        if (QTest::currentTestFailed()) return;
+        check(id3v1("gbk-v1.mp3", {"\xB2\xE2\xCA\xD4 Live", "\xB2\xE2\xCA\xD4\xB8\xE8\xCA\xD6", "Best"}), {"测试 Live", "测试歌手", "Best"});
+        if (QTest::currentTestFailed()) return;
+        check(id3v1("gbk-v1-traditional.mp3", {"\x96\x7C\xEF\x4C\xC6\xC6", "\xEF\x4C\xC0\x5E\xC0\x6D\xB4\xB5", "Best"}), {"東風破", "風繼續吹", "Best"});
+        if (QTest::currentTestFailed()) return;
+
+        const auto tagged = [this](const QString& name, const QStringList& tags)
+        {
+            const QString path = temp_.filePath(name);
+            encode({"-i", tone_, "-t", "0.3", "-metadata", "title=" + tags[0], "-metadata", "artist=" + tags[1], "-metadata", "album=" + tags[2], path});
+            return path;
+        };
+        for (int i = 0; i < names.size(); ++i)
+        {
+            check(tagged(QString("latin-%1.mp3").arg(i), names[i]), names[i]);
+            if (QTest::currentTestFailed()) return;
+        }
+        // 这些容器的标签规范为 UTF-8，高位字符成对出现也不能还原成 GBK。
+        for (const QString& extension : {QString("flac"), QString("ogg"), QString("m4a")})
+        {
+            const QStringList tags{"La journée créée", "Þórr", "Björk"};
+            check(tagged("latin-pairs." + extension, tags), tags);
+            if (QTest::currentTestFailed()) return;
+        }
+    }
+
+    void legacy_tags_rescanned()
+    {
+        const auto tagged = [this](const QString& name, const QString& artist)
+        {
+            const QString path = temp_.filePath(name);
+            encode({"-i", tone_, "-t", "0.3", "-metadata", "title=Song", "-metadata", "artist=" + artist, "-metadata", "album=Album", path});
+            return path;
+        };
+        const QString affected = tagged("legacy-affected.mp3", "Björk");
+        const QString ascii = tagged("legacy-ascii.mp3", "ABBA");
+        const QString offline = tagged("legacy-offline.mp3", "Björk");
+        const QString marker = tagged("legacy-marker.mp3", "ABBA");
+        const auto song_of = [](playlist_manager& manager, const QString& path)
+        {
+            for (const auto& entry : manager.get_library_songs())
+            {
+                if (entry.song.file_path == path) return entry.song;
+            }
+            return Song{};
+        };
+        const auto run = [](const QString& sql)
+        {
+            QSqlQuery query;
+            QVERIFY2(query.exec(sql), qPrintable(sql));
+        };
+        qint64 playlist_id = -1;
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            playlist_id = manager.get_all_playlists().first().id;
+            QVERIFY(manager.add_songs_to_playlist(playlist_id, {affected, ascii, offline}));
+            QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 0, 3000);
+            // 还原成旧版本留下的数据库；ascii 的歌手与文件不同，被重扫就会变。
+            run("UPDATE Songs SET artist = 'Bj鰎k', duration_ms = 4321, play_count = 7");
+            run("UPDATE Songs SET artist = 'Kept' WHERE file_name = 'legacy-ascii.mp3'");
+            run("PRAGMA user_version = 0");
+            run("CREATE TRIGGER reject_title BEFORE UPDATE OF title ON Songs BEGIN SELECT RAISE(ABORT, 'injected upgrade failure'); END");
+        }
+        QVERIFY(QFile::rename(offline, offline + ".away"));
+        {
+            // 升级失败不影响使用，下次启动重试。
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QCOMPARE(manager.get_playlist_by_id(playlist_id).songs.size(), 3);
+            QCOMPARE(song_of(manager, affected).title, QString("Song"));
+            run("DROP TRIGGER reject_title");
+        }
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QTRY_COMPARE_WITH_TIMEOUT(song_of(manager, affected).artist, QString("Björk"), 3000);
+            QCOMPARE(song_of(manager, affected).title, QString("Song"));
+            QCOMPARE(song_of(manager, ascii).artist, QString("Kept"));
+            QCOMPARE(song_of(manager, offline).artist, QString("Bj鰎k"));
+            QCOMPARE(song_of(manager, offline).album, QString("Album"));
+            QCOMPARE(manager.get_playlist_by_id(playlist_id).songs.size(), 3);
+            for (const auto& entry : manager.get_library_songs()) QCOMPARE(entry.song.duration_ms, qint64{4321});
+            QSqlQuery counts("SELECT COUNT(*) FROM Songs WHERE play_count = 7");
+            QVERIFY(counts.next());
+            QCOMPARE(counts.value(0).toInt(), 3);
+        }
+        QVERIFY(QFile::rename(offline + ".away", offline));
+        {
+            // 文件恢复后补上重扫。
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QTRY_COMPARE_WITH_TIMEOUT(song_of(manager, offline).artist, QString("Björk"), 3000);
+            run("UPDATE Songs SET artist = '保留' WHERE file_name = 'legacy-affected.mp3'");
+        }
+        // 升级只做一次：扫描按入队顺序进行，marker 完成时不应再有别的歌曲被重扫。
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QVERIFY(manager.add_songs_to_library({marker}));
+        QTRY_COMPARE_WITH_TIMEOUT(song_of(manager, marker).artist, QString("ABBA"), 3000);
+        QCOMPARE(song_of(manager, affected).artist, QString("保留"));
+    }
+
+    void uppercase_tag_labels()
+    {
+        const QString path = temp_.filePath("uppercase.flac");
+        encode({"-i", tone_, "-metadata", "TITLE=Hyperballad", "-metadata", "ARTIST=Björk", "-metadata", "ALBUM=Post",
+                "-metadata", "LYRICS=[00:00.50]内嵌歌词", path});
+        playlist_window window;
+        auto* controller = window.findChild<playback_controller*>();
+        QSignalSpy lyrics(controller, &playback_controller::lyrics_updated);
+        controller->play_file(path);
+        QTRY_COMPARE_WITH_TIMEOUT(window.findChild<QLabel*>("artistLabel")->text(), QString("Björk"), 2000);
+        QCOMPARE(window.findChild<QLabel*>("trackTitleLabel")->text(), QString("Hyperballad"));
+        QCOMPARE(window.findChild<QLabel*>("albumLabel")->text(), QString("Post"));
+        QTRY_VERIFY_WITH_TIMEOUT(!lyrics.isEmpty(), 1000);
+        const auto lines = lyrics.last().first().value<QList<LyricLine>>();
+        QCOMPARE(lines.size(), 1);
+        QCOMPARE(lines.first().text, QString("内嵌歌词"));
+        controller->stop();
     }
 
     void formats()

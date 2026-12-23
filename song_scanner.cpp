@@ -77,7 +77,7 @@ static QString read_tag(const AVFormatContext* context, const AVStream* stream, 
     {
         entry = av_dict_get(stream->metadata, key, nullptr, 0);
     }
-    return entry != nullptr ? decode_tag_text(entry->value).trimmed() : QString();
+    return entry != nullptr ? decode_tag_text(entry->value, context->iformat->name).trimmed() : QString();
 }
 
 scanned_song song_scanner::scan(const QString& path)

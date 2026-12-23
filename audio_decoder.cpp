@@ -587,8 +587,9 @@ void audio_decoder::process_metadata_and_lyrics(AVDictionary* container_metadata
         tag = nullptr;
         while ((tag = av_dict_get(dict, "", tag, AV_DICT_IGNORE_SUFFIX)) != nullptr)
         {
-            QString key = decode_tag_text(tag->key);
-            QString value = decode_tag_text(tag->value);
+            // FLAC、Ogg 的标签键大小写不固定，统一为小写供界面查找。
+            QString key = decode_tag_text(tag->key, format_ctx_->iformat->name).toLower();
+            QString value = decode_tag_text(tag->value, format_ctx_->iformat->name);
             metadata_map.insert(key, value);
         }
     };
