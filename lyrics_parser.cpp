@@ -67,7 +67,9 @@ QList<LyricLine> lyrics_parser::parse(const QString& raw_lyrics)
         lyric.timestamp_ms = qMax<qint64>(0, lyric.timestamp_ms - offset_ms);
     }
 
-    std::sort(parsed_lyrics.begin(), parsed_lyrics.end(), [](const LyricLine& a, const LyricLine& b) { return a.timestamp_ms < b.timestamp_ms; });
+    // 双语歌词的原文和译文时间戳相同，须保持文件中的先后。
+    std::stable_sort(
+        parsed_lyrics.begin(), parsed_lyrics.end(), [](const LyricLine& a, const LyricLine& b) { return a.timestamp_ms < b.timestamp_ms; });
 
     if (parsed_lyrics.isEmpty() && !raw_lyrics.trimmed().isEmpty())
     {

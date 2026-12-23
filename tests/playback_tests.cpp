@@ -281,6 +281,43 @@ private slots:
         QCOMPARE(later.first().timestamp_ms, qint64{1250});
     }
 
+    void lyrics_bilingual_order()
+    {
+        constexpr int pairs = 40;
+        QStringList interleaved;
+        QStringList originals;
+        QStringList translations;
+        for (int i = 0; i < pairs; ++i)
+        {
+            const QString tag = QString("[00:%1.00]").arg(i, 2, 10, QChar('0'));
+            originals.append(tag + QString("原文%1").arg(i));
+            translations.append(tag + QString("译文%1").arg(i));
+            interleaved << originals.last() << translations.last();
+        }
+
+        const auto misordered = [](const QStringList& source)
+        {
+            const auto lines = lyrics_parser::parse(source.join('\n'));
+            QStringList wrong;
+            for (int i = 0; i < pairs; ++i)
+            {
+                if (lines.value(2 * i).text != QString("原文%1").arg(i) || lines.value(2 * i + 1).text != QString("译文%1").arg(i))
+                {
+                    wrong.append(QString::number(i));
+                }
+            }
+            return wrong;
+        };
+        const QStringList interleaved_wrong = misordered(interleaved);
+        const QStringList grouped_wrong = misordered(originals + translations);
+        QVERIFY2(interleaved_wrong.isEmpty() && grouped_wrong.isEmpty(),
+                 qPrintable(QString("逐行交错错 %1 组：%2；先原文后译文错 %3 组：%4")
+                                .arg(interleaved_wrong.size())
+                                .arg(interleaved_wrong.join(','))
+                                .arg(grouped_wrong.size())
+                                .arg(grouped_wrong.join(','))));
+    }
+
     static void accept_question_boxes(QTimer& timer, QObject* context)
     {
         connect(&timer, &QTimer::timeout, context, []
