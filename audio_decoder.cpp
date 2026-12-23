@@ -169,6 +169,9 @@ void audio_decoder::decoding_loop()
         return;
     }
 
+    bool has_output = false;
+    int decode_error = 0;
+
     while (is_running_)
     {
         {
@@ -231,6 +234,8 @@ void audio_decoder::decoding_loop()
                 else
                 {
                     avcodec_flush_buffers(codec_ctx_);
+                    // 丢弃跳转前的余量，下一帧会重新配置重采样器。
+                    swr_close(swr_ctx_);
                     accumulated_ms_ = target_ms;
                     seek_target_exact_ms_ = target_ms;
                 }
@@ -244,12 +249,28 @@ void audio_decoder::decoding_loop()
 
         if (receive_ret == 0)
         {
-            process_frame(frame_);
+            const int process_ret = process_frame(frame_);
+            if (process_ret < 0)
+            {
+                decode_error = process_ret;
+            }
+            else
+            {
+                has_output = true;
+            }
             continue;
         }
 
         if (receive_ret == AVERROR_EOF)
         {
+            // 个别坏帧可以跳过，但没有一帧能播放时必须报错，否则只是静默结束。
+            if (!has_output && decode_error < 0)
+            {
+                emit decoding_error(session_id_, QString("音频解码失败：%1").arg(QString::fromStdString(ffmpeg_error_string(decode_error))));
+                break;
+            }
+
+            flush_resampler();
             emit packet_ready(session_id_, nullptr);
 
             {
@@ -261,8 +282,10 @@ void audio_decoder::decoding_loop()
 
         if (receive_ret != AVERROR(EAGAIN))
         {
-            emit decoding_error(session_id_, QString("音频解码失败：%1").arg(QString::fromStdString(ffmpeg_error_string(receive_ret))));
-            break;
+            // 出错的数据已被解码器丢弃，继续取后面的帧。
+            LOG_WARN("解码音频帧失败 session {} error {}", session_id_, ffmpeg_error_string(receive_ret));
+            decode_error = receive_ret;
+            continue;
         }
 
         int read_ret = av_read_frame(format_ctx_, packet_);
@@ -289,6 +312,7 @@ void audio_decoder::decoding_loop()
             if (send_ret < 0)
             {
                 LOG_WARN("送入解码器失败 session {} error {}", session_id_, ffmpeg_error_string(send_ret));
+                decode_error = send_ret;
             }
         }
     }
@@ -404,16 +428,10 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("swr_init", ffmpeg_error_string(ret));
     }
 
-    int alloc_ret =
-        av_samples_alloc(&swr_data_, &swr_data_linesize_, target_format_.channelCount(), target_format_.sampleRate(), target_ffmpeg_fmt_, 0);
-    if (alloc_ret < 0)
-    {
-        return fail("av_samples_alloc", ffmpeg_error_string(alloc_ret));
-    }
-
     frame_ = av_frame_alloc();
+    converted_frame_ = av_frame_alloc();
     packet_ = av_packet_alloc();
-    if (frame_ == nullptr || packet_ == nullptr)
+    if (frame_ == nullptr || converted_frame_ == nullptr || packet_ == nullptr)
     {
         return fail("av_frame_alloc");
     }
@@ -441,43 +459,90 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     return true;
 }
 
-void audio_decoder::process_frame(AVFrame* frame)
+int audio_decoder::process_frame(AVFrame* frame)
 {
-    if (frame->pts != AV_NOPTS_VALUE && !first_frame_processed_)
-    {
-        start_time_offset_ms_ = static_cast<qint64>(av_q2d(time_base_) * 1000 * static_cast<double>(frame->pts));
-        first_frame_processed_ = true;
-    }
+    // MP3 解码器在参数变化后的第一帧上仍标注旧采样率，上下文中的值才是这一帧的。
+    frame->sample_rate = codec_ctx_->sample_rate;
 
-    int converted_samples = swr_convert(swr_ctx_, &swr_data_, target_format_.sampleRate(), (const uint8_t**)frame->data, frame->nb_samples);
-    if (converted_samples < 0)
-    {
-        return;
-    }
-
-    int buffer_size = av_samples_get_buffer_size(&swr_data_linesize_, target_format_.channelCount(), converted_samples, target_ffmpeg_fmt_, 1);
-    if (buffer_size <= 0)
-    {
-        return;
-    }
-
-    qint64 timestamp_ms = 0;
+    qint64 timestamp_ms = accumulated_ms_;
     if (frame->pts != AV_NOPTS_VALUE)
     {
-        auto raw_timestamp_ms = static_cast<qint64>(av_q2d(time_base_) * 1000 * static_cast<double>(frame->pts));
+        const auto raw_timestamp_ms = static_cast<qint64>(av_q2d(time_base_) * 1000 * static_cast<double>(frame->pts));
+        if (!first_frame_processed_)
+        {
+            start_time_offset_ms_ = raw_timestamp_ms;
+            first_frame_processed_ = true;
+        }
         timestamp_ms = raw_timestamp_ms - start_time_offset_ms_;
     }
-    else
+
+    // 重采样器初始化后保存的是补全的布局，未指定的布局会被它当作每帧都在变化。
+    if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
     {
-        qint64 duration_ms = static_cast<qint64>(frame->nb_samples) * 1000 / codec_ctx_->sample_rate;
-        timestamp_ms = accumulated_ms_ + duration_ms;
+        av_channel_layout_default(&frame->ch_layout, frame->ch_layout.nb_channels);
     }
 
-    accumulated_ms_ = timestamp_ms;
+    qint64 buffered_ms = swr_is_initialized(swr_ctx_) != 0 ? swr_get_delay(swr_ctx_, 1000) : 0;
+    int ret = convert_frame(frame);
+    if (ret == AVERROR_INPUT_CHANGED)
+    {
+        LOG_INFO("音频参数变化 session {} sample_rate {} channels {} sample_fmt {}",
+                 session_id_,
+                 frame->sample_rate,
+                 frame->ch_layout.nb_channels,
+                 av_get_sample_fmt_name(static_cast<AVSampleFormat>(frame->format)));
+        flush_resampler();
+        swr_close(swr_ctx_);
+        buffered_ms = 0;
+        ret = convert_frame(frame);
+    }
+    if (ret < 0)
+    {
+        LOG_WARN("转换音频帧失败 session {} error {}", session_id_, ffmpeg_error_string(ret));
+        return ret;
+    }
+
+    accumulated_ms_ = timestamp_ms + static_cast<qint64>(frame->nb_samples) * 1000 / frame->sample_rate;
+    emit_converted(timestamp_ms - buffered_ms);
+    return 0;
+}
+
+// 重采样器未初始化时按 frame 的参数配置；frame 为空时取出余量。
+int audio_decoder::convert_frame(const AVFrame* frame)
+{
+    av_frame_unref(converted_frame_);
+    converted_frame_->format = target_ffmpeg_fmt_;
+    converted_frame_->sample_rate = target_format_.sampleRate();
+    av_channel_layout_default(&converted_frame_->ch_layout, target_format_.channelCount());
+    return swr_convert_frame(swr_ctx_, converted_frame_, frame);
+}
+
+void audio_decoder::flush_resampler()
+{
+    while (swr_is_initialized(swr_ctx_) != 0)
+    {
+        const qint64 timestamp_ms = accumulated_ms_ - swr_get_delay(swr_ctx_, 1000);
+        if (convert_frame(nullptr) < 0 || converted_frame_->nb_samples == 0)
+        {
+            break;
+        }
+        emit_converted(timestamp_ms);
+    }
+}
+
+void audio_decoder::emit_converted(qint64 timestamp_ms)
+{
+    const int converted_samples = converted_frame_->nb_samples;
+    const int bytes_per_frame = av_get_bytes_per_sample(target_ffmpeg_fmt_) * target_format_.channelCount();
+    if (converted_samples <= 0 || bytes_per_frame <= 0)
+    {
+        return;
+    }
+
     timestamp_ms = std::max<qint64>(timestamp_ms, 0);
 
-    const uint8_t* packet_data = swr_data_;
-    int packet_size = buffer_size;
+    const uint8_t* packet_data = converted_frame_->data[0];
+    qint64 packet_size = static_cast<qint64>(converted_samples) * bytes_per_frame;
 
     if (seek_target_exact_ms_ >= 0)
     {
@@ -490,13 +555,6 @@ void audio_decoder::process_frame(AVFrame* frame)
 
         if (timestamp_ms < seek_target_exact_ms_)
         {
-            const int bytes_per_sample = av_get_bytes_per_sample(target_ffmpeg_fmt_);
-            const int bytes_per_frame = bytes_per_sample * target_format_.channelCount();
-            if (bytes_per_frame <= 0)
-            {
-                return;
-            }
-
             qint64 samples_to_skip = ((seek_target_exact_ms_ - timestamp_ms) * target_format_.sampleRate()) / 1000;
             samples_to_skip = qBound<qint64>(0, samples_to_skip, static_cast<qint64>(converted_samples));
             const qint64 bytes_to_skip = samples_to_skip * bytes_per_frame;
@@ -506,7 +564,7 @@ void audio_decoder::process_frame(AVFrame* frame)
             }
 
             packet_data += bytes_to_skip;
-            packet_size -= static_cast<int>(bytes_to_skip);
+            packet_size -= bytes_to_skip;
             timestamp_ms = seek_target_exact_ms_;
         }
 
@@ -599,13 +657,14 @@ void audio_decoder::close_audio_context()
         av_frame_free(&frame_);
         frame_ = nullptr;
     }
+    if (converted_frame_ != nullptr)
+    {
+        av_frame_free(&converted_frame_);
+        converted_frame_ = nullptr;
+    }
     if (packet_ != nullptr)
     {
         av_packet_free(&packet_);
         packet_ = nullptr;
-    }
-    if (swr_data_ != nullptr)
-    {
-        av_freep(&swr_data_);
     }
 }

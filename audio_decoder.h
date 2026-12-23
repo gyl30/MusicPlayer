@@ -55,7 +55,10 @@ class audio_decoder : public QObject
 
     bool open_audio_context(const QString& file_path);
     void close_audio_context();
-    void process_frame(AVFrame* frame);
+    int process_frame(AVFrame* frame);
+    int convert_frame(const AVFrame* frame);
+    void flush_resampler();
+    void emit_converted(qint64 timestamp_ms);
     void process_metadata_and_lyrics(AVDictionary* container_metadata, AVDictionary* stream_metadata);
 
    private:
@@ -78,14 +81,14 @@ class audio_decoder : public QObject
     AVCodecContext* codec_ctx_ = nullptr;
     SwrContext* swr_ctx_ = nullptr;
     AVFrame* frame_ = nullptr;
+    AVFrame* converted_frame_ = nullptr;
     AVPacket* packet_ = nullptr;
-    uint8_t* swr_data_ = nullptr;
-    int swr_data_linesize_ = 0;
     int audio_stream_index_ = -1;
     qint64 seek_target_exact_ms_ = -1;
     AVRational time_base_;
     QAudioFormat target_format_;
     AVSampleFormat target_ffmpeg_fmt_ = AV_SAMPLE_FMT_NONE;
+    // 已送入重采样器的内容的结束时间。
     qint64 accumulated_ms_ = 0;
 
     qint64 start_time_offset_ms_ = 0;

@@ -38,6 +38,7 @@
 #include "scoped_exit.h"
 #include "log.h"
 #include <sstream>
+#include <utility>
 #include <spdlog/sinks/ostream_sink.h>
 
 extern "C"
@@ -139,6 +140,89 @@ private:
             }
         }
         return rows;
+    }
+
+    struct decode_result
+    {
+        QAudioFormat format;
+        std::vector<qint16> samples;
+        QStringList errors;
+        int finished = 0;
+
+        double seconds() const { return static_cast<double>(samples.size()) / format.channelCount() / format.sampleRate(); }
+
+        // 第一声道在 [from, to) 秒内的过零频率，用来判断音高即播放速度。
+        double frequency(double from, double to) const
+        {
+            const auto channels = static_cast<size_t>(format.channelCount());
+            const auto begin = static_cast<size_t>(from * format.sampleRate());
+            const auto end = std::min(static_cast<size_t>(to * format.sampleRate()), samples.size() / channels);
+            int crossings = 0;
+            for (size_t i = begin + 1; i < end; ++i)
+            {
+                if ((samples[(i - 1) * channels] < 0) != (samples[i * channels] < 0)) ++crossings;
+            }
+            return crossings / 2.0 / (to - from);
+        }
+    };
+
+    // 不经音频设备解码到结束或出错。seek_ms 非负时，输出达到 seek_after 秒后跳转，只返回跳转后的内容。
+    static void decode_all(const QString& file, decode_result& result, qint64 seek_ms = -1, double seek_after = 0)
+    {
+        std::atomic<bool> done{false};
+        audio_decoder decoder;
+        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64, const QAudioFormat& format)
+        {
+            result.format = format;
+            decoder.resume_decoding();
+        }, Qt::DirectConnection);
+        connect(&decoder, &audio_decoder::packet_ready, &decoder, [&](qint64, const std::shared_ptr<audio_packet>& packet)
+        {
+            if (packet == nullptr)
+            {
+                ++result.finished;
+                done = true;
+                return;
+            }
+            const auto* data = reinterpret_cast<const qint16*>(packet->data.data());
+            result.samples.insert(result.samples.end(), data, data + packet->data.size() / sizeof(qint16));
+            if (seek_ms >= 0 && result.seconds() >= seek_after)
+            {
+                decoder.seek(1, std::exchange(seek_ms, -1));
+            }
+        }, Qt::DirectConnection);
+        connect(&decoder, &audio_decoder::seek_finished, &decoder, [&](qint64, qint64 actual_ms)
+        {
+            if (actual_ms < 0) result.errors.append("跳转失败");
+            result.samples.clear();
+            decoder.resume_decoding();
+        }, Qt::DirectConnection);
+        connect(&decoder, &audio_decoder::decoding_error, &decoder, [&](qint64, const QString& error)
+        {
+            result.errors.append(error);
+            done = true;
+        }, Qt::DirectConnection);
+        decoder.start_decoding(1, file);
+        QTRY_VERIFY_WITH_TIMEOUT(done.load(), 10000);
+        decoder.shutdown();
+    }
+
+    // 生成 440 Hz 与 880 Hz 两段参数不同的 MP3 并按字节拼接。
+    void encode_joined_mp3(const QString& path, const QStringList& first, const QStringList& second)
+    {
+        QByteArray joined;
+        const QString part = temp_.filePath("joined-part.mp3");
+        for (const auto& [frequency, options] : {std::pair{440, first}, std::pair{880, second}})
+        {
+            encode(QStringList{"-f", "lavfi", "-i", QString("sine=frequency=%1:sample_rate=44100:duration=2").arg(frequency)} + options +
+                   QStringList{"-id3v2_version", "0", "-write_xing", "0", part});
+            QFile file(part);
+            QVERIFY(file.open(QFile::ReadOnly));
+            joined += file.readAll();
+        }
+        QFile output(path);
+        QVERIFY(output.open(QFile::WriteOnly));
+        QCOMPARE(output.write(joined), joined.size());
     }
 
 private slots:
@@ -1632,6 +1716,139 @@ private slots:
             QCOMPARE(errors.count(), 0);
             controller.stop();
         }
+    }
+
+    void mid_stream_format_change_data()
+    {
+        QTest::addColumn<QStringList>("first");
+        QTest::addColumn<QStringList>("second");
+        const QStringList stereo{"-ac", "2"};
+        const QStringList mono{"-ac", "1"};
+        const QStringList low_rate{"-ac", "1", "-ar", "22050"};
+        QTest::newRow("stereo_to_mono") << stereo << mono;
+        QTest::newRow("mono_to_stereo") << mono << stereo;
+        QTest::newRow("rate_down") << mono << low_rate;
+        QTest::newRow("rate_up") << low_rate << mono;
+        QTest::newRow("rate_and_channels") << stereo << low_rate;
+    }
+
+    void mid_stream_format_change()
+    {
+        QFETCH(QStringList, first);
+        QFETCH(QStringList, second);
+        const QString file = temp_.filePath("joined.mp3");
+        encode_joined_mp3(file, first, second);
+        decode_result result;
+        decode_all(file, result);
+        QCOMPARE(result.errors, QStringList());
+        QCOMPARE(result.finished, 1);
+        QVERIFY2(std::abs(result.seconds() - 4.0) < 0.2, qPrintable(QString::number(result.seconds())));
+        const double before = result.frequency(0.5, 1.5);
+        const double after = result.frequency(2.5, 3.5);
+        QVERIFY2(std::abs(before - 440) < 5, qPrintable(QString::number(before)));
+        QVERIFY2(std::abs(after - 880) < 5, qPrintable(QString::number(after)));
+    }
+
+    void seek_across_format_change()
+    {
+        const QString raw = temp_.filePath("joined-seek.mp3");
+        encode_joined_mp3(raw, {"-ac", "2"}, {"-ac", "1", "-ar", "22050"});
+        // Matroska 保存准确的时间戳，跳转位置才有可比的基准。
+        const QString file = temp_.filePath("joined-seek.mkv");
+        encode({"-i", raw, "-c", "copy", file});
+        // 参数变化前跳回开头的结果作为基准；从后一段跳回须逐采样一致，不能带出跳转前的残留。
+        decode_result whole;
+        decode_all(file, whole, 0, 1.0);
+        QCOMPARE(whole.errors, QStringList());
+        decode_result restarted;
+        decode_all(file, restarted, 0, 3.0);
+        QCOMPARE(restarted.errors, QStringList());
+        QCOMPARE(restarted.samples.size(), whole.samples.size());
+        QVERIFY(restarted.samples == whole.samples);
+
+        // 跳进采样率不同的后一段，剩余时长须对应目标位置。
+        decode_result later;
+        decode_all(file, later, 3000, 0.5);
+        QCOMPARE(later.errors, QStringList());
+        QVERIFY2(std::abs(later.seconds() - (whole.seconds() - 3.0)) < 0.005,
+                 qPrintable(QString("%1 %2").arg(later.seconds()).arg(whole.seconds())));
+        decode_result repeated;
+        decode_all(file, repeated, 3000, 3.5);
+        QCOMPARE(repeated.errors, QStringList());
+        QCOMPARE(repeated.samples.size(), later.samples.size());
+        QVERIFY(repeated.samples == later.samples);
+        const double pitch = later.frequency(0.1, 0.9);
+        QVERIFY2(std::abs(pitch - 880) < 5, qPrintable(QString::number(pitch)));
+    }
+
+    void damaged_flac_frame()
+    {
+        const QString file = temp_.filePath("damaged.flac");
+        encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=5", file});
+        QFile flac(file);
+        QVERIFY(flac.open(QFile::ReadWrite));
+        // 破坏中间一帧的帧头，它会并入前一帧的数据包，错误在取帧而不是送包时出现。
+        const qsizetype header = flac.readAll().indexOf(QByteArray("\xFF\xF8", 2), flac.size() / 2);
+        QVERIFY(header > 0);
+        QVERIFY(flac.seek(header));
+        QCOMPARE(flac.write(QByteArray(64, '\x55')), qint64{64});
+        flac.close();
+        decode_result result;
+        decode_all(file, result);
+        QCOMPARE(result.errors, QStringList());
+        QCOMPARE(result.finished, 1);
+        QVERIFY2(result.seconds() > 4.7 && result.seconds() < 5.1, qPrintable(QString::number(result.seconds())));
+    }
+
+    void undecodable_audio_reports_error()
+    {
+        const QString file = temp_.filePath("undecodable.flac");
+        encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=5", file});
+        QFile flac(file);
+        QVERIFY(flac.open(QFile::ReadWrite));
+        QByteArray data = flac.readAll();
+        // 保留各帧的帧头，只破坏帧内容，使文件能打开但没有一帧能解码。
+        const QByteArray sync("\xFF\xF8", 2);
+        int frames = 0;
+        for (qsizetype at = data.indexOf(sync); at >= 0; at = data.indexOf(sync, at + 2))
+        {
+            const qsizetype next = data.indexOf(sync, at + 2);
+            const qsizetype end = next < 0 ? data.size() : next;
+            for (qsizetype i = at + 16; i < end; ++i) data[i] = '\x55';
+            ++frames;
+        }
+        QVERIFY(frames > 10);
+        QVERIFY(flac.seek(0));
+        QCOMPARE(flac.write(data), data.size());
+        flac.close();
+
+        playback_controller controller;
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        controller.play_file(file);
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 3000);
+        QTest::qWait(150);
+        QCOMPARE(errors.count(), 1);
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(!controller.is_media_loaded());
+    }
+
+    void long_frames()
+    {
+        // TTA 每帧约 1.04 秒。
+        const QString file = temp_.filePath("long-frames.tta");
+        encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=60", file});
+        decode_result whole;
+        decode_all(file, whole);
+        QCOMPARE(whole.errors, QStringList());
+        QCOMPARE(whole.samples.size(), size_t{60 * 44100});
+
+        decode_result later;
+        decode_all(file, later, 30500, 5.0);
+        QCOMPARE(later.errors, QStringList());
+        QVERIFY2(std::abs(later.seconds() - 29.5) < 0.005, qPrintable(QString::number(later.seconds())));
+        const std::vector<qint16> expected(whole.samples.end() - static_cast<std::ptrdiff_t>(later.samples.size()), whole.samples.end());
+        QVERIFY(later.samples == expected);
     }
 
     void missing_file_notice()
