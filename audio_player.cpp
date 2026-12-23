@@ -10,6 +10,19 @@ constexpr int kPacketEnqueueMaxWaitMs = 2000;
 constexpr auto kBufferLowWatermarkSeconds = 2L;
 constexpr auto kBufferHighWatermarkSeconds = 5L;
 
+// SDL 混音音量只有 0 到 128 级，低音量会被截断成静音，因此直接用浮点增益缩放采样。
+static void apply_gain(Uint8* output, const Uint8* input, size_t bytes, float gain)
+{
+    for (size_t offset = 0; offset + sizeof(Sint16) <= bytes; offset += sizeof(Sint16))
+    {
+        Sint16 sample = 0;
+        SDL_memcpy(&sample, input + offset, sizeof(sample));
+        const float scaled = std::round(static_cast<float>(static_cast<Sint16>(SDL_SwapLE16(sample))) * gain);
+        sample = static_cast<Sint16>(SDL_SwapLE16(static_cast<Sint16>(std::clamp(scaled, -32768.0F, 32767.0F))));
+        SDL_memcpy(output + offset, &sample, sizeof(sample));
+    }
+}
+
 void audio_player::audio_callback(void* userdata, Uint8* stream, int len)
 {
     auto* player = static_cast<audio_player*>(userdata);
@@ -53,11 +66,10 @@ void audio_player::clear_queue()
 void audio_player::set_volume(int volume_percent)
 {
     int clamped_percent = qBound(0, volume_percent, 100);
-    float factor = std::pow(static_cast<float>(clamped_percent) / 100.0F, 3.0F);
-    int sdl_volume = static_cast<int>(factor * SDL_MIX_MAXVOLUME);
+    float gain = std::pow(static_cast<float>(clamped_percent) / 100.0F, 3.0F);
 
-    volume_.store(sdl_volume);
-    LOG_DEBUG("设置音量 percent {} sdl {}", volume_percent, sdl_volume);
+    gain_.store(gain);
+    LOG_DEBUG("设置音量 percent {} gain {}", volume_percent, gain);
 }
 
 void audio_player::on_playback_completed_internal()
@@ -257,7 +269,7 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 
     Uint8* stream_ptr = stream;
     int bytes_to_fill = len;
-    int current_sdl_volume = volume_.load(std::memory_order_relaxed);
+    const float current_gain = gain_.load(std::memory_order_relaxed);
 
     while (bytes_to_fill > 0)
     {
@@ -271,11 +283,7 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 
         if (bytes_to_copy > 0)
         {
-            SDL_MixAudioFormat(stream_ptr,
-                               current_packet_->data.data() + current_packet_->bytes_played,
-                               audio_spec_.format,
-                               static_cast<Uint32>(bytes_to_copy),
-                               current_sdl_volume);
+            apply_gain(stream_ptr, current_packet_->data.data() + current_packet_->bytes_played, bytes_to_copy, current_gain);
 
             stream_ptr += bytes_to_copy;
             bytes_to_fill -= static_cast<int>(bytes_to_copy);

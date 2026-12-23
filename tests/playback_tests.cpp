@@ -2230,6 +2230,74 @@ private slots:
         controller.stop();
     }
 
+    void low_volume_audible()
+    {
+        // disk 驱动把送往设备的采样原样写入文件，可直接检查用户听到的内容。
+        const QString output = temp_.filePath("device-output.raw");
+        const bool had_driver = qEnvironmentVariableIsSet("SDL_AUDIODRIVER");
+        const QByteArray old_driver = qgetenv("SDL_AUDIODRIVER");
+        const bool had_file = qEnvironmentVariableIsSet("SDL_DISKAUDIOFILE");
+        const QByteArray old_file = qgetenv("SDL_DISKAUDIOFILE");
+        DEFER(had_driver ? qputenv("SDL_AUDIODRIVER", old_driver) : qunsetenv("SDL_AUDIODRIVER");
+              had_file ? qputenv("SDL_DISKAUDIOFILE", old_file) : qunsetenv("SDL_DISKAUDIOFILE"));
+        qputenv("SDL_AUDIODRIVER", "disk");
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(output));
+
+        QAudioFormat format;
+        format.setSampleRate(48000);
+        format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Int16);
+        // 满幅锯齿波，包含 S16 的两个极值。
+        QByteArray source(4800 * 2, Qt::Uninitialized);
+        for (int i = 0; i < 4800; ++i)
+        {
+            qToLittleEndian<qint16>(static_cast<qint16>(-32768 + (i % 256) * 257), source.data() + i * 2);
+        }
+
+        const auto play = [&](int volume, QByteArray& played)
+        {
+            {
+                audio_player player;
+                QCOMPARE(QString(SDL_GetCurrentAudioDriver()), QString("disk"));
+                QSignalSpy finished(&player, &audio_player::playback_finished);
+                player.set_volume(volume);
+                player.start_playback(1, format);
+                auto packet = std::make_shared<audio_packet>();
+                packet->ms = 0;
+                packet->data.assign(source.begin(), source.end());
+                player.enqueue_packet(1, packet);
+                player.enqueue_packet(1, nullptr);
+                QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 3000);
+            }
+            QFile file(output);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            played = file.readAll();
+            QVERIFY(played.size() >= source.size());
+        };
+        const auto peak = [](const QByteArray& samples)
+        {
+            int value = 0;
+            for (qsizetype i = 0; i + 1 < samples.size(); i += 2)
+            {
+                value = qMax(value, qAbs(static_cast<int>(qFromLittleEndian<qint16>(samples.constData() + i))));
+            }
+            return value;
+        };
+
+        QMap<int, int> peaks;
+        for (const int volume : {0, 10, 19, 25, 50, 100})
+        {
+            QByteArray played;
+            play(volume, played);
+            if (QTest::currentTestFailed()) return;
+            peaks[volume] = peak(played);
+            if (volume == 100) QVERIFY(played.contains(source));
+        }
+        // 满幅 32768 乘以音量的三次方，再四舍五入。
+        const QMap<int, int> expected{{0, 0}, {10, 33}, {19, 225}, {25, 512}, {50, 4096}, {100, 32768}};
+        QCOMPARE(peaks, expected);
+    }
+
     void real_files()
     {
         const QStringList files = QString::fromUtf8(qgetenv("MUSICPLAYER_TEST_FILES")).split('\n', Qt::SkipEmptyParts);

@@ -72,7 +72,7 @@ class audio_player : public QObject
     qint64 buffer_high_water_mark_ = 0;
     std::atomic<bool> low_water_mark_triggered_{false};
 
-    std::atomic<int> volume_{128};
+    std::atomic<float> gain_{1.0F};
 
     // 欠载只在回调线程计数，由播放器线程写日志，避免在音频回调里做 IO。
     std::atomic<int> underrun_count_{0};
