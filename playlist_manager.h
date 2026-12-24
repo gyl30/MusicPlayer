@@ -8,6 +8,14 @@
 class database_manager;
 class song_scanner;
 
+enum class library_load_result
+{
+    loaded,
+    database_unreadable,
+    // 数据库可用，但旧版播放列表文件没有导入，下次启动时重试。
+    migration_failed
+};
+
 class playlist_manager : public QObject
 {
     Q_OBJECT
@@ -16,11 +24,13 @@ class playlist_manager : public QObject
     explicit playlist_manager(QObject* parent = nullptr);
     ~playlist_manager() override;
 
-    void initialize_and_load();
+    library_load_result initialize_and_load();
 
-    [[nodiscard]] QList<Playlist> get_all_playlists() const;
+    // 读取失败时 ok 为 false，用于区分“没有歌单”。
+    [[nodiscard]] QList<Playlist> get_all_playlists(bool* ok = nullptr) const;
+    // 歌单不存在或读取失败时返回 id 为 -1 的空歌单，save_playlists 不接受这样的歌单。
     [[nodiscard]] Playlist get_playlist_by_id(qint64 id) const;
-    [[nodiscard]] QList<LibrarySong> get_library_songs() const;
+    [[nodiscard]] QList<LibrarySong> get_library_songs(bool* ok = nullptr) const;
     void increment_play_count(const QString& file_path);
 
    public slots:
@@ -44,7 +54,8 @@ class playlist_manager : public QObject
     void library_changed();
 
    private:
-    void perform_migration();
+    // 没有旧文件或已导入时返回 true。
+    bool perform_migration();
     database_manager* db_manager_ = nullptr;
     song_scanner* scanner_ = nullptr;
 };

@@ -151,12 +151,20 @@ void music_library_view::refresh_when_visible()
 
 void music_library_view::refresh()
 {
-    dirty_ = false;
+    bool readable = false;
+    const QList<LibrarySong> entries = manager_->get_library_songs(&readable);
+    // 读取失败时保留原有显示，下次显示时重试。
+    dirty_ = !readable;
+    read_failed_ = !readable;
+    if (!readable)
+    {
+        update_empty_hint();
+        return;
+    }
     const QStringList selected_list = selected_paths();
     const QSet<QString> selected(selected_list.cbegin(), selected_list.cend());
     const QString current = currentItem() != nullptr ? currentItem()->data(0, Qt::UserRole).toString() : QString();
 
-    const QList<LibrarySong> entries = manager_->get_library_songs();
     QList<Song> songs;
     for (const auto& entry : entries) songs.append(entry.song);
 
@@ -221,7 +229,7 @@ void music_library_view::refresh()
         for (const QString& name : names)
         {
             QTreeWidgetItem* group = groups.value(name);
-            group->setText(0, QString("%1 [%2]").arg(name).arg(group->childCount()));
+            group->setText(0, QString("%1 [%2]").arg(name, QString::number(group->childCount())));
             rows.append(group);
         }
     }
@@ -284,6 +292,11 @@ void music_library_view::set_filter(const QString& keyword)
 
 void music_library_view::update_empty_hint()
 {
+    if (topLevelItemCount() == 0 && read_failed_)
+    {
+        empty_hint_->show_message("音乐库读取失败，原有数据没有改动");
+        return;
+    }
     if (topLevelItemCount() == 0)
     {
         empty_hint_->show_message("音乐库还是空的，添加音乐后会显示在这里", "添加音乐");
@@ -415,8 +428,15 @@ void music_library_view::on_delete_action()
 
 void music_library_view::on_cleanup_invalid_action()
 {
+    bool readable = false;
+    const QList<LibrarySong> entries = manager_->get_library_songs(&readable);
+    if (!readable)
+    {
+        QMessageBox::warning(this, "读取失败", "音乐库读取失败，没有进行任何修改，请稍后重试。");
+        return;
+    }
     QStringList missing;
-    for (const auto& entry : manager_->get_library_songs())
+    for (const auto& entry : entries)
     {
         if (!QFileInfo(entry.song.file_path).isFile()) missing.append(entry.song.file_path);
     }

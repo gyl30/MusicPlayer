@@ -5,6 +5,8 @@
 #include <QAudioFormat>
 #include <atomic>
 #include <memory>
+#include <optional>
+#include <utility>
 #include <QMap>
 #include <QByteArray>
 #include <QList>
@@ -58,6 +60,7 @@ class playback_controller : public QObject
     void on_progress_update(qint64 session_id, qint64 current_ms);
     void on_playback_completed(qint64 session_id);
     void on_buffer_level_low(qint64 session_id);
+    void on_decoding_error(qint64 session_id, const QString& error_message, const QString& detail);
     void on_metadata_ready(qint64 session_id, const QMap<QString, QString>& metadata);
     void on_cover_art_ready(qint64 session_id, const QByteArray& image_data);
     void on_lyrics_ready(qint64 session_id, const QList<LyricLine>& lyrics);
@@ -67,6 +70,7 @@ class playback_controller : public QObject
     void resume_decoding(qint64 session_id);
     // source 是出错的组件名，只用于日志。
     void fail_session(const char* source, qint64 session_id, const QString& error_message, const QString& detail);
+    void report_pending_error();
 
     QThread* decoder_thread_ = nullptr;
     audio_decoder* decoder_ = nullptr;
@@ -83,6 +87,8 @@ class playback_controller : public QObject
     bool is_seeking_ = false;
     qint64 pending_seek_ms_ = -1;
     qint64 playback_start_position_ms_ = 0;
+    // 解码中途的错误（说明和细节），等缓冲的声音播完后再报告。
+    std::optional<std::pair<QString, QString>> pending_error_;
     int cached_volume_ = 80;
 };
 

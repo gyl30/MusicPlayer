@@ -3,7 +3,7 @@
 #include <QFileInfo>
 #include <algorithm>
 #include <QStandardPaths>
-#include <QDir>
+#include <QCryptographicHash>
 #include "log.h"
 #include "playlist_manager.h"
 #include "database_manager.h"
@@ -27,102 +27,112 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
 
 playlist_manager::~playlist_manager() { scanner_->shutdown(); }
 
-void playlist_manager::initialize_and_load()
+library_load_result playlist_manager::initialize_and_load()
 {
     if (!db_manager_->initialize())
     {
         LOG_ERROR("数据库管理器初始化失败");
-        return;
+        return library_load_result::database_unreadable;
     }
-    perform_migration();
+    const bool migrated = perform_migration();
+    bool readable = false;
+    if (migrated && get_all_playlists(&readable).isEmpty() && readable)
+    {
+        LOG_WARN("没有播放列表 创建默认列表");
+        create_new_playlist("默认列表");
+    }
     scanner_->enqueue(db_manager_->pending_scan_paths());
+    return migrated ? library_load_result::loaded : library_load_result::migration_failed;
 }
 
-void playlist_manager::perform_migration()
+static QList<Playlist> parse_legacy_playlists(const QByteArray& content)
 {
-    const QString app_data_path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    const QString old_playlist_path = app_data_path + "/playlists.txt";
-    const QString backup_playlist_path = app_data_path + "/playlists.txt.bak";
+    QList<Playlist> playlists;
+    Playlist current;
+    const auto finalize_current = [&]
+    {
+        if (!current.name.isEmpty())
+        {
+            playlists.append(current);
+        }
+        current = Playlist();
+    };
+    QTextStream in(content);
+    while (!in.atEnd())
+    {
+        const QString line = in.readLine().trimmed();
+        if (line.startsWith("[PLAYLIST_ID]"))
+        {
+            finalize_current();
+        }
+        else if (line.startsWith("[PLAYLIST_NAME]"))
+        {
+            current.name = line.mid(15);
+        }
+        else if (!line.isEmpty())
+        {
+            // 文件可能在暂时没有挂载的磁盘上，不检查是否存在。
+            current.songs.append({line, QFileInfo(line).fileName()});
+        }
+    }
+    finalize_current();
+    return playlists;
+}
 
+static QString unused_backup_path(const QString& path)
+{
+    QString backup = path + ".bak";
+    for (int i = 1; QFileInfo::exists(backup); ++i)
+    {
+        backup = QString("%1.bak.%2").arg(path).arg(i);
+    }
+    return backup;
+}
+
+bool playlist_manager::perform_migration()
+{
+    const QString old_playlist_path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/playlists.txt";
     QFile old_file(old_playlist_path);
     if (!old_file.exists())
     {
-        if (get_all_playlists().isEmpty())
-        {
-            LOG_WARN("未找到播放列表 创建默认列表");
-            create_new_playlist("默认列表");
-        }
-        return;
+        return true;
     }
 
     LOG_INFO("检测到旧的播放列表文本文件 开始迁移到数据库");
 
-    if (!old_file.open(QIODevice::ReadOnly | QIODevice::Text))
+    if (!old_file.open(QIODevice::ReadOnly))
     {
-        LOG_ERROR("无法打开旧的播放列表文件进行迁移");
-        return;
+        LOG_ERROR("无法打开旧的播放列表文件进行迁移 {}", old_file.errorString().toStdString());
+        return false;
     }
-
-    QTextStream in(&old_file);
-    Playlist current_playlist;
-    QString current_playlist_name;
-
-    auto finalize_current_playlist = [&]()
+    const QByteArray content = old_file.readAll();
+    if (old_file.error() != QFileDevice::NoError)
     {
-        if (!current_playlist_name.isEmpty())
-        {
-            LOG_DEBUG("正在迁移播放列表 {}", current_playlist_name.toStdString());
-            Playlist new_db_playlist = db_manager_->create_playlist(current_playlist_name);
-            if (new_db_playlist.id != -1)
-            {
-                QStringList paths;
-                for (const auto& song : current_playlist.songs)
-                {
-                    paths.append(song.file_path);
-                }
-                db_manager_->add_songs_to_playlist(new_db_playlist.id, paths);
-            }
-        }
-        current_playlist = Playlist();
-        current_playlist_name.clear();
-    };
-
-    while (!in.atEnd())
-    {
-        QString line = in.readLine().trimmed();
-        if (line.startsWith("[PLAYLIST_ID]"))
-        {
-            finalize_current_playlist();
-        }
-        else if (line.startsWith("[PLAYLIST_NAME]"))
-        {
-            current_playlist_name = line.mid(15);
-        }
-        else if (!line.isEmpty())
-        {
-            QFileInfo file_info(line);
-            if (file_info.exists() && file_info.isFile())
-            {
-                current_playlist.songs.append({line, file_info.fileName()});
-            }
-        }
+        LOG_ERROR("读取旧的播放列表文件失败 {}", old_file.errorString().toStdString());
+        return false;
     }
-    finalize_current_playlist();
     old_file.close();
 
-    if (old_file.rename(backup_playlist_path))
+    const QString source_id = QString::fromLatin1(QCryptographicHash::hash(content, QCryptographicHash::Sha256).toHex());
+    if (!db_manager_->import_playlists(parse_legacy_playlists(content), source_id))
     {
-        LOG_INFO("旧的播放列表文件已成功备份到 {}", backup_playlist_path.toStdString());
+        LOG_ERROR("数据迁移失败 保留旧文件等待下次重试");
+        return false;
     }
-    else
-    {
-        LOG_ERROR("备份旧的播放列表文件失败");
-    }
-
     LOG_INFO("数据迁移完成");
+
+    const QString backup_playlist_path = unused_backup_path(old_playlist_path);
+    if (!old_file.rename(backup_playlist_path))
+    {
+        LOG_ERROR("备份旧的播放列表文件失败 {}", old_file.errorString().toStdString());
+        return true;
+    }
+    db_manager_->finish_import();
+    LOG_INFO("旧的播放列表文件已成功备份到 {}", backup_playlist_path.toStdString());
+    return true;
 }
 
-QList<Playlist> playlist_manager::get_all_playlists() const { return db_manager_->get_all_playlist_summaries(); }
+QList<Playlist> playlist_manager::get_all_playlists(bool* ok) const { return db_manager_->get_all_playlist_summaries(ok); }
 
 Playlist playlist_manager::get_playlist_by_id(qint64 id) const { return db_manager_->get_playlist_with_songs(id); }
 
@@ -209,6 +219,10 @@ bool playlist_manager::sort_playlist(qint64 id)
 {
     LOG_INFO("排序播放列表 id {}", id);
     Playlist playlist = db_manager_->get_playlist_with_songs(id);
+    if (playlist.id == -1)
+    {
+        return false;
+    }
 
     QList<Song> sorted;
     for (const qsizetype index : sorted_song_order(playlist.songs))
@@ -235,7 +249,7 @@ bool playlist_manager::save_playlists(const QMap<qint64, Playlist>& playlists)
     return true;
 }
 
-QList<LibrarySong> playlist_manager::get_library_songs() const { return db_manager_->get_library_songs(); }
+QList<LibrarySong> playlist_manager::get_library_songs(bool* ok) const { return db_manager_->get_library_songs(ok); }
 
 bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
 {

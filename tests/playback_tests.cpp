@@ -32,8 +32,11 @@
 #include "quick_editor.h"
 #include "song_delegate.h"
 #include "song_text.h"
+#include "tag_text.h"
 #include <cmath>
+#include <functional>
 #include <atomic>
+#include <functional>
 #include "audio_decoder.h"
 #include "audio_player.h"
 #include "playback_controller.h"
@@ -255,6 +258,21 @@ private:
         QCOMPARE(output.write(joined), joined.size());
     }
 
+    // 两段参数不同的 Ogg 拼接，前一段 seconds 秒可以正常解码，读到后一段时出错。前一段另存为 broken-part.ogg。
+    void encode_broken_ogg(const QString& path, int seconds)
+    {
+        const QString part = temp_.filePath("broken-part.ogg");
+        const QString tail = temp_.filePath("broken-tail.ogg");
+        encode({"-f", "lavfi", "-i", QString("sine=frequency=440:sample_rate=44100:duration=%1").arg(seconds), part});
+        encode({"-i", tone_, "-t", "1", "-ac", "2", tail});
+        QVERIFY(QFile::remove(path) || !QFile::exists(path));
+        QVERIFY(QFile::copy(part, path));
+        QFile output(path);
+        QFile input(tail);
+        QVERIFY(output.open(QFile::Append) && input.open(QFile::ReadOnly));
+        QCOMPARE(output.write(input.readAll()), input.size());
+    }
+
     // 生成带标签的歌曲：每项为文件名、标题、歌手，返回路径。
     QStringList tagged_songs(const QList<QStringList>& songs)
     {
@@ -267,10 +285,125 @@ private:
         return paths;
     }
 
+    // 在歌曲上打开右键菜单，菜单打开期间先执行 while_open，再选择菜单项（target 为子菜单中的歌单）。
+    static void choose_song_menu_action(playlist_window& window, QTreeWidgetItem* item, const QString& text, const QString& target = {},
+                                        const std::function<void()>& while_open = {})
+    {
+        window.show();
+        item->parent()->setExpanded(true);
+        bool chosen = false;
+        QTimer interact;
+        connect(&interact, &QTimer::timeout, &window, [&]
+        {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (menu == nullptr) return;
+            interact.stop();
+            if (while_open) while_open();
+            for (auto* action : menu->actions())
+            {
+                if (action->text() != text) continue;
+                const auto actions = action->menu() != nullptr ? action->menu()->actions() : QList<QAction*>{action};
+                for (auto* entry : actions)
+                {
+                    if (entry != action && entry->text() != target) continue;
+                    chosen = true;
+                    entry->trigger();
+                }
+            }
+            menu->close();
+        });
+        interact.start(10);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_song_tree_context_menu_requested",
+                                          Q_ARG(QPoint, item->treeWidget()->visualItemRect(item).center())));
+        QVERIFY(chosen);
+    }
+
+    static QStringList playing_paths(QTreeWidget* view)
+    {
+        QStringList paths;
+        for (QTreeWidgetItemIterator it(view); *it != nullptr; ++it)
+        {
+            if ((*it)->data(0, kPlayingRole).toBool()) paths.append((*it)->data(0, Qt::UserRole).toString());
+        }
+        return paths;
+    }
+
+    static QStringList playlist_paths(const playlist_manager* manager, qint64 id)
+    {
+        QStringList paths;
+        for (const auto& song : manager->get_playlist_by_id(id).songs) paths.append(song.file_path);
+        return paths;
+    }
+
     static int unscanned_songs()
     {
         QSqlQuery query("SELECT COUNT(*) FROM Songs WHERE title IS NULL");
         return query.next() ? query.value(0).toInt() : -1;
+    }
+
+    // 旧版播放列表文件和数据库所在的目录。
+    static QString data_file(const QString& name)
+    {
+        const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir().mkpath(directory);
+        return directory + "/" + name;
+    }
+
+    static void write_file(const QString& path, const QByteArray& content)
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(content), content.size());
+    }
+
+    static QByteArray read_file(const QString& path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+
+    // 各歌单名称及其中歌曲的文件名。
+    static QList<QStringList> playlist_contents(const playlist_manager& manager)
+    {
+        QList<QStringList> contents;
+        for (const auto& summary : manager.get_all_playlists())
+        {
+            QStringList entry{summary.name};
+            for (const auto& song : manager.get_playlist_by_id(summary.id).songs) entry.append(song.file_name);
+            contents.append(entry);
+        }
+        return contents;
+    }
+
+    static void save_playback_settings(const QString& file_path)
+    {
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        settings.setValue("playback/filePath", file_path);
+        settings.setValue("playback/positionMs", 5000);
+        settings.setValue("playback/durationMs", 12000);
+        settings.setValue("playback/mode", 2);
+    }
+
+    static void compare_playback_settings(const QString& file_path)
+    {
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        QCOMPARE(settings.value("playback/filePath").toString(), file_path);
+        QCOMPARE(settings.value("playback/positionMs").toInt(), 5000);
+        QCOMPARE(settings.value("playback/durationMs").toInt(), 12000);
+        QCOMPARE(settings.value("playback/mode").toInt(), 2);
+    }
+
+    // 没有打开的管理器时直接修改数据库文件。
+    static void run_on_database(const QString& sql)
+    {
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "external");
+            db.setDatabaseName(data_file("music_library.db"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY2(query.exec(sql), qPrintable(sql));
+        }
+        QSqlDatabase::removeDatabase("external");
     }
 
 private slots:
@@ -364,6 +497,110 @@ private slots:
                                 .arg(interleaved_wrong.join(','))
                                 .arg(grouped_wrong.size())
                                 .arg(grouped_wrong.join(','))));
+    }
+
+    void lyrics_inline_time_tags()
+    {
+        const auto parse = [](const QString& text)
+        {
+            QStringList result;
+            for (const auto& line : lyrics_parser::parse(text)) result.append(QString("%1 %2").arg(line.timestamp_ms).arg(line.text));
+            return result;
+        };
+        QCOMPARE(parse("[00:01.00]你[00:01.50]好[00:02.00]\n[00:03.00]Hello [00:03.50]world"), QStringList({"1000 你好", "3000 Hello world"}));
+        // 开头连续的标签表示整行重复。
+        QCOMPARE(parse("[00:01.00][00:05.00]重复"), QStringList({"1000 重复", "5000 重复"}));
+        QCOMPARE(parse("[00:01.00] [00:05.00]重复"), QStringList({"1000 重复", "5000 重复"}));
+        QCOMPARE(parse("[00:01.00][00:05.00]你[00:01.50]好[00:02.00]"), QStringList({"1000 你好", "5000 你好"}));
+        QCOMPARE(parse("[00:01.00][00:02.00]"), QStringList({"1000 ", "2000 "}));
+
+        const QStringList expected{"500 第一句", "1500 第二句"};
+        for (const QString newline : {"\r", "\r\n", "\n"})
+        {
+            QCOMPARE(parse(QStringList({"[offset:500]", "[00:01.00]第一句", "[00:02.00]第二句"}).join(newline)), expected);
+        }
+    }
+
+    void lyrics_time_limits()
+    {
+        const auto order = [](const QString& text)
+        {
+            QStringList result;
+            for (const auto& line : lyrics_parser::parse(text)) result.append(line.text);
+            return result;
+        };
+        // 分别为乘法溢出和超出 64 位整数，都应排在正常歌词之后。
+        for (const QString minutes : {"153722867280913", "99999999999999999999999"})
+        {
+            QCOMPARE(order("[" + minutes + ":00]过大\n[00:01.00]正常"), QStringList({"正常", "过大"}));
+        }
+        for (const QString offset : {"-9223372036854775808", "-99999999999999999999999"})
+        {
+            const auto lines = lyrics_parser::parse("[offset:" + offset + "]\n[00:01.00]推后");
+            QCOMPARE(lines.size(), 1);
+            QVERIFY(lines.first().timestamp_ms > 1000);
+        }
+        for (const QString offset : {"9223372036854775807", "99999999999999999999999"})
+        {
+            const auto lines = lyrics_parser::parse("[offset:" + offset + "]\n[00:01.00]提前");
+            QCOMPARE(lines.size(), 1);
+            QCOMPARE(lines.first().timestamp_ms, qint64{0});
+        }
+    }
+
+    void gb18030_text()
+    {
+        // 正文含四字节字符，或以 GB18030 的 BOM 开头。
+        QCOMPARE(decode_text_file("\xB5\xDA\xB6\xFE\xBE\xE4\x81\x39\xEF\x31"), QString("第二句㐂"));
+        QCOMPARE(decode_text_file("\x84\x31\x95\x33[00:01.00]\xB5\xDA\xD2\xBB\xBE\xE4"), QString("[00:01.00]第一句"));
+        QCOMPARE(decode_tag_text("\xB5\xDA\xB6\xFE\xBE\xE4\x81\x39\xEF\x31", "mp3"), QString("第二句㐂"));
+        // GBK 用单字节 0x80 表示欧元符号，GB18030 没有这种写法。
+        QCOMPARE(decode_text_file("\xBC\xDB\xB8\xF1\x80""5"), QString("价格€5"));
+
+        // 重音字母、符号与数字交错时也能按四字节解码，但仍是西文。
+        for (const char* text : {"É1È2", "É1È2É3È4", "°1°2°3°4", "Ré1é2"})
+        {
+            QCOMPARE(decode_tag_text(QString(text).toLatin1(), "mp3"), QString(text));
+            QCOMPARE(decode_tag_text(text, "mp3"), QString(text));
+        }
+    }
+
+    void tag_trailing_high_byte()
+    {
+        QCOMPARE(decode_tag_text("\xFF", "mp3"), QString("ÿ"));
+        QCOMPARE(decode_tag_text("L'Ha\xFF", "mp3"), QString("L'Haÿ"));
+    }
+
+    void id3v1_truncated_title()
+    {
+        // ID3v1 每项 30 字节，“会”只剩前半个字节；ID3v2 中的副本由 FFmpeg 按 Latin-1 转成了 UTF-8。
+        const QByteArray cut("A\xB2\xE2\xCA\xD4\xB8\xE8\xC7\xFA\xC3\xFB\xB3\xC6\xB1\xC8\xBD\xCF\xB3\xA4\xB5\xC4\xC7\xE9\xBF\xF6\xCF\xC2\xBB\xE1\xBD");
+        QCOMPARE(cut.size(), 30);
+        QCOMPARE(decode_tag_text(cut, "mp3"), QString("A测试歌曲名称比较长的情况下会"));
+        QCOMPARE(decode_tag_text(QString::fromLatin1(cut).toUtf8(), "mp3"), QString("A测试歌曲名称比较长的情况下会"));
+        for (const char* text : {"Une chanson pour un autre café", "La journée créée au grand café", "Canção de amor até amanhã é ré"})
+        {
+            const QByteArray latin = QString(text).toLatin1();
+            QCOMPARE(latin.size(), 30);
+            QCOMPARE(decode_tag_text(latin, "mp3"), QString(text));
+            QCOMPARE(decode_tag_text(text, "mp3"), QString(text));
+        }
+    }
+
+    void incomplete_utf8_tail()
+    {
+        // 末尾像未完成 UTF-8 序列的单个汉字和西文。
+        QCOMPARE(decode_tag_text("\xE1\xB0", "mp3"), QString("岚"));
+        QCOMPARE(decode_tag_text("Live \xE1\xB0", "mp3"), QString("Live 岚"));
+        QCOMPARE(decode_tag_text("Caf\xE9", "mp3"), QString("Café"));
+        QCOMPARE(decode_text_file("[00:01.00]\xE1\xB0"), QString("[00:01.00]岚"));
+
+        // 截断的 UTF-8 只丢掉不完整的末字。
+        QCOMPARE(decode_tag_text(QByteArray("A测试歌曲名称比较长").left(27), "mp3"), QString("A测试歌曲名称比较"));
+        QCOMPARE(decode_tag_text(QByteArray("A测试歌曲名称比较长的").left(30), "mp3"), QString("A测试歌曲名称比较长"));
+        QCOMPARE(decode_tag_text(QByteArray("Björk é").left(8), "mp3"), QString("Björk "));
+        QCOMPARE(decode_tag_text(QByteArray("A long English title before 你好").left(30), "mp3"), QString("A long English title before "));
+        QCOMPARE(decode_text_file(QByteArray("[00:01.00]你好").left(15)), QString("[00:01.00]你"));
     }
 
     static void accept_question_boxes(QTimer& timer, QObject* context)
@@ -1183,7 +1420,7 @@ private slots:
 
         source->child(0)->setSelected(true);
         source->child(2)->setSelected(true);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_copy_songs_action", Q_ARG(qint64, target_id)));
+        choose_song_menu_action(window, source->child(0), "添加到歌单", "目标");
         // 已在目标歌单中的歌曲不重复添加，复制保留源歌单。
         QStringList target_paths;
         for (const auto& song : manager->get_playlist_by_id(target_id).songs) target_paths.append(song.file_path);
@@ -1193,7 +1430,7 @@ private slots:
         tree->clearSelection();
         source->child(1)->setSelected(true);
         source->child(2)->setSelected(true);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_move_songs_action", Q_ARG(qint64, target_id)));
+        choose_song_menu_action(window, source->child(1), "移动到歌单", "目标");
         target_paths.clear();
         for (const auto& song : manager->get_playlist_by_id(target_id).songs) target_paths.append(song.file_path);
         QCOMPARE(target_paths, QStringList({paths[2], paths[0], paths[1]}));
@@ -1371,7 +1608,7 @@ private slots:
                            "BEGIN SELECT RAISE(ABORT, 'injected move failure'); END"));
         QTimer close_warning;
         accept_question_boxes(close_warning, &window);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_move_songs_action", Q_ARG(qint64, lists.last().id)));
+        choose_song_menu_action(window, window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(0), "移动到歌单", "目标");
         close_warning.stop();
         QCOMPARE(database_snapshot(), before);
         QCOMPARE(window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->childCount(), 1);
@@ -2836,6 +3073,26 @@ private slots:
         }
     }
 
+    // 旧版本把部分单字歌手存成了空白，升级后重新扫描一次。
+    void blank_tags_rescanned()
+    {
+        const QString path = temp_.filePath("blank-artist.mp3");
+        encode({"-i", tone_, "-t", "0.3", "-metadata", "title=Song", "-metadata", "artist=岚", "-metadata", "album=Album", path});
+        const auto artist = [](playlist_manager& manager) { return manager.get_library_songs().value(0).song.artist; };
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QVERIFY(manager.add_songs_to_library({path}));
+            QTRY_COMPARE_WITH_TIMEOUT(artist(manager), QString("岚"), 3000);
+            QSqlQuery query;
+            QVERIFY(query.exec("UPDATE Songs SET artist = ''"));
+            QVERIFY(query.exec("PRAGMA user_version = 1"));
+        }
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QTRY_COMPARE_WITH_TIMEOUT(artist(manager), QString("岚"), 3000);
+    }
+
     void legacy_tags_rescanned()
     {
         const auto tagged = [this](const QString& name, const QString& artist)
@@ -3081,6 +3338,323 @@ private slots:
         QVERIFY(later.samples == expected);
     }
 
+    void low_sample_rate_playback()
+    {
+        // 设备缓冲按采样率换算，停止时不能让界面等待过长的缓冲播完。
+        for (const int rate : {8000, 2000})
+        {
+            const QString file = temp_.filePath(QString("rate-%1.wav").arg(rate));
+            encode({"-f", "lavfi", "-i", QString("sine=frequency=440:sample_rate=%1:duration=5").arg(rate), "-ar", QString::number(rate), file});
+            decode_result result;
+            decode_all(file, result);
+            QCOMPARE(result.errors, QStringList());
+            QVERIFY2(std::abs(result.seconds() - 5.0) < 0.05, qPrintable(QString::number(result.seconds())));
+            const double pitch = result.frequency(1.0, 4.0);
+            QVERIFY2(std::abs(pitch - 440) < 5, qPrintable(QString::number(pitch)));
+
+            playback_controller controller;
+            QSignalSpy errors(&controller, &playback_controller::playback_error);
+            QSignalSpy progress(&controller, &playback_controller::progress_updated);
+            controller.play_file(file);
+            QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty() && progress.last().first().toLongLong() > 300, 3000);
+            QCOMPARE(errors.count(), 0);
+            QElapsedTimer timer;
+            timer.start();
+            controller.stop();
+            QVERIFY2(timer.elapsed() < 250, qPrintable(QString("%1 Hz 停止用时 %2 ms").arg(rate).arg(timer.elapsed())));
+        }
+
+        // 只有几赫兹的采样率不可能是声音，应报错而不是长时间占用设备。
+        QFile wav(temp_.filePath("rate-8000.wav"));
+        QVERIFY(wav.open(QFile::ReadWrite));
+        QVERIFY(wav.seek(24));
+        QCOMPARE(wav.write(QByteArray("\x07\0\0\0", 4)), qint64{4});
+        wav.close();
+        playback_controller controller;
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        controller.play_file(wav.fileName());
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 3000);
+        QVERIFY(!controller.is_media_loaded());
+    }
+
+    void channel_counts()
+    {
+        for (int channels = 1; channels <= 8; ++channels)
+        {
+            const QString file = temp_.filePath(QString("channels-%1.wav").arg(channels));
+            QString pan = QString("pan=%1c").arg(channels);
+            for (int i = 0; i < channels; ++i) pan += QString("|c%1=c0").arg(i);
+            encode({"-i", tone_, "-t", "0.5", "-af", pan, file});
+            decode_result result;
+            decode_all(file, result);
+            QCOMPARE(result.errors, QStringList());
+            // SDL 不支持 3、5 声道，下混为立体声；其余保持原样。
+            QCOMPARE(result.format.channelCount(), channels == 3 || channels == 5 ? 2 : channels);
+            QVERIFY2(std::abs(result.seconds() - 0.5) < 0.01, qPrintable(QString::number(result.seconds())));
+            const double pitch = result.frequency(0.1, 0.4);
+            QVERIFY2(std::abs(pitch - 440) < 10, qPrintable(QString::number(pitch)));
+
+            if (channels != 3 && channels != 5) continue;
+            playback_controller controller;
+            QSignalSpy finished(&controller, &playback_controller::playback_finished);
+            QSignalSpy errors(&controller, &playback_controller::playback_error);
+            controller.play_file(file);
+            QTRY_VERIFY_WITH_TIMEOUT(finished.count() + errors.count() > 0, 3000);
+            QVERIFY2(errors.isEmpty(), qPrintable(QString("%1 声道").arg(channels)));
+        }
+    }
+
+    void read_error_after_buffered_audio()
+    {
+        const QString file = temp_.filePath("broken.ogg");
+        encode_broken_ogg(file, 2);
+        playback_controller controller;
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        controller.play_file(file);
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 5000);
+        QCOMPARE(errors.first().first().toString(), QString("读取音频数据失败"));
+        // 出错前的 2 秒都已解码，应先播完。
+        QVERIFY(!progress.isEmpty());
+        QVERIFY2(progress.last().first().toLongLong() > 1700, qPrintable(progress.last().first().toString()));
+        QVERIFY(!controller.is_media_loaded());
+        QTest::qWait(200);
+        QCOMPARE(errors.count(), 1);
+        QCOMPARE(finished.count(), 0);
+
+        // 切歌后不得带上上一首待报的错误。
+        progress.clear();
+        controller.play_file(file);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+        QTest::qWait(200);
+        controller.play_file(tone_, 11500);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 3000);
+        QCOMPARE(errors.count(), 1);
+    }
+
+    void read_error_while_paused()
+    {
+        const QString file = temp_.filePath("broken-paused.ogg");
+        encode_broken_ogg(file, 1);
+        playback_controller controller;
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        controller.play_file(file);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+        controller.pause_resume();
+        QTest::qWait(500);
+        QCOMPARE(errors.count(), 0);
+        QVERIFY(controller.is_media_loaded());
+        controller.pause_resume();
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 5000);
+        QVERIFY2(progress.last().first().toLongLong() > 700, qPrintable(progress.last().first().toString()));
+
+        // 界面忙时声音已播完，随后才处理暂停：等用户恢复或跳转时再报告。
+        for (const bool resume : {true, false})
+        {
+            errors.clear();
+            progress.clear();
+            controller.play_file(file);
+            QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+            QTest::qWait(200);
+            QThread::msleep(1500);
+            controller.pause_resume();
+            QTest::qWait(200);
+            QCOMPARE(errors.count(), 0);
+            if (resume) controller.pause_resume();
+            else controller.seek(500);
+            QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 1000);
+            QVERIFY(!controller.is_media_loaded());
+        }
+        QCOMPARE(finished.count(), 0);
+    }
+
+    void read_error_cleared_by_seek()
+    {
+        // 破坏后半部分的一个 WavPack 块头，读到该处时出错；写回原内容后可以继续读取。
+        const QString path = temp_.filePath("broken-seek.wv");
+        encode({"-f", "lavfi", "-i", "anoisesrc=sample_rate=44100:duration=3", path});
+        QFile file(path);
+        QVERIFY(file.open(QFile::ReadWrite));
+        const qsizetype header = file.readAll().lastIndexOf("wvpk");
+        QVERIFY(header > 0);
+        const auto write_header = [&](const char* text) { return file.seek(header) && file.write(text, 4) == 4 && file.flush(); };
+        QVERIFY(write_header("xxxx"));
+
+        playback_controller controller;
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        QSignalSpy sought(&controller, &playback_controller::seek_finished);
+        controller.play_file(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+        controller.pause_resume();
+        QTest::qWait(300);
+        QCOMPARE(errors.count(), 0);
+
+        QVERIFY(write_header("wvpk"));
+        controller.seek(500);
+        QTRY_COMPARE_WITH_TIMEOUT(sought.count(), 1, 1000);
+        QCOMPARE(sought.first().first().toBool(), true);
+        controller.pause_resume();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QVERIFY2(progress.last().first().toLongLong() > 2700, qPrintable(progress.last().first().toString()));
+        QCOMPARE(errors.count(), 0);
+
+        // 仍然无法读取时，跳转后播完重新解码的部分再报告。
+        QVERIFY(write_header("xxxx"));
+        progress.clear();
+        controller.play_file(path);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+        controller.seek(1000);
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 4000);
+        QVERIFY2(progress.last().first().toLongLong() > 1700, qPrintable(progress.last().first().toString()));
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void huge_duration_progress_range()
+    {
+        // 损坏的 Xing 帧数使时长约为 26 亿毫秒，超出进度条的 int 范围。
+        const QString file = temp_.filePath("huge-duration.mp3");
+        encode({"-i", tone_, "-t", "1", file});
+        QFile mp3(file);
+        QVERIFY(mp3.open(QFile::ReadWrite));
+        const QByteArray data = mp3.readAll();
+        const qsizetype header = qMax(data.indexOf("Xing"), data.indexOf("Info"));
+        QVERIFY(header > 0);
+        QVERIFY(mp3.seek(header + 8));
+        QCOMPARE(mp3.write(QByteArray("\x06\xff\xff\xff", 4)), qint64{4});
+        mp3.close();
+
+        playback_controller controller;
+        player_window window(&controller, nullptr);
+        QSignalSpy info(&controller, &playback_controller::track_info_ready);
+        controller.play_file(file);
+        QTRY_COMPARE_WITH_TIMEOUT(info.count(), 1, 1000);
+        QVERIFY(info.first().first().toLongLong() > std::numeric_limits<int>::max());
+        QCOMPARE(window.findChild<QSlider*>("progressSlider")->maximum(), std::numeric_limits<int>::max());
+        controller.stop();
+    }
+
+    void flac_frame_with_absurd_rate()
+    {
+        const QString file = temp_.filePath("absurd-rate.flac");
+        encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3", file});
+        QFile flac(file);
+        QVERIFY(flac.open(QFile::ReadWrite));
+        QByteArray data = flac.readAll();
+        const auto crc = [](const QByteArray& bytes, int width, int polynomial)
+        {
+            int value = 0;
+            for (const char byte : bytes)
+            {
+                value ^= static_cast<uchar>(byte) << (width - 8);
+                for (int bit = 0; bit < 8; ++bit) value = ((value << 1) ^ ((value >> (width - 1)) != 0 ? polynomial : 0)) & ((1 << width) - 1);
+            }
+            return value;
+        };
+        // 按帧头校验找出各帧的位置和帧头长度。
+        QList<QPair<qsizetype, qsizetype>> frames;
+        for (qsizetype at = data.indexOf("\xFF\xF8"); at >= 0; at = data.indexOf("\xFF\xF8", at + 1))
+        {
+            for (qsizetype length = 5; length < 16; ++length)
+            {
+                if (crc(data.mid(at, length), 8, 0x07) != static_cast<uchar>(data.at(at + length))) continue;
+                frames.append({at, length});
+                break;
+            }
+        }
+        QVERIFY(frames.size() > 10);
+        // 第 6 帧的采样率改为 10 Hz，并修正两处校验。
+        const auto [begin, length] = frames[5];
+        const qsizetype end = frames[6].first;
+        QByteArray frame = data.mid(begin, length);
+        frame[2] = static_cast<char>((frame[2] & 0xF0) | 13);
+        frame.append(QByteArray("\0\x0A", 2));
+        frame.append(static_cast<char>(crc(frame, 8, 0x07)));
+        frame.append(data.mid(begin + length + 1, end - begin - length - 3));
+        const int checksum = crc(frame, 16, 0x8005);
+        frame.append(static_cast<char>(checksum >> 8)).append(static_cast<char>(checksum));
+        data.replace(begin, end - begin, frame);
+        QVERIFY(flac.seek(0));
+        QCOMPARE(flac.write(data), data.size());
+        flac.close();
+
+        decode_result result;
+        decode_all(file, result);
+        QCOMPARE(result.errors, QStringList());
+        QCOMPARE(result.finished, 1);
+        // 只少了异常的一帧。
+        QVERIFY2(result.seconds() > 2.8 && result.seconds() < 3.0, qPrintable(QString::number(result.seconds())));
+    }
+
+    void mid_stream_large_rate_change()
+    {
+        const QStringList low{"-ac", "1", "-ar", "8000"};
+        const QStringList high{"-ac", "1", "-ar", "48000"};
+        for (const auto& [first, second] : {std::pair{low, high}, std::pair{high, low}})
+        {
+            const QString file = temp_.filePath("joined-rates.mp3");
+            encode_joined_mp3(file, first, second);
+            decode_result result;
+            decode_all(file, result);
+            QCOMPARE(result.errors, QStringList());
+            // 8 kHz 的 MP3 编码延迟约 0.2 秒。
+            QVERIFY2(result.seconds() > 3.9 && result.seconds() < 4.3, qPrintable(QString::number(result.seconds())));
+            const double before = result.frequency(0.5, 1.5);
+            const double after = result.frequency(2.6, 3.6);
+            QVERIFY2(std::abs(before - 440) < 5, qPrintable(QString::number(before)));
+            QVERIFY2(std::abs(after - 880) < 5, qPrintable(QString::number(after)));
+        }
+    }
+
+    void mp4_timestamp_overflow()
+    {
+        // 时间基改为 1 秒，后续分片的起始时间接近 64 位上限。
+        const QString file = temp_.filePath("huge-pts.mp4");
+        encode({"-i", tone_, "-t", "2", "-c:a", "aac", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "300000", file});
+        QFile mp4(file);
+        QVERIFY(mp4.open(QFile::ReadWrite));
+        QByteArray data = mp4.readAll();
+        const qsizetype mdhd = data.indexOf("mdhd");
+        QVERIFY(mdhd > 0);
+        data.replace(mdhd + 16, 4, QByteArray("\0\0\0\x01", 4));
+        int fragments = 0;
+        for (qsizetype at = data.indexOf("tfdt"); at >= 0; at = data.indexOf("tfdt", at + 1))
+        {
+            if (++fragments == 1) continue;
+            data.replace(at + 8, 8, QByteArray("\x40\0\0\0\0\0", 6) + static_cast<char>(fragments * 8) + '\0');
+        }
+        QVERIFY(fragments > 2);
+        QVERIFY(mp4.seek(0));
+        QCOMPARE(mp4.write(data), data.size());
+        mp4.close();
+
+        std::atomic<bool> done{false};
+        qint64 duration = -1;
+        QList<qint64> times;
+        audio_decoder decoder;
+        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const QAudioFormat&)
+        {
+            duration = duration_ms;
+            decoder.resume_decoding();
+        }, Qt::DirectConnection);
+        connect(&decoder, &audio_decoder::packet_ready, &decoder, [&](qint64, const std::shared_ptr<audio_packet>& packet)
+        {
+            if (packet == nullptr) done = true;
+            else times.append(packet->ms);
+        }, Qt::DirectConnection);
+        decoder.start_decoding(1, file);
+        QTRY_VERIFY_WITH_TIMEOUT(done.load(), 5000);
+        decoder.shutdown();
+        // 无法换算的时长按未知处理，无法换算的时间戳接着前一帧计时。
+        QCOMPARE(duration, qint64{0});
+        QVERIFY(times.size() > 20);
+        QVERIFY(std::is_sorted(times.cbegin(), times.cend()));
+    }
+
     void missing_file_notice()
     {
         playback_controller controller;
@@ -3197,6 +3771,23 @@ private slots:
         QVERIFY2(text.contains("qt 转发测试警告"), qPrintable(text));
         QVERIFY2(text.contains("ffmpeg 转发测试错误"), qPrintable(text));
         QVERIFY2(!text.contains("不应转发的信息"), qPrintable(text));
+    }
+
+    void log_file_unwritable()
+    {
+        const auto previous = spdlog::default_logger();
+        const auto restore = [&]
+        {
+            qInstallMessageHandler(nullptr);
+            av_log_set_callback(av_log_default_callback);
+            spdlog::set_default_logger(previous);
+            spdlog::set_level(spdlog::level::warn);
+        };
+        DEFER(restore());
+        // 父目录是普通文件，日志文件无法创建。
+        init_log(QFile::encodeName(tone_ + "/MusicPlayer.log").toStdString());
+        QCOMPARE(spdlog::default_logger()->sinks().size(), size_t{1});
+        LOG_WARN("只写控制台");
     }
 
     void invalid_files()
@@ -3616,6 +4207,291 @@ private slots:
         }
         QCOMPARE(database_snapshot(), before);
         QCOMPARE(changed.count() + removed.count() + renamed.count(), 0);
+    }
+
+    void database_unreadable_notice()
+    {
+        const QString path = data_file("music_library.db");
+        const QByteArray garbage = QByteArray("garbage!").repeated(600);
+        write_file(path, garbage);
+        save_playback_settings(tone_);
+        {
+            playlist_window window;
+            window.show();
+            QTRY_VERIFY(window.findChild<QMessageBox*>("loadErrorWarning") != nullptr);
+            auto* warning = window.findChild<QMessageBox*>("loadErrorWarning");
+            QVERIFY(warning->isVisible());
+            QVERIFY(!warning->isModal());
+            QVERIFY2(warning->text().contains("无法读取音乐库数据库"), qPrintable(warning->text()));
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            QCOMPARE(tree->topLevelItemCount(), 0);
+            const QString hint = tree->findChild<QLabel*>("listEmptyHintText")->text();
+            QVERIFY2(hint.contains("无法读取音乐库数据库"), qPrintable(hint));
+            QVERIFY(!tree->findChild<QPushButton*>("listEmptyHintButton")->isVisible());
+        }
+        compare_playback_settings(tone_);
+        QCOMPARE(read_file(path), garbage);
+    }
+
+    void playlist_table_unreadable()
+    {
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QSqlQuery query;
+            QVERIFY(query.exec("ALTER TABLE Playlists RENAME COLUMN name TO broken_name"));
+        }
+        const QByteArray before = read_file(data_file("music_library.db"));
+        save_playback_settings(tone_);
+        {
+            playlist_window window;
+            QTRY_VERIFY(window.findChild<QMessageBox*>("loadErrorWarning") != nullptr);
+        }
+        compare_playback_settings(tone_);
+        QCOMPARE(read_file(data_file("music_library.db")), before);
+    }
+
+    void playlist_read_failure()
+    {
+        // 播放状态中的歌曲只存在于读取失败的歌单里，同样不能清掉。
+        save_playback_settings(tone_);
+        QList<QVariantList> before;
+        const auto run = [](const QString& sql)
+        {
+            QSqlQuery query;
+            QVERIFY2(query.exec(sql), qPrintable(sql));
+        };
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            const qint64 id = manager.get_all_playlists().first().id;
+            QVERIFY(manager.add_songs_to_playlist(id, {tone_, "/missing/b.mp3", "/missing/a.mp3"}));
+            QVERIFY(manager.create_new_playlist("目标"));
+            QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 2, 3000);
+            before = database_snapshot();
+
+            // 只有读取歌单会用到标题，写入仍能成功；读取失败当成空歌单就会清空它。
+            run("ALTER TABLE Songs RENAME COLUMN title TO broken_title");
+            QVERIFY(!manager.sort_playlist(id));
+            QVERIFY(!manager.remove_songs_from_playlist(id, {0}));
+            QVERIFY(!manager.save_playlists({{id, manager.get_playlist_by_id(id)}}));
+            run("ALTER TABLE Songs RENAME COLUMN broken_title TO title");
+            QCOMPARE(database_snapshot(), before);
+            run("ALTER TABLE Songs RENAME COLUMN title TO broken_title");
+        }
+        {
+            playlist_window window;
+            window.show();
+            QTRY_VERIFY(window.findChild<QMessageBox*>("loadErrorWarning") != nullptr);
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            QCOMPARE(tree->topLevelItem(0)->text(0), QString("默认列表 [读取失败]"));
+
+            // 音乐库页同样不能显示成“还是空的”；读取恢复后切回来就能看到歌曲。
+            auto* library = window.findChild<music_library_view*>();
+            auto* source = window.findChild<playlist_manager*>();
+            library->show();
+            emit source->library_changed();
+            const auto hint_shown = [library]
+            {
+                const auto labels = library->findChildren<QLabel*>();
+                return std::any_of(labels.cbegin(), labels.cend(), [](const QLabel* label) { return label->text().contains("音乐库读取失败"); });
+            };
+            QVERIFY(hint_shown());
+            run("ALTER TABLE Songs RENAME COLUMN broken_title TO title");
+            emit source->library_changed();
+            QCOMPARE(library->song_paths().size(), 3);
+            // 刷新时读取失败，保留已经显示的歌曲。
+            run("ALTER TABLE Songs RENAME COLUMN title TO broken_title");
+            emit source->library_changed();
+            QCOMPARE(library->song_paths().size(), 3);
+        }
+        compare_playback_settings(tone_);
+        run_on_database("ALTER TABLE Songs RENAME COLUMN broken_title TO title");
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QCOMPARE(database_snapshot(), before);
+    }
+
+    void playlist_edit_read_failure()
+    {
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->create_new_playlist("目标"));
+        const auto lists = manager->get_all_playlists();
+        QVERIFY(manager->add_songs_to_playlist(lists.first().id, {tone_, "/missing/a.mp3"}));
+        QVERIFY(manager->add_songs_to_playlist(lists.last().id, {"/missing/b.mp3"}));
+        QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 2, 3000);
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        tree->topLevelItem(0)->child(0)->setSelected(true);
+        const auto before = database_snapshot();
+
+        QStringList titles;
+        QTimer close_boxes;
+        connect(&close_boxes, &QTimer::timeout, &window, [&]
+        {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+            {
+                titles.append(box->windowTitle());
+                box->reject();
+            }
+        });
+        close_boxes.start(20);
+        QSqlQuery query;
+        const auto attempt = [&](const std::function<void()>& action)
+        {
+            titles.clear();
+            QVERIFY(query.exec("ALTER TABLE Songs RENAME COLUMN title TO broken_title"));
+            action();
+            QTest::qWait(50);
+            QVERIFY(query.exec("ALTER TABLE Songs RENAME COLUMN broken_title TO title"));
+            QCOMPARE(titles, QStringList{"读取失败"});
+            QCOMPARE(database_snapshot(), before);
+        };
+        attempt([&] { QMetaObject::invokeMethod(&window, "on_cleanup_invalid_action"); });
+        if (QTest::currentTestFailed()) return;
+        attempt([&] { QMetaObject::invokeMethod(&window, "on_remove_songs_action"); });
+        if (QTest::currentTestFailed()) return;
+        attempt([&]
+        {
+            const QPoint target = tree->visualItemRect(tree->topLevelItem(1)).center();
+            QMetaObject::invokeMethod(&window, "handle_song_drop", Q_ARG(QPoint, target));
+        });
+        if (QTest::currentTestFailed()) return;
+        attempt([&]
+        {
+            QMetaObject::invokeMethod(&window, "handle_file_drop", Q_ARG(QList<QUrl>, {QUrl::fromLocalFile(tone_)}), Q_ARG(QPoint, QPoint(5, 5)));
+            QTest::qWait(50);
+        });
+    }
+
+    void migration_existing_backup()
+    {
+        const QByteArray content = "[PLAYLIST_ID]u\n[PLAYLIST_NAME]旧歌单\n" + tone_.toUtf8() + "\n/missing/usb/a.mp3\n";
+        const QString source = data_file("playlists.txt");
+        write_file(source, content);
+        write_file(source + ".bak", "earlier backup");
+        write_file(source + ".bak.1", "another backup");
+        for (int i = 0; i < 3; ++i)
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            // 暂时访问不到的文件也要导入。
+            QCOMPARE(playlist_contents(manager), (QList<QStringList>{{"旧歌单", "tone.wav", "a.mp3"}}));
+        }
+        QVERIFY(!QFileInfo::exists(source));
+        QCOMPARE(read_file(source + ".bak"), QByteArray("earlier backup"));
+        QCOMPARE(read_file(source + ".bak.1"), QByteArray("another backup"));
+        QCOMPARE(read_file(source + ".bak.2"), content);
+
+        // 备份成功后，用户把旧文件放回来仍可再次导入。
+        write_file(source, content);
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QCOMPARE(manager.get_all_playlists().size(), 2);
+    }
+
+    void migration_rename_failure()
+    {
+        const QString source = data_file("playlists.txt");
+        const QString directory = QFileInfo(source).path();
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+        }
+        // WAL 文件已存在时，目录只读仍可写数据库，但无法给旧文件改名。
+        QSqlDatabase holder = QSqlDatabase::addDatabase("QSQLITE", "holder");
+        DEFER(QSqlDatabase::removeDatabase("holder"));
+        DEFER(holder = QSqlDatabase());
+        holder.setDatabaseName(data_file("music_library.db"));
+        QVERIFY(holder.open());
+        QVERIFY(QSqlQuery(holder).exec("PRAGMA journal_mode = WAL"));
+        QVERIFY(QSqlQuery(holder).exec("CREATE TABLE Holder (id INTEGER)"));
+        write_file(source, "[PLAYLIST_ID]u\n[PLAYLIST_NAME]旧歌单\n/missing/a.mp3\n");
+        QVERIFY(QFile::setPermissions(directory, QFile::ReadOwner | QFile::ExeOwner));
+        DEFER(QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        if (QFile(directory + "/probe").open(QIODevice::WriteOnly)) QSKIP("当前用户不受目录权限限制");
+        for (int i = 0; i < 3; ++i)
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            QCOMPARE(playlist_contents(manager), (QList<QStringList>{{"默认列表"}, {"旧歌单", "a.mp3"}}));
+            QVERIFY(QFileInfo::exists(source));
+        }
+        QVERIFY(QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QCOMPARE(manager.get_all_playlists().size(), 2);
+        QVERIFY(!QFileInfo::exists(source));
+        QVERIFY(QFileInfo::exists(source + ".bak"));
+    }
+
+    void migration_write_failure()
+    {
+        const QString source = data_file("playlists.txt");
+        const QByteArray content = "[PLAYLIST_ID]1\n[PLAYLIST_NAME]甲\n/missing/a.mp3\n/missing/b.mp3\n"
+                                   "[PLAYLIST_ID]2\n[PLAYLIST_NAME]乙\n/missing/c.mp3\n";
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+        }
+        write_file(source, content);
+        run_on_database("CREATE TRIGGER reject_song BEFORE INSERT ON Songs WHEN NEW.file_name = 'c.mp3' "
+                        "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END");
+        {
+            playlist_window window;
+            QCOMPARE(playlist_contents(*window.findChild<playlist_manager*>()), (QList<QStringList>{{"默认列表"}}));
+            QTRY_VERIFY(window.findChild<QMessageBox*>("loadErrorWarning") != nullptr);
+            const QString text = window.findChild<QMessageBox*>("loadErrorWarning")->text();
+            QVERIFY2(text.contains("旧版歌单导入失败"), qPrintable(text));
+        }
+        QCOMPARE(read_file(source), content);
+        run_on_database("DROP TRIGGER reject_song");
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QCOMPARE(playlist_contents(manager), (QList<QStringList>{{"默认列表"}, {"甲", "a.mp3", "b.mp3"}, {"乙", "c.mp3"}}));
+        QVERIFY(!QFileInfo::exists(source));
+        QCOMPARE(read_file(source + ".bak"), content);
+    }
+
+    void invalid_volume_setting()
+    {
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        settings.setValue("playback/volume", "abc");
+        settings.setValue("playback/unmutedVolume", "abc");
+        QCOMPARE(playlist_window().findChild<volume_meter*>()->value(), 80);
+
+        settings.setValue("playback/volume", 0);
+        settings.setValue("playback/unmutedVolume", "abc");
+        playlist_window window;
+        auto* volume = window.findChild<volume_meter*>();
+        QCOMPARE(volume->value(), 0);
+        window.findChild<QPushButton*>("volumeButton")->click();
+        QCOMPARE(volume->value(), 80);
+    }
+
+    void large_song_positions()
+    {
+        playlist_manager manager;
+        manager.initialize_and_load();
+        const qint64 id = manager.get_all_playlists().first().id;
+        QVERIFY(manager.add_songs_to_playlist(id, {"/missing/c.mp3"}));
+        QSqlQuery query;
+        QVERIFY(query.exec("UPDATE PlaylistSongs SET position = 2147483647"));
+        QVERIFY(manager.add_songs_to_playlist(id, {"/missing/a.mp3"}));
+        QVERIFY(manager.add_songs_to_playlist(id, {"/missing/b.mp3"}));
+        QCOMPARE(playlist_contents(manager).first().mid(1), QStringList({"c.mp3", "a.mp3", "b.mp3"}));
+
+        // 截断成 int 后恰好是 0，会被误认为已在第一位。
+        QVERIFY(query.exec("UPDATE PlaylistSongs SET position = 4294967296 WHERE position = 2147483648"));
+        QVERIFY(manager.sort_playlist(id));
+        QCOMPARE(playlist_contents(manager).first().mid(1), QStringList({"a.mp3", "b.mp3", "c.mp3"}));
+
+        const auto before = database_snapshot();
+        QVERIFY(query.exec("UPDATE PlaylistSongs SET position = 9223372036854775807 WHERE position = 2"));
+        QVERIFY(!manager.add_songs_to_playlist(id, {"/missing/d.mp3"}));
+        QVERIFY(query.exec("UPDATE PlaylistSongs SET position = 2 WHERE position > 2"));
+        QCOMPARE(database_snapshot(), before);
     }
 
     void async_import()
@@ -4319,6 +5195,380 @@ private slots:
         new tracked_item(tree->topLevelItem(0), destroyed);
         manager->add_songs_to_playlist(playlist.id, {tone_});
         QCOMPARE(destroyed, 1);
+    }
+
+    void playlist_name_retry_data()
+    {
+        QTest::addColumn<bool>("rename");
+        QTest::addColumn<bool>("save_failure");
+        QTest::newRow("create_empty") << false << false;
+        QTest::newRow("create_save_failure") << false << true;
+        QTest::newRow("rename_empty") << true << false;
+        QTest::newRow("rename_save_failure") << true << true;
+    }
+
+    void playlist_name_retry()
+    {
+        QFETCH(bool, rename);
+        QFETCH(bool, save_failure);
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const QString old_name = manager->get_all_playlists().first().name;
+        if (rename)
+        {
+            QTimer choose;
+            connect(&choose, &QTimer::timeout, &window, [&]
+            {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (menu == nullptr) return;
+                choose.stop();
+                for (auto* action : menu->actions())
+                {
+                    if (action->text() == "重命名") menu->setActiveAction(action);
+                }
+                QTest::keyClick(menu, Qt::Key_Return);
+            });
+            choose.start(10);
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_song_tree_context_menu_requested",
+                                              Q_ARG(QPoint, tree->visualItemRect(tree->topLevelItem(0)).center())));
+        }
+        else
+        {
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_create_playlist_action"));
+        }
+        QSqlQuery query;
+        if (save_failure)
+        {
+            QVERIFY(query.exec(QString("CREATE TRIGGER reject_name BEFORE %1 ON Playlists "
+                                       "BEGIN SELECT RAISE(ABORT, 'injected name failure'); END").arg(rename ? "UPDATE" : "INSERT")));
+        }
+
+        // 事件经窗口系统分派，点击警告框时由 Qt 决定是否关闭弹出的编辑框。
+        const auto click = [](QWidget* top, QWidget* button)
+        {
+            QTest::mouseClick(top->windowHandle(), Qt::LeftButton, {}, button->mapTo(top, button->rect().center()));
+        };
+        QStringList warnings;
+        QTimer close_warning;
+        connect(&close_warning, &QTimer::timeout, &window, [&]
+        {
+            auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (box == nullptr) return;
+            if (warnings.isEmpty() || warnings.last() != box->text()) warnings.append(box->text());
+            click(box, box->button(QMessageBox::Ok));
+        });
+        close_warning.start(50);
+
+        const QString typed = save_failure ? "新名称" : "  ";
+        QPointer<quick_editor> editor = qobject_cast<quick_editor*>(QApplication::activePopupWidget());
+        QVERIFY(editor != nullptr);
+        editor->findChild<QLineEdit*>()->setText(typed);
+        click(editor, editor->findChild<QPushButton*>());
+        QTRY_VERIFY(editor == nullptr);
+        close_warning.stop();
+        QCOMPARE(warnings.size(), 1);
+        QVERIFY(warnings.first().contains(save_failure ? "磁盘空间" : "不能为空"));
+        QCOMPARE(manager->get_all_playlists().size(), 1);
+        QCOMPARE(manager->get_all_playlists().first().name, old_name);
+
+        // 关闭提示后重新打开编辑框：保存失败时保留输入的名称，名称为空时恢复原来的名称。
+        editor = qobject_cast<quick_editor*>(QApplication::activePopupWidget());
+        QVERIFY(editor != nullptr);
+        auto* edit = editor->findChild<QLineEdit*>();
+        QCOMPARE(edit->text(), save_failure ? typed : rename ? old_name : QString("新建歌单"));
+        if (save_failure) QVERIFY(query.exec("DROP TRIGGER reject_name"));
+        edit->setText("重试成功");
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(manager->get_all_playlists().last().name, QString("重试成功"));
+        QCOMPARE(manager->get_all_playlists().size(), rename ? 1 : 2);
+        QVERIFY(QApplication::activePopupWidget() == nullptr);
+    }
+
+    void auto_advance_keeps_selection()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        QStringList paths;
+        for (int i = 0; i < 4; ++i)
+        {
+            paths.append(temp_.filePath(QString("advance-%1.wav").arg(i)));
+            QVERIFY(QFile::copy(tone_, paths.last()));
+        }
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* controller = window.findChild<playback_controller*>();
+        auto* player = window.findChild<player_window*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const qint64 id = manager->get_all_playlists().first().id;
+        QVERIFY(manager->add_songs_to_playlist(id, paths));
+        QSignalSpy started(controller, &playback_controller::playback_started);
+        const auto selected = [](const QTreeWidgetItem* list)
+        {
+            QList<int> rows;
+            for (int i = 0; i < list->childCount(); ++i)
+            {
+                if (list->child(i)->isSelected()) rows.append(i);
+            }
+            return rows;
+        };
+        for (const auto mode : {playback_mode::ListLoop, playback_mode::Sequential, playback_mode::Shuffle, playback_mode::SingleLoop})
+        {
+            player->set_playback_mode(mode);
+            auto* list = tree->topLevelItem(0);
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(0)), Q_ARG(int, 0)));
+            QCOMPARE(tree->selectedItems(), QList<QTreeWidgetItem*>{list->child(0)});
+            tree->clearSelection();
+            tree->setCurrentItem(list->child(3));
+            list->child(2)->setSelected(true);
+            const auto count = started.count();
+            QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished"));
+            QCOMPARE(started.count(), count + 1);
+            QCOMPARE(tree->currentItem(), list->child(3));
+            QCOMPARE(selected(list), QList<int>({2, 3}));
+        }
+
+        // 播放失败后自动跳到下一首，同样不改变选择。
+        player->set_playback_mode(playback_mode::ListLoop);
+        QVERIFY(QFile::remove(paths[0]));
+        auto* list = tree->topLevelItem(0);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(0)), Q_ARG(int, 0)));
+        tree->clearSelection();
+        tree->setCurrentItem(list->child(3));
+        list->child(2)->setSelected(true);
+        const auto count = started.count();
+        QTRY_COMPARE(started.count(), count + 1);
+        QCOMPARE(started.last().first().toString(), paths[1]);
+        QCOMPARE(selected(list), QList<int>({2, 3}));
+
+        // 自动切歌后按 Delete，移除的是用户选中的歌曲。
+        delete window.findChild<QMessageBox*>("missingFileWarning");
+        window.activateWindow();
+        tree->setFocus();
+        QTRY_VERIFY(tree->hasFocus());
+        QTest::keyClick(tree, Qt::Key_Delete);
+        QCOMPARE(playlist_paths(manager, id), QStringList({paths[0], paths[1]}));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    void song_menu_targets_fixed()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        QStringList paths;
+        for (int i = 0; i < 5; ++i)
+        {
+            paths.append(temp_.filePath(QString("menu-target-%1.wav").arg(i)));
+            QVERIFY(QFile::copy(tone_, paths.last()));
+        }
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        QVERIFY(manager->create_new_playlist("目标"));
+        const qint64 source_id = manager->get_all_playlists().first().id;
+        const qint64 target_id = manager->get_all_playlists().last().id;
+        QVERIFY(manager->add_songs_to_playlist(source_id, paths));
+        window.findChild<player_window*>()->set_playback_mode(playback_mode::ListLoop);
+        auto* source = tree->topLevelItem(0);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, source->child(0)), Q_ARG(int, 0)));
+
+        // 菜单打开期间切歌（无论自动还是从托盘手动），操作对象仍是打开菜单时的歌曲。
+        const auto finish = [&] { QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished")); };
+        const auto next = [&] { QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested")); };
+        choose_song_menu_action(window, source->child(4), "从歌单移除", {}, finish);
+        QCOMPARE(playlist_paths(manager, source_id), paths.mid(0, 4));
+        choose_song_menu_action(window, source->child(3), "添加到歌单", "目标", next);
+        QCOMPARE(playlist_paths(manager, target_id), QStringList{paths[3]});
+        source->child(3)->setSelected(false);
+        choose_song_menu_action(window, source->child(0), "移动到歌单", "目标", next);
+        QCOMPARE(playlist_paths(manager, target_id), QStringList({paths[3], paths[0]}));
+        QCOMPARE(playlist_paths(manager, source_id), QStringList({paths[1], paths[2], paths[3]}));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    void percent_in_names()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        const QString song = temp_.filePath("percent.mp3");
+        encode({"-i", tone_, "-t", "1", "-metadata", "artist=50%2 歌手", song});
+        {
+            playlist_window window;
+            auto* manager = window.findChild<playlist_manager*>();
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            QVERIFY(manager->create_new_playlist("90%2后 %1"));
+            QCOMPARE(tree->topLevelItem(1)->text(0), QString("90%2后 %1 [0]"));
+            QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().last().id, {song}));
+            QCOMPARE(tree->topLevelItem(1)->text(0), QString("90%2后 %1 [1]"));
+            QTRY_COMPARE_WITH_TIMEOUT(unscanned_songs(), 0, 3000);
+        }
+        playlist_window window;
+        QCOMPARE(window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(1)->text(0), QString("90%2后 %1 [1]"));
+        auto* library = window.findChild<music_library_view*>("musicLibraryView");
+        library->set_grouping(music_library_view::grouping::artist);
+        DEFER(library->set_grouping(music_library_view::grouping::none));
+        QCOMPARE(library->topLevelItem(0)->text(0), QString("50%2 歌手 [1]"));
+    }
+
+    void missing_file_clears_previous_song()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        const QString song = temp_.filePath("missing-previous.wav");
+        QVERIFY(QFile::copy(tone_, song));
+        QFile lyrics_file(temp_.filePath("missing-previous.lrc"));
+        QVERIFY(lyrics_file.open(QFile::WriteOnly));
+        lyrics_file.write("[00:00.50]上一首的歌词\n");
+        lyrics_file.close();
+        const QString missing = temp_.filePath("missing-next.wav");
+
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* library = window.findChild<music_library_view*>("musicLibraryView");
+        auto* lyrics = window.findChild<lyrics_widget*>();
+        window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
+        // 先从音乐库播放，再从歌单播放。
+        for (const bool in_playlist : {false, true})
+        {
+            if (in_playlist) QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {song, missing}));
+            else QVERIFY(manager->add_songs_to_library({song, missing}));
+            emit library->play_requested(song);
+            QTRY_VERIFY_WITH_TIMEOUT(lyrics->has_lyrics(), 3000);
+            QCOMPARE(playing_paths(library), QStringList{song});
+            emit library->play_requested(missing);
+            QVERIFY(!lyrics->has_lyrics());
+            QCOMPARE(window.findChild<QPushButton*>("lyricsButton")->accessibleName(), QString("无歌词"));
+            QCOMPARE(playing_paths(library), QStringList());
+            QCOMPARE(playing_paths(window.findChild<QTreeWidget*>("songTreeWidget")), QStringList());
+        }
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    void deleted_library_song_not_restored()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        const auto library_paths = [](const playlist_manager* manager)
+        {
+            QStringList paths;
+            for (const auto& entry : manager->get_library_songs()) paths.append(entry.song.file_path);
+            return paths;
+        };
+        const QString other = temp_.filePath("deleted-other.wav");
+        QVERIFY(QFile::copy(tone_, other));
+        {
+            playlist_window window;
+            auto* manager = window.findChild<playlist_manager*>();
+            QVERIFY(manager->add_songs_to_library({tone_, other}));
+            // 播放次数只更新已有记录，不会把歌曲加回音乐库。
+            manager->increment_play_count(tone_);
+            manager->increment_play_count(temp_.filePath("never-imported.wav"));
+            QCOMPARE(library_paths(manager).size(), 2);
+            QSqlQuery counts("SELECT play_count FROM Songs WHERE play_count > 0");
+            QVERIFY(counts.next());
+            QCOMPARE(counts.value(0).toInt(), 1);
+            QVERIFY(!counts.next());
+            emit window.findChild<music_library_view*>("musicLibraryView")->play_requested(tone_);
+        }
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* title = window.findChild<QLabel*>("trackTitleLabel");
+        const QString restored_title = title->toolTip();
+        // 删除别的歌曲不影响已恢复的歌曲；删除它本身时与歌单中的歌曲一样清除恢复状态。
+        QVERIFY(manager->delete_songs_from_library({other}));
+        QCOMPARE(title->toolTip(), restored_title);
+        QVERIFY(manager->delete_songs_from_library({tone_}));
+        QVERIFY(title->toolTip() != restored_title);
+        QSignalSpy started(window.findChild<playback_controller*>(), &playback_controller::playback_started);
+        QTimer close_box;
+        accept_question_boxes(close_box, &window);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_play_requested"));
+        QCOMPARE(started.count(), 0);
+        QCOMPARE(library_paths(manager), QStringList());
+
+        // 正在播放时删除不打断播放。
+        QVERIFY(manager->add_songs_to_library({tone_}));
+        emit window.findChild<music_library_view*>("musicLibraryView")->play_requested(tone_);
+        QCOMPARE(started.count(), 1);
+        QVERIFY(manager->delete_songs_from_library({tone_}));
+        auto* controller = window.findChild<playback_controller*>();
+        QTRY_VERIFY(controller->is_media_loaded());
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    void finish_after_removing_only_song_data()
+    {
+        QTest::addColumn<playback_mode>("mode");
+        QTest::newRow("list_loop") << playback_mode::ListLoop;
+        QTest::newRow("shuffle") << playback_mode::Shuffle;
+        QTest::newRow("sequential") << playback_mode::Sequential;
+    }
+
+    void finish_after_removing_only_song()
+    {
+        QFETCH(playback_mode, mode);
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* controller = window.findChild<playback_controller*>();
+        auto* library = window.findChild<music_library_view*>("musicLibraryView");
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const qint64 id = manager->get_all_playlists().first().id;
+        window.findChild<player_window*>()->set_playback_mode(mode);
+        QVERIFY(manager->add_songs_to_playlist(id, {tone_}));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
+                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+        QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 3000);
+        QVERIFY(QMetaObject::invokeMethod(controller, "lyrics_updated", Q_ARG(QList<LyricLine>, QList<LyricLine>({{0, "歌词"}}))));
+        QVERIFY(manager->remove_songs_from_playlist(id, {0}));
+        QVERIFY(controller->is_media_loaded());
+        library->song_paths();
+        QCOMPARE(playing_paths(library), QStringList{tone_});
+        QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), tone_);
+
+        QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished"));
+        QVERIFY(!window.findChild<lyrics_widget*>()->has_lyrics());
+        QCOMPARE(playing_paths(library), QStringList());
+        QVERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+    }
+
+    void last_playlist_kept()
+    {
+        QTemporaryDir database_dir;
+        qputenv("XDG_DATA_HOME", database_dir.path().toUtf8());
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const auto delete_enabled = [&]
+        {
+            QList<bool> enabled;
+            QTimer inspect;
+            connect(&inspect, &QTimer::timeout, &window, [&]
+            {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (menu == nullptr) return;
+                for (auto* action : menu->actions())
+                {
+                    if (action->text().startsWith("删除歌单")) enabled.append(action->isEnabled());
+                }
+                menu->close();
+            });
+            inspect.start(10);
+            QMetaObject::invokeMethod(&window, "on_song_tree_context_menu_requested",
+                                      Q_ARG(QPoint, tree->visualItemRect(tree->topLevelItem(0)).center()));
+            return enabled;
+        };
+        QCOMPARE(delete_enabled(), QList<bool>{false});
+        QVERIFY(manager->create_new_playlist("第二个"));
+        QCOMPARE(delete_enabled(), QList<bool>{true});
+        QVERIFY(manager->delete_playlist(manager->get_all_playlists().last().id));
+        QCOMPARE(delete_enabled(), QList<bool>{false});
     }
 };
 

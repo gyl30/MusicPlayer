@@ -66,6 +66,7 @@ class music_library_view : public QTreeWidget
     QString filter_;
     // 隐藏时只记录数据已变化，显示时再重建，避免在歌单页操作时反复刷新。
     bool dirty_ = true;
+    bool read_failed_ = false;
 };
 
 #endif

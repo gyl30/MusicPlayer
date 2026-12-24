@@ -20,8 +20,7 @@ playback_controller::playback_controller(QObject* parent) : QObject(parent)
 
     connect(decoder_, &audio_decoder::duration_ready, this, &playback_controller::on_duration_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::seek_finished, this, &playback_controller::on_decoder_seek_finished, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::decoding_error, this,
-            [this](qint64 session_id, const QString& message, const QString& detail) { fail_session("解码器", session_id, message, detail); }, Qt::QueuedConnection);
+    connect(decoder_, &audio_decoder::decoding_error, this, &playback_controller::on_decoding_error, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::metadata_ready, this, &playback_controller::on_metadata_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::cover_art_ready, this, &playback_controller::on_cover_art_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
@@ -99,6 +98,7 @@ void playback_controller::stop()
     last_position_ms_ = 0;
     is_seeking_ = false;
     pending_seek_ms_ = -1;
+    pending_error_.reset();
     playback_start_position_ms_ = 0;
     current_session_id_ = 0;
 }
@@ -108,6 +108,11 @@ void playback_controller::pause_resume()
     if (!is_media_loaded_)
     {
         LOG_DEBUG("忽略暂停或恢复 媒体未加载");
+        return;
+    }
+    if (pending_error_ && !is_playing_)
+    {
+        report_pending_error();
         return;
     }
     is_paused_ = !is_paused_;
@@ -130,6 +135,11 @@ void playback_controller::seek(qint64 position_ms)
     if (!is_media_loaded_)
     {
         LOG_DEBUG("忽略跳转 媒体未加载 target_ms {}", position_ms);
+        return;
+    }
+    if (pending_error_ && !is_playing_)
+    {
+        report_pending_error();
         return;
     }
 
@@ -242,6 +252,29 @@ void playback_controller::fail_session(const char* source, qint64 session_id, co
     stop();
 }
 
+void playback_controller::on_decoding_error(qint64 session_id, const QString& error_message, const QString& detail)
+{
+    if (session_id != current_session_id_)
+    {
+        return;
+    }
+    if (!is_media_loaded_)
+    {
+        fail_session("解码器", session_id, error_message, detail);
+        return;
+    }
+    LOG_WARN("解码中断 播完缓冲后报告 session {} error {}", session_id, error_message.toStdString());
+    pending_error_ = {error_message, detail};
+    // 空包让播放器在缓冲播完后发出播放结束。
+    QMetaObject::invokeMethod(player_, [player = player_, session_id] { player->enqueue_packet(session_id, nullptr); }, Qt::QueuedConnection);
+}
+
+void playback_controller::report_pending_error()
+{
+    const auto [error_message, detail] = *std::exchange(pending_error_, std::nullopt);
+    fail_session("解码器", current_session_id_, error_message, detail);
+}
+
 void playback_controller::on_buffer_level_low(qint64 session_id)
 {
     if (session_id != current_session_id_ || !is_playing_ || is_seeking_)
@@ -267,6 +300,16 @@ void playback_controller::on_playback_completed(qint64 session_id)
     if (session_id != current_session_id_)
     {
         LOG_DEBUG("忽略过期会话的播放结束 session {} current {}", session_id, current_session_id_);
+        return;
+    }
+    if (pending_error_)
+    {
+        is_playing_ = false;
+        // 暂停中不报错跳歌，等恢复或跳转时再报告。
+        if (!is_paused_)
+        {
+            report_pending_error();
+        }
         return;
     }
     LOG_INFO("播放完成 session {} position_ms {} duration_ms {}", session_id, last_position_ms_, total_duration_ms_);
@@ -296,6 +339,8 @@ void playback_controller::on_decoder_seek_finished(qint64 session_id, qint64 act
     }
 
     LOG_DEBUG("解码器跳转完成 session {} actual_ms {}", session_id, actual_seek_ms);
+    // 跳转后重新解码，先前的错误不再有效。
+    pending_error_.reset();
     emit seek_completed(actual_seek_ms);
     QMetaObject::invokeMethod(player_, "handle_seek", Qt::QueuedConnection,
                               Q_ARG(qint64, session_id), Q_ARG(qint64, actual_seek_ms));

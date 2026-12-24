@@ -4,6 +4,22 @@
 #include "log.h"
 #include "lyrics_parser.h"
 
+// 时间上限 1000 小时，避免异常数字在换算时溢出。
+constexpr qint64 kMaxMinutes = 60000;
+constexpr qint64 kMaxOffsetMs = kMaxMinutes * 60 * 1000;
+
+// 超出 64 位整数的数字同样取上限。
+static qint64 parse_bounded(const QString& number, qint64 limit)
+{
+    bool ok = false;
+    const qint64 value = number.toLongLong(&ok);
+    if (!ok)
+    {
+        return number.startsWith('-') ? -limit : limit;
+    }
+    return qBound(-limit, value, limit);
+}
+
 QList<LyricLine> lyrics_parser::parse(const QString& raw_lyrics)
 {
     QList<LyricLine> parsed_lyrics;
@@ -14,7 +30,8 @@ QList<LyricLine> lyrics_parser::parse(const QString& raw_lyrics)
 
     const QRegularExpression time_tag_regex(R"(\[(\d+):(\d{2})(?:[.:](\d{2,3}))?\])");
     const QRegularExpression offset_tag_regex(R"(^\s*\[offset:\s*([+-]?\d+)\s*\])", QRegularExpression::CaseInsensitiveOption);
-    const QStringList lines = raw_lyrics.split('\n');
+    const QRegularExpression newline_regex("[\r\n]");
+    const QStringList lines = raw_lyrics.split(newline_regex);
     qint64 offset_ms = 0;
 
     for (const QString& line : lines)
@@ -22,18 +39,30 @@ QList<LyricLine> lyrics_parser::parse(const QString& raw_lyrics)
         const QRegularExpressionMatch offset_match = offset_tag_regex.match(line);
         if (offset_match.hasMatch())
         {
-            offset_ms = offset_match.captured(1).toLongLong();
+            offset_ms = parse_bounded(offset_match.captured(1), kMaxOffsetMs);
             continue;
         }
 
         QRegularExpressionMatchIterator it = time_tag_regex.globalMatch(line);
         QList<qint64> timestamps_ms;
+        QString text;
         qsizetype last_match_end_pos = 0;
 
         while (it.hasNext())
         {
             QRegularExpressionMatch match = it.next();
-            qint64 minutes = match.captured(1).toLongLong();
+            // 行首连续的标签表示整行重复，文字之后的标签是逐字时间，只去掉标签。
+            if (!timestamps_ms.isEmpty())
+            {
+                text += line.mid(last_match_end_pos, match.capturedStart() - last_match_end_pos);
+            }
+            last_match_end_pos = match.capturedEnd();
+            if (!QStringView(text).trimmed().isEmpty())
+            {
+                continue;
+            }
+
+            qint64 minutes = parse_bounded(match.captured(1), kMaxMinutes);
             qint64 seconds = match.captured(2).toLongLong();
             qint64 milliseconds = 0;
 
@@ -48,12 +77,11 @@ QList<LyricLine> lyrics_parser::parse(const QString& raw_lyrics)
 
             qint64 total_ms = (minutes * 60 * 1000) + (seconds * 1000) + milliseconds;
             timestamps_ms.append(total_ms);
-            last_match_end_pos = match.capturedEnd();
         }
 
         if (!timestamps_ms.isEmpty())
         {
-            QString text = line.mid(last_match_end_pos).trimmed();
+            text = (text + line.mid(last_match_end_pos)).trimmed();
             for (qint64 ts : timestamps_ms)
             {
                 parsed_lyrics.append({ts, text});

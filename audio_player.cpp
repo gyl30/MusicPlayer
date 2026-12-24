@@ -9,6 +9,19 @@ constexpr int kPacketEnqueueRetryDelayMs = 2;
 constexpr int kPacketEnqueueMaxWaitMs = 2000;
 constexpr auto kBufferLowWatermarkSeconds = 2L;
 constexpr auto kBufferHighWatermarkSeconds = 5L;
+constexpr Uint16 kDeviceBufferSamples = 2048;
+constexpr int kDeviceBufferBaseRate = 44100;
+
+// 关闭设备要等缓冲播完，低采样率时按比例减小，使其时长不超过 44.1 kHz 时的；SDL 建议取 2 的幂。
+static Uint16 device_buffer_samples(int sample_rate)
+{
+    int samples = kDeviceBufferSamples;
+    while (samples > 1 && samples * static_cast<qint64>(kDeviceBufferBaseRate) > kDeviceBufferSamples * static_cast<qint64>(sample_rate))
+    {
+        samples /= 2;
+    }
+    return static_cast<Uint16>(samples);
+}
 
 // SDL 混音音量只有 0 到 128 级，低音量会被截断成静音，因此直接用浮点增益缩放采样。
 static void apply_gain(Uint8* output, const Uint8* input, size_t bytes, float gain)
@@ -103,7 +116,7 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
     desired_spec.channels = static_cast<uint8_t>(format.channelCount());
     desired_spec.format = AUDIO_S16LSB;
     desired_spec.silence = 0;
-    desired_spec.samples = 2048;
+    desired_spec.samples = device_buffer_samples(desired_spec.freq);
     desired_spec.callback = audio_callback;
     desired_spec.userdata = this;
 

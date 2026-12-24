@@ -43,6 +43,7 @@ QTreeWidget::branch { background: transparent; }
 QToolTip, QMenu { color: #E6EDF7; background: #253244; border: 1px solid #405167; padding: 4px; }
 QMenu::item { padding: 7px 20px; }
 QMenu::item:selected { background: #304862; }
+QMenu::item:disabled { color: #8A9AAE; }
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
 QScrollBar::handle:vertical { background: #54697F; min-height: 24px; border-radius: 4px; }
 QScrollBar::handle:vertical:hover { background: #7590AB; }

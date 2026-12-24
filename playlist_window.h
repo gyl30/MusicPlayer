@@ -45,9 +45,6 @@ class playlist_window : public QMainWindow
     void on_add_folder_action();
     void on_remove_songs_action();
     void on_sort_playlist_action();
-    void on_editing_finished(bool accepted, const QString& text);
-    void on_copy_songs_action(qint64 target_id);
-    void on_move_songs_action(qint64 target_id);
     void on_cleanup_invalid_action();
     void handle_song_drop(const QPoint& position);
     void handle_file_drop(const QList<QUrl>& urls, const QPoint& position);
@@ -89,17 +86,21 @@ class playlist_window : public QMainWindow
     void apply_theme(bool dark);
     void clear_playing_indicator();
     void populate_playlists_on_startup();
+    void show_load_error();
     void restore_playback_state();
     void save_playback_state();
     void generate_shuffled_list(QTreeWidgetItem* playlist_item, int start_song_index = -1);
     QTreeWidgetItem* find_song_item_by_path(const QString& file_path) const;
     void mark_restored_song_item(QTreeWidgetItem* item);
     void play_song_item(QTreeWidgetItem* item, bool increment_play_count, qint64 restore_position_ms = -1);
+    void play_tree_item(QTreeWidgetItem* item);
+    // 只在用户主动播放时调用，自动切歌不改变用户的选择。
+    void select_playing_item();
     bool play_first_song_in_list();
     void attach_playing_item(QTreeWidgetItem* item);
     QTreeWidgetItem* detached_neighbor(int step) const;
-    // step 为 1 播放下一首，为 -1 播放上一首。
-    void step_song(int step);
+    // step 为 1 播放下一首，为 -1 播放上一首；没有可播放的歌曲时返回 false。
+    bool step_song(int step);
     // 在随机播放顺序中前进或后退，还没有播放顺序时无法后退，返回 false。
     bool step_shuffle(QTreeWidgetItem* playlist_item, int step);
     enum class song_transfer
@@ -107,6 +108,14 @@ class playlist_window : public QMainWindow
         copy,
         move
     };
+    struct song_selection
+    {
+        qint64 playlist_id = -1;
+        QStringList paths;
+    };
+    // 编辑歌单名称，playlist_id 为 -1 时新建歌单；text 为空时使用原来的名称。
+    void edit_playlist_name(qint64 playlist_id, const QString& text = {});
+    void save_playlist_name(qint64 playlist_id, const QString& name);
     void add_files_to_playlist(qint64 playlist_id, const QStringList& files);
     enum class import_source
     {
@@ -126,9 +135,10 @@ class playlist_window : public QMainWindow
     void close_search();
     void update_empty_hint();
     [[nodiscard]] bool library_page_active() const;
-    QList<int> selected_song_indices(QTreeWidgetItem*& playlist_item) const;
+    [[nodiscard]] song_selection selected_songs() const;
+    void remove_songs(const song_selection& songs);
     // position 为目标歌单中的插入位置，-1 表示追加到末尾。
-    void transfer_selected_songs(qint64 target_id, song_transfer transfer, int position = -1);
+    void transfer_songs(const song_selection& songs, qint64 target_id, song_transfer transfer, int position = -1);
     void apply_song_filter();
 
    private:
@@ -154,6 +164,9 @@ class playlist_window : public QMainWindow
     // 开始过滤前各歌单的展开状态，清除关键字后恢复。
     QHash<qint64, bool> expansion_before_filter_;
 
+    // 启动时读取数据失败的说明，正常时为空。
+    QString load_error_;
+
     QTreeWidgetItem* currently_playing_item_ = nullptr;
     QTreeWidgetItem* context_menu_item_ = nullptr;
     QTreeWidgetItem* clicked_song_item_ = nullptr;
@@ -165,7 +178,8 @@ class playlist_window : public QMainWindow
     // 播放未加入歌单的歌曲时的播放队列；从歌单播放时为空。
     QStringList library_queue_;
     int library_queue_index_ = -1;
-    bool is_creating_playlist_ = false;
+    // 队列中的当前歌曲只是上次退出时恢复的，还没有开始播放。
+    bool restored_library_song_ = false;
     qint64 current_progress_ms_ = 0;
     qint64 current_duration_ms_ = 0;
     qint64 pending_restore_seek_ms_ = -1;

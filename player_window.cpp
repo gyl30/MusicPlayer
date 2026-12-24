@@ -221,8 +221,14 @@ void player_window::setup_ui()
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, 100);
     QSettings settings("MusicPlayer", "MusicPlayer");
-    volume_meter_->setValue(qBound(0, settings.value("playback/volume", 80).toInt(), 100));
-    unmuted_volume_ = volume_meter_->value() > 0 ? volume_meter_->value() : qBound(1, settings.value("playback/unmutedVolume", 80).toInt(), 100);
+    const auto saved_volume = [&settings](const QString& key)
+    {
+        bool ok = false;
+        const int volume = settings.value(key).toInt(&ok);
+        return ok ? volume : 80;
+    };
+    volume_meter_->setValue(qBound(0, saved_volume("playback/volume"), 100));
+    unmuted_volume_ = volume_meter_->value() > 0 ? volume_meter_->value() : qBound(1, saved_volume("playback/unmutedVolume"), 100);
     update_volume_button();
     volume_meter_->setFixedSize(kCompactVolumeWidth, 24);
     volume_meter_->setOrientation(Qt::Horizontal);
@@ -429,7 +435,7 @@ void player_window::update_playback_mode_button_style()
 void player_window::update_track_info(qint64 duration_ms)
 {
     duration_label_->setText(format_duration_ms(duration_ms));
-    progress_slider_->setRange(0, qMax(1, static_cast<int>(duration_ms)));
+    progress_slider_->setRange(0, static_cast<int>(qBound(qint64{1}, duration_ms, qint64{std::numeric_limits<int>::max()})));
     progress_slider_->setValue(0);
     set_time_text(format_position_ms(0));
 }

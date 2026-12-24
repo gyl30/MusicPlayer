@@ -21,11 +21,17 @@ class database_manager : public QObject
     Playlist create_playlist(const QString& name);
     bool delete_playlist(qint64 playlist_id);
     bool rename_playlist(qint64 playlist_id, const QString& new_name);
-    QList<Playlist> get_all_playlist_summaries();
+    // 读取失败时 ok 为 false，用于区分“没有歌单”。
+    QList<Playlist> get_all_playlist_summaries(bool* ok = nullptr);
+    // 歌单不存在或读取失败时返回 id 为 -1 的空歌单，save_playlists 不接受这样的歌单。
     Playlist get_playlist_with_songs(qint64 playlist_id);
+    // 在一个事务中导入旧版播放列表文件；source_id 标识文件内容，内容相同且未调用 finish_import 时不重复导入。
+    bool import_playlists(const QList<Playlist>& playlists, const QString& source_id);
+    // 旧文件已移走，清除导入标记。
+    void finish_import();
 
     bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths);
-    QList<LibrarySong> get_library_songs();
+    QList<LibrarySong> get_library_songs(bool* ok = nullptr);
     bool add_songs_to_library(const QStringList& file_paths);
     // 删除歌曲记录并移出所有歌单，affected_playlist_ids 返回受影响的歌单。
     bool delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
@@ -40,6 +46,8 @@ class database_manager : public QObject
    private:
     bool open_database();
     qint64 get_or_create_song_id(const QString& file_path);
+    // 由调用方负责事务。
+    bool append_songs(qint64 playlist_id, const QStringList& file_paths);
 
    private:
     QSqlDatabase db_;

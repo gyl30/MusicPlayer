@@ -11,6 +11,41 @@
 #include "lyrics_parser.h"
 #include "tag_text.h"
 
+// 更低的采样率音频设备通常不支持，重采样到该值。
+constexpr int kMinOutputSampleRate = 8000;
+// 损坏的帧头可能写成几赫兹，一帧就会被重采样放大到数 GB；正常的采样率变化远小于该倍数。
+constexpr int kMaxUpsampleRatio = 64;
+// 约 127 年。在此范围内，换算回任何时间基以及后续加减都不会溢出。
+constexpr qint64 kMaxTimeMs = 4'000'000'000'000;
+
+// 换算为毫秒；未知、溢出或超出合理范围时返回 AV_NOPTS_VALUE。
+static qint64 to_milliseconds(int64_t value, AVRational time_base)
+{
+    if (value == AV_NOPTS_VALUE)
+    {
+        return AV_NOPTS_VALUE;
+    }
+    const qint64 ms = av_rescale_q_rnd(value, time_base, {1, 1000}, AV_ROUND_ZERO);
+    return ms >= -kMaxTimeMs && ms <= kMaxTimeMs ? ms : AV_NOPTS_VALUE;
+}
+
+// SDL 不支持的声道数下混为立体声。
+static int output_channel_count(int channels)
+{
+    switch (channels)
+    {
+        case 1:
+        case 2:
+        case 4:
+        case 6:
+        case 7:
+        case 8:
+            return channels;
+        default:
+            return 2;
+    }
+}
+
 static AVSampleFormat get_av_sample_format(QAudioFormat::SampleFormat format)
 {
     switch (format)
@@ -171,6 +206,7 @@ void audio_decoder::decoding_loop()
 
     bool has_output = false;
     int decode_error = 0;
+    int read_error = 0;
 
     while (is_running_)
     {
@@ -206,11 +242,8 @@ void audio_decoder::decoding_loop()
                 if (!first_frame_processed_)
                 {
                     AVStream* audio_stream = format_ctx_->streams[audio_stream_index_];
-                    start_time_offset_ms_ = 0;
-                    if (audio_stream->start_time != AV_NOPTS_VALUE)
-                    {
-                        start_time_offset_ms_ = static_cast<qint64>(av_q2d(time_base_) * 1000 * static_cast<double>(audio_stream->start_time));
-                    }
+                    const qint64 start_ms = to_milliseconds(audio_stream->start_time, time_base_);
+                    start_time_offset_ms_ = start_ms != AV_NOPTS_VALUE ? start_ms : 0;
                     first_frame_processed_ = true;
                     LOG_DEBUG("跳转时间基准 session {} offset_ms {}", session_id_, start_time_offset_ms_);
                 }
@@ -236,6 +269,12 @@ void audio_decoder::decoding_loop()
                     avcodec_flush_buffers(codec_ctx_);
                     // 丢弃跳转前的余量，下一帧会重新配置重采样器。
                     swr_close(swr_ctx_);
+                    // 清除先前的读取错误，否则重新读到文件末尾时会再次报告。
+                    read_error = 0;
+                    if (format_ctx_->pb != nullptr)
+                    {
+                        format_ctx_->pb->error = 0;
+                    }
                     accumulated_ms_ = target_ms;
                     seek_target_exact_ms_ = target_ms;
                 }
@@ -264,14 +303,22 @@ void audio_decoder::decoding_loop()
         if (receive_ret == AVERROR_EOF)
         {
             // 个别坏帧可以跳过，但没有一帧能播放时必须报错，否则只是静默结束。
-            if (!has_output && decode_error < 0)
+            if (read_error == 0 && !has_output && decode_error < 0)
             {
                 emit decoding_error(session_id_, QStringLiteral("音频解码失败"), QString::fromStdString(ffmpeg_error_string(decode_error)));
-                break;
             }
-
-            flush_resampler();
-            emit packet_ready(session_id_, nullptr);
+            else
+            {
+                flush_resampler();
+                if (read_error < 0)
+                {
+                    emit decoding_error(session_id_, QStringLiteral("读取音频数据失败"), QString::fromStdString(ffmpeg_error_string(read_error)));
+                }
+                else
+                {
+                    emit packet_ready(session_id_, nullptr);
+                }
+            }
 
             {
                 std::lock_guard<std::mutex> lock(state_mutex_);
@@ -291,17 +338,17 @@ void audio_decoder::decoding_loop()
         int read_ret = av_read_frame(format_ctx_, packet_);
         if (read_ret < 0)
         {
-            if (read_ret == AVERROR_EOF)
+            if (read_ret != AVERROR_EOF)
             {
-                avcodec_send_packet(codec_ctx_, nullptr);
-                continue;
+                if (is_aborted())
+                {
+                    break;
+                }
+                // 先取完解码器中剩余的声音再报告。
+                read_error = read_ret;
             }
-            if (is_aborted())
-            {
-                break;
-            }
-            emit decoding_error(session_id_, QStringLiteral("读取音频数据失败"), QString::fromStdString(ffmpeg_error_string(read_ret)));
-            break;
+            avcodec_send_packet(codec_ctx_, nullptr);
+            continue;
         }
 
         DEFER(av_packet_unref(packet_));
@@ -405,8 +452,8 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avcodec_open2", ffmpeg_error_string(ret));
     }
 
-    target_format_.setSampleRate(codec_ctx_->sample_rate);
-    target_format_.setChannelCount(codec_ctx_->ch_layout.nb_channels);
+    target_format_.setSampleRate(std::max(codec_ctx_->sample_rate, kMinOutputSampleRate));
+    target_format_.setChannelCount(output_channel_count(codec_ctx_->ch_layout.nb_channels));
     target_format_.setSampleFormat(QAudioFormat::Int16);
     target_ffmpeg_fmt_ = get_av_sample_format(target_format_.sampleFormat());
 
@@ -440,14 +487,10 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("av_frame_alloc");
     }
 
-    qint64 duration_ms = 0;
-    if (format_ctx_->duration != AV_NOPTS_VALUE && format_ctx_->duration > 0)
+    qint64 duration_ms = to_milliseconds(format_ctx_->duration, {1, AV_TIME_BASE});
+    if (duration_ms <= 0)
     {
-        duration_ms = format_ctx_->duration / (AV_TIME_BASE / 1000);
-    }
-    else if (audio_stream->duration != AV_NOPTS_VALUE && audio_stream->duration > 0)
-    {
-        duration_ms = av_rescale_q(audio_stream->duration, time_base_, {1, 1000});
+        duration_ms = std::max<qint64>(to_milliseconds(audio_stream->duration, time_base_), 0);
     }
     LOG_INFO("音频已打开 session {} format {} codec {} sample_rate {} channels {} sample_fmt {} duration_ms {}",
              session_id_,
@@ -468,10 +511,16 @@ int audio_decoder::process_frame(AVFrame* frame)
     // MP3 解码器在参数变化后的第一帧上仍标注旧采样率，上下文中的值才是这一帧的。
     frame->sample_rate = codec_ctx_->sample_rate;
 
-    qint64 timestamp_ms = accumulated_ms_;
-    if (frame->pts != AV_NOPTS_VALUE)
+    if (frame->sample_rate < target_format_.sampleRate() / kMaxUpsampleRatio)
     {
-        const auto raw_timestamp_ms = static_cast<qint64>(av_q2d(time_base_) * 1000 * static_cast<double>(frame->pts));
+        LOG_WARN("跳过采样率异常的音频帧 session {} sample_rate {}", session_id_, frame->sample_rate);
+        return AVERROR_INVALIDDATA;
+    }
+
+    qint64 timestamp_ms = accumulated_ms_;
+    const qint64 raw_timestamp_ms = to_milliseconds(frame->pts, time_base_);
+    if (raw_timestamp_ms != AV_NOPTS_VALUE)
+    {
         if (!first_frame_processed_)
         {
             start_time_offset_ms_ = raw_timestamp_ms;

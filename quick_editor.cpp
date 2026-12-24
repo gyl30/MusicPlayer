@@ -27,8 +27,10 @@ quick_editor::quick_editor(const QString& initial_text, QWidget* parent) : QWidg
 
 void quick_editor::on_confirm_clicked()
 {
-    emit editing_finished(true, line_edit_->text());
+    // 接收方可能弹出对话框，弹出窗口须先关闭，此后不再访问成员。
+    const QString text = line_edit_->text();
     close();
+    emit editing_finished(true, text);
 }
 
 void quick_editor::keyPressEvent(QKeyEvent* event)

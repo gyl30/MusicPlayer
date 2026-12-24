@@ -5,6 +5,7 @@
 #include <QVariant>
 #include <QFileInfo>
 #include <algorithm>
+#include <limits>
 #include <QtGlobal>
 #include <QSet>
 #include "scoped_exit.h"
@@ -12,7 +13,18 @@
 #include "database_manager.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
-constexpr int kTagTextVersion = 1;
+constexpr int kTagTextVersion = 2;
+
+// next() 返回 false 可能是读完，也可能是中途出错。
+static bool read_completed(const QSqlQuery& query, const char* what)
+{
+    if (query.lastError().isValid())
+    {
+        LOG_ERROR("{}失败 {}", what, query.lastError().text().toStdString());
+        return false;
+    }
+    return true;
+}
 
 database_manager::database_manager(QObject* parent) : QObject(parent) {}
 
@@ -82,14 +94,13 @@ static bool ensure_songs_duration_column()
 static bool create_tables()
 {
     QSqlQuery query;
-    bool success = true;
 
     if (!query.exec("PRAGMA foreign_keys = ON;"))
     {
         LOG_WARN("无法开启外键约束 {}", query.lastError().text().toStdString());
     }
 
-    success &= query.exec(R"(
+    if (!query.exec(R"(
         CREATE TABLE IF NOT EXISTS Songs (
             song_id     INTEGER PRIMARY KEY AUTOINCREMENT,
             file_path   TEXT UNIQUE NOT NULL,
@@ -102,25 +113,28 @@ static bool create_tables()
             rating      INTEGER CHECK(rating >= 1 AND rating <= 5),
             date_added  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
-    )");
-    if (!success)
+    )"))
     {
         LOG_ERROR("创建 Songs 表失败 {}", query.lastError().text().toStdString());
+        return false;
     }
-    success &= ensure_songs_duration_column();
+    if (!ensure_songs_duration_column())
+    {
+        return false;
+    }
 
-    success &= query.exec(R"(
+    if (!query.exec(R"(
         CREATE TABLE IF NOT EXISTS Playlists (
             playlist_id INTEGER PRIMARY KEY AUTOINCREMENT,
             name        TEXT NOT NULL
         )
-    )");
-    if (!success)
+    )"))
     {
         LOG_ERROR("创建 Playlists 表失败 {}", query.lastError().text().toStdString());
+        return false;
     }
 
-    success &= query.exec(R"(
+    if (!query.exec(R"(
         CREATE TABLE IF NOT EXISTS PlaylistSongs (
             playlist_id INTEGER,
             song_id     INTEGER,
@@ -129,16 +143,16 @@ static bool create_tables()
             FOREIGN KEY (playlist_id) REFERENCES Playlists(playlist_id) ON DELETE CASCADE,
             FOREIGN KEY (song_id) REFERENCES Songs(song_id) ON DELETE CASCADE
         )
-    )");
-    if (!success)
+    )"))
     {
         LOG_ERROR("创建 PlaylistSongs 表失败 {}", query.lastError().text().toStdString());
+        return false;
     }
 
-    return success;
+    return true;
 }
 
-// 旧版本会把西文标签误转成汉字。清空可能受影响歌曲的标题即可重新扫描，
+// 旧版本会把西文标签误转成汉字，把部分中文标签解成乱码或空白。清空可能受影响歌曲的标题即可重新扫描，
 // 歌手和专辑留到扫描成功时才覆盖，文件暂时无法访问也不会丢失。
 static void upgrade_song_tags(QSqlDatabase& db)
 {
@@ -161,7 +175,8 @@ static void upgrade_song_tags(QSqlDatabase& db)
     }
     auto rollback = make_scoped_exit([&] { db.rollback(); });
     if (!query.exec("UPDATE Songs SET title = NULL "
-                    "WHERE title GLOB '*[^ -~]*' OR artist GLOB '*[^ -~]*' OR album GLOB '*[^ -~]*'"))
+                    "WHERE title = '' OR title GLOB '*[^ -~]*' OR artist = '' OR artist GLOB '*[^ -~]*' "
+                    "OR album = '' OR album GLOB '*[^ -~]*'"))
     {
         LOG_WARN("标记待重新扫描的歌曲失败 {}", query.lastError().text().toStdString());
         return;
@@ -187,8 +202,15 @@ bool database_manager::initialize()
     {
         return false;
     }
-    if (!create_tables())
+    bool readable = create_tables();
+    if (readable)
     {
+        get_all_playlist_summaries(&readable);
+    }
+    if (!readable)
+    {
+        // 之后的读写一律失败，不再改动读不出来的数据库。
+        db_.close();
         return false;
     }
     // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
@@ -245,9 +267,10 @@ bool database_manager::rename_playlist(qint64 playlist_id, const QString& new_na
     return query.numRowsAffected() == 1;
 }
 
-QList<Playlist> database_manager::get_all_playlist_summaries()
+QList<Playlist> database_manager::get_all_playlist_summaries(bool* ok)
 {
     (void)this;
+    if (ok != nullptr) *ok = false;
     QList<Playlist> playlists;
     QSqlQuery query;
     if (!query.exec("SELECT playlist_id, name FROM Playlists ORDER BY playlist_id"))
@@ -263,6 +286,8 @@ QList<Playlist> database_manager::get_all_playlist_summaries()
         p.name = query.value("name").toString();
         playlists.append(p);
     }
+    const bool completed = read_completed(query, "获取所有播放列表");
+    if (ok != nullptr) *ok = completed;
     return playlists;
 }
 
@@ -274,19 +299,18 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
     query_playlist.prepare("SELECT name FROM Playlists WHERE playlist_id = :id");
     query_playlist.bindValue(":id", playlist_id);
 
-    if (query_playlist.exec() && query_playlist.next())
+    if (!query_playlist.exec() || !query_playlist.next())
     {
-        playlist.id = playlist_id;
-        playlist.name = query_playlist.value(0).toString();
-    }
-    else
-    {
-        LOG_WARN("找不到播放列表 ID {}", playlist_id);
+        if (read_completed(query_playlist, "读取播放列表"))
+        {
+            LOG_WARN("找不到播放列表 ID {}", playlist_id);
+        }
         return playlist;
     }
+    playlist.name = query_playlist.value(0).toString();
 
     QSqlQuery query_songs;
-    query_songs.prepare(R"(
+    const bool prepared = query_songs.prepare(R"(
         SELECT s.song_id, s.file_path, s.file_name, s.duration_ms, s.title, s.artist, s.album
         FROM PlaylistSongs ps
         JOIN Songs s ON ps.song_id = s.song_id
@@ -295,21 +319,29 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
     )");
     query_songs.bindValue(":id", playlist_id);
 
-    if (query_songs.exec())
+    if (prepared)
     {
-        while (query_songs.next())
-        {
-            Song song;
-            song.file_path = query_songs.value(1).toString();
-            song.file_name = query_songs.value(2).toString();
-            const QVariant duration_value = query_songs.value(3);
-            song.duration_ms = duration_value.isNull() ? 0 : qMax<qint64>(0, duration_value.toLongLong());
-            song.title = query_songs.value(4).toString();
-            song.artist = query_songs.value(5).toString();
-            song.album = query_songs.value(6).toString();
-            playlist.songs.append(song);
-        }
+        // prepare 失败后再执行会覆盖真正的错误原因。
+        query_songs.exec();
     }
+    while (query_songs.next())
+    {
+        Song song;
+        song.file_path = query_songs.value(1).toString();
+        song.file_name = query_songs.value(2).toString();
+        const QVariant duration_value = query_songs.value(3);
+        song.duration_ms = duration_value.isNull() ? 0 : qMax<qint64>(0, duration_value.toLongLong());
+        song.title = query_songs.value(4).toString();
+        song.artist = query_songs.value(5).toString();
+        song.album = query_songs.value(6).toString();
+        playlist.songs.append(song);
+    }
+    if (!read_completed(query_songs, "读取播放列表歌曲"))
+    {
+        playlist.songs.clear();
+        return playlist;
+    }
+    playlist.id = playlist_id;
     return playlist;
 }
 
@@ -323,6 +355,10 @@ qint64 database_manager::get_or_create_song_id(const QString& file_path)
     if (query.exec() && query.next())
     {
         return query.value(0).toLongLong();
+    }
+    if (!read_completed(query, "查询歌曲条目"))
+    {
+        return -1;
     }
 
     QFileInfo file_info(file_path);
@@ -338,9 +374,10 @@ qint64 database_manager::get_or_create_song_id(const QString& file_path)
     return -1;
 }
 
-QList<LibrarySong> database_manager::get_library_songs()
+QList<LibrarySong> database_manager::get_library_songs(bool* ok)
 {
     (void)this;
+    if (ok != nullptr) *ok = false;
     QList<LibrarySong> songs;
     QSqlQuery query;
     if (!query.exec(R"(
@@ -374,6 +411,8 @@ QList<LibrarySong> database_manager::get_library_songs()
             songs.last().playlists.append(query.value(3).toString());
         }
     }
+    const bool completed = read_completed(query, "读取音乐库");
+    if (ok != nullptr) *ok = completed;
     return songs;
 }
 
@@ -436,6 +475,10 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
             const qint64 id = query_playlists.value(0).toLongLong();
             if (!affected_playlist_ids.contains(id)) affected_playlist_ids.append(id);
         }
+        if (!read_completed(query_playlists, "查询歌曲所在歌单"))
+        {
+            return false;
+        }
         query_delete.bindValue(":path", path);
         if (!query_delete.exec())
         {
@@ -461,7 +504,21 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         return false;
     }
     auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    if (!append_songs(playlist_id, file_paths))
+    {
+        return false;
+    }
+    if (!db_.commit())
+    {
+        LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
+        return false;
+    }
+    rollback.cancel();
+    return true;
+}
 
+bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths)
+{
     QSqlQuery query_max_pos;
     query_max_pos.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id = :id");
     query_max_pos.bindValue(":id", playlist_id);
@@ -471,7 +528,12 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         LOG_ERROR("读取歌曲位置失败 {}", query_max_pos.lastError().text().toStdString());
         return false;
     }
-    int current_max_pos = query_max_pos.value(0).isNull() ? -1 : query_max_pos.value(0).toInt();
+    qint64 current_max_pos = query_max_pos.value(0).isNull() ? -1 : query_max_pos.value(0).toLongLong();
+    if (current_max_pos > std::numeric_limits<qint64>::max() - file_paths.size())
+    {
+        LOG_ERROR("播放列表 ID {} 的歌曲位置 {} 过大 无法继续添加", playlist_id, current_max_pos);
+        return false;
+    }
 
     QSqlQuery query_insert;
     query_insert.prepare("INSERT OR IGNORE INTO PlaylistSongs (playlist_id, song_id, position) VALUES (:pid, :sid, :pos)");
@@ -493,14 +555,61 @@ bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         }
         current_max_pos += query_insert.numRowsAffected();
     }
+    return true;
+}
 
+bool database_manager::import_playlists(const QList<Playlist>& playlists, const QString& source_id)
+{
+    if (!db_.transaction())
+    {
+        LOG_ERROR("开启导入事务失败 {}", db_.lastError().text().toStdString());
+        return false;
+    }
+    auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    QSqlQuery query(db_);
+    if (!query.exec("CREATE TABLE IF NOT EXISTS ImportedSources (source_id TEXT PRIMARY KEY)"))
+    {
+        LOG_ERROR("创建导入标记表失败 {}", query.lastError().text().toStdString());
+        return false;
+    }
+    query.prepare("INSERT OR IGNORE INTO ImportedSources (source_id) VALUES (:id)");
+    query.bindValue(":id", source_id);
+    if (!query.exec())
+    {
+        LOG_ERROR("写入导入标记失败 {}", query.lastError().text().toStdString());
+        return false;
+    }
+    if (query.numRowsAffected() == 0)
+    {
+        LOG_INFO("旧的播放列表文件此前已导入 不再重复导入");
+        return true;
+    }
+    for (const auto& playlist : playlists)
+    {
+        const qint64 id = create_playlist(playlist.name).id;
+        QStringList paths;
+        for (const auto& song : playlist.songs) paths.append(song.file_path);
+        if (id == -1 || !append_songs(id, paths))
+        {
+            return false;
+        }
+    }
     if (!db_.commit())
     {
-        LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
+        LOG_ERROR("提交导入事务失败 {}", db_.lastError().text().toStdString());
         return false;
     }
     rollback.cancel();
     return true;
+}
+
+void database_manager::finish_import()
+{
+    QSqlQuery query(db_);
+    if (!query.exec("DROP TABLE IF EXISTS ImportedSources"))
+    {
+        LOG_WARN("清除导入标记失败 {}", query.lastError().text().toStdString());
+    }
 }
 
 bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids)
@@ -520,6 +629,12 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
     for (auto it = playlists.constBegin(); it != playlists.constEnd(); ++it)
     {
         const qint64 playlist_id = it.key();
+        if (it->id != playlist_id)
+        {
+            // 读取失败得到的空歌单不能用来覆盖原有歌曲。
+            LOG_ERROR("拒绝保存未成功读取的播放列表 {}", playlist_id);
+            return false;
+        }
         QSqlQuery query(db_);
         query.prepare("SELECT playlist_id FROM Playlists WHERE playlist_id = :id");
         query.bindValue(":id", playlist_id);
@@ -532,7 +647,7 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
         struct SongLink
         {
             qint64 song_id;
-            int position;
+            qint64 position;
         };
         QMap<QString, SongLink> existing;
         query.prepare("SELECT s.file_path, ps.song_id, ps.position FROM PlaylistSongs ps "
@@ -545,7 +660,11 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
         }
         while (query.next())
         {
-            existing.insert(query.value(0).toString(), {query.value(1).toLongLong(), query.value(2).toInt()});
+            existing.insert(query.value(0).toString(), {query.value(1).toLongLong(), query.value(2).toLongLong()});
+        }
+        if (!read_completed(query, "读取播放列表歌曲"))
+        {
+            return false;
         }
 
         QSet<QString> desired_paths;
@@ -631,6 +750,7 @@ QStringList database_manager::pending_scan_paths()
     {
         paths.append(query.value(0).toString());
     }
+    read_completed(query, "读取待扫描歌曲");
     return paths;
 }
 
@@ -686,15 +806,10 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
 
 void database_manager::increment_play_count(const QString& file_path)
 {
-    qint64 song_id = get_or_create_song_id(file_path);
-    if (song_id == -1)
-    {
-        return;
-    }
-
-    QSqlQuery query;
-    query.prepare("UPDATE Songs SET play_count = play_count + 1 WHERE song_id = :id");
-    query.bindValue(":id", song_id);
+    // 已从音乐库删除的歌曲没有记录，不重新加入。
+    QSqlQuery query(db_);
+    query.prepare("UPDATE Songs SET play_count = play_count + 1 WHERE file_path = :path");
+    query.bindValue(":path", file_path);
     if (!query.exec())
     {
         LOG_WARN("更新播放次数失败 {} {}", file_path.toStdString(), query.lastError().text().toStdString());

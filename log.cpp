@@ -63,7 +63,15 @@ static void init_default_log(const spdlog::filename_t& filename)
     uint32_t file_count = get_log_file_count();
     std::vector<spdlog::sink_ptr> sinks;
     sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
-    sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filename, file_size, file_count));
+    std::string file_error;
+    try
+    {
+        sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filename, file_size, file_count));
+    }
+    catch (const spdlog::spdlog_ex& e)
+    {
+        file_error = e.what();
+    }
     auto logger = std::make_shared<spdlog::logger>("", begin(sinks), end(sinks));
     spdlog::set_default_logger(logger);
     spdlog::flush_every(std::chrono::seconds(3));
@@ -71,6 +79,10 @@ static void init_default_log(const spdlog::filename_t& filename)
     spdlog::flush_on(spdlog::level::warn);
     spdlog::set_level(spdlog::level::info);
     spdlog::set_pattern("%Y%m%d %T.%f %t %L %v %s %#");
+    if (!file_error.empty())
+    {
+        LOG_WARN("无法写入日志文件 仅输出到控制台 {}", file_error);
+    }
 }
 
 static void set_log_level()

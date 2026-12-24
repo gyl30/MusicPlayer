@@ -6,17 +6,49 @@
 
 #include "tag_text.h"
 
-// 严格按 GBK 解码。转换器会静默丢弃结尾不完整的字节，因此用重新编码是否与原字节一致来判断。
-static bool decode_gbk(const QByteArray& data, QString& result)
+// ID3v1 的标题、歌手、专辑各占 30 字节，超出部分直接截掉。
+constexpr qsizetype kId3v1FieldSize = 30;
+
+// 按 UTF-8 解码。解码器不会把末尾未完成的序列报为错误：前面已有多字节字符时视为截断的 UTF-8，
+// 否则更可能是 GBK 汉字或 Latin-1 字母，返回 false。长度恰为 cut_size 且末尾不止一个残留字节时仍视为截断。
+static bool decode_utf8(const QByteArray& data, QString& result, qsizetype cut_size = -1)
 {
-    QTextCodec* codec = QTextCodec::codecForName("GBK");
-    if (codec == nullptr)
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    result = utf8(data);
+    if (utf8.hasError())
     {
         return false;
     }
-    QTextCodec::ConverterState state;
-    result = codec->toUnicode(data.constData(), static_cast<int>(data.size()), &state);
-    return state.invalidChars == 0 && codec->fromUnicode(result) == data;
+    if (result.size() == data.size() || result.toUtf8().size() > result.size() || data.startsWith("\xEF\xBB\xBF"))
+    {
+        return true;
+    }
+    return data.size() == cut_size && (static_cast<unsigned char>(data.back()) & 0xC0) == 0x80;
+}
+
+// 严格按 GB18030（GBK 的超集）解码；GBK 编码器另外接受单字节的欧元符号 0x80。
+// 转换器会静默丢弃结尾不完整的字节，因此用重新编码是否与原字节一致来判断。
+static bool decode_gbk(const QByteArray& data, QString& result)
+{
+    for (const char* name : {"GB18030", "GBK"})
+    {
+        QTextCodec* codec = QTextCodec::codecForName(name);
+        if (codec == nullptr)
+        {
+            continue;
+        }
+        QTextCodec::ConverterState state;
+        result = codec->toUnicode(data.constData(), static_cast<int>(data.size()), &state);
+        if (state.invalidChars == 0 && codec->fromUnicode(result) == data)
+        {
+            if (result.startsWith(QChar::ByteOrderMark))
+            {
+                result.remove(0, 1);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // 高位字节是否都成对连续出现，简体中文总是如此。
@@ -42,6 +74,7 @@ static bool high_bytes_paired(const QByteArray& data)
 }
 
 // 字节是否全像西文：高位字节都是 Latin-1 重音字母，且 GBK 第二字节若为 ASCII 也是字母。
+// data 须已能按 GBK 解码。
 static bool looks_like_latin(const QByteArray& data)
 {
     for (qsizetype i = 0; i < data.size(); ++i)
@@ -51,7 +84,17 @@ static bool looks_like_latin(const QByteArray& data)
         {
             continue;
         }
-        const QChar trail = QLatin1Char(data[++i]);
+        if (++i == data.size())
+        {
+            return lead.isLetter();
+        }
+        const QChar trail = QLatin1Char(data[i]);
+        // GB18030 四字节的第二字节为数字；首字节从 0xA0 起没有对应的汉字，只能是西文与数字交错。
+        if (trail.isDigit() && lead.unicode() >= 0xA0)
+        {
+            i += 2;
+            continue;
+        }
         if (lead.unicode() < 0xC0 || !lead.isLetter() || !trail.isLetter() || (trail.unicode() >= 0x80 && trail.unicode() < 0xC0))
         {
             return false;
@@ -65,7 +108,10 @@ static bool decode_gbk_tag(const QByteArray& data, QString& result)
 {
     if (!decode_gbk(data, result))
     {
-        return false;
+        // 最后一个汉字可能被 ID3v1 切成半个，去掉后其余部分须含有汉字。
+        const QByteArray whole = data.chopped(1);
+        return data.size() == kId3v1FieldSize && static_cast<unsigned char>(data.back()) >= 0x80 && decode_gbk_tag(whole, result) &&
+               result.size() < whole.size();
     }
     const bool paired = high_bytes_paired(data);
     if (looks_like_latin(data))
@@ -91,10 +137,9 @@ QString decode_tag_text(const char* value, const char* format_name)
     if (!value) return {};
 
     const QByteArray data(value);
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    const QString text = utf8(data);
+    QString text;
     QString gbk_text;
-    if (utf8.hasError())
+    if (!decode_utf8(data, text, kId3v1FieldSize))
     {
         return decode_gbk_tag(data, gbk_text) ? gbk_text : QString::fromLatin1(data);
     }
@@ -117,9 +162,8 @@ QString decode_tag_text(const char* value, const char* format_name)
 
 QString decode_text_file(const QByteArray& data)
 {
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    const QString text = utf8(data);
-    if (!utf8.hasError())
+    QString text;
+    if (decode_utf8(data, text))
     {
         return text;
     }
