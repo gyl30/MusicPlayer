@@ -78,7 +78,7 @@ private:
 class song_tree_widget final : public QTreeWidget
 {
 public:
-    using QTreeWidget::QTreeWidget;
+    song_tree_widget() { setItemDelegate(delegate_); }
     std::function<void(const QPoint&)> songs_dropped;
     std::function<void(const QList<QUrl>&, const QPoint&)> files_dropped;
 
@@ -142,6 +142,15 @@ protected:
         QDragLeaveEvent leave;
         QTreeWidget::dragLeaveEvent(&leave);
     }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QTreeWidget::resizeEvent(event);
+        delegate_->update_row_height(this);
+    }
+
+private:
+    song_delegate* delegate_ = new song_delegate(song_delegate::rows::nested_in_playlists, this);
 };
 
 static QTreeWidgetItem* find_item_by_id(QTreeWidget* tree, qint64 id)
@@ -263,6 +272,10 @@ static QTreeWidgetItem* find_song_child_by_path(QTreeWidgetItem* playlist_item, 
 constexpr qint64 kPlaybackStateSaveIntervalMs = 10000;
 constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
+// 再矮时播放区会被压缩，歌名和进度条重叠。
+constexpr QSize kMinWindowSize{340, 400};
+// 与歌词并排时主界面的最小宽度，即最窄窗口减去左右边框。
+constexpr int kMinPageWidth = kMinWindowSize.width() - 2;
 const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm"};
 
 // 文件夹及其子文件夹中的音频文件，按路径自然顺序排列。
@@ -321,8 +334,8 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     }
     apply_theme(QSettings("MusicPlayer", "MusicPlayer").value("appearance/dark", false).toBool());
     setWindowTitle("音乐播放器");
-    centralWidget()->setMinimumWidth(340);
     layout()->setSizeConstraint(QLayout::SetNoConstraint);
+    setMinimumSize(kMinWindowSize);
     resize(540, 740);
     // 避免启动后焦点框落在第一个控制按钮上，按 Tab 再进入控件。
     centralWidget()->setFocus();
@@ -374,10 +387,10 @@ bool playlist_window::eventFilter(QObject* watched, QEvent* event)
     {
         update_resize_handles();
     }
-    if (lyrics_panel_ != nullptr && watched == lyrics_panel_->parentWidget() && event->type() == QEvent::Resize)
+    if (lyrics_panel_ != nullptr && (watched == lyrics_panel_->parentWidget() || watched == list_stack_)
+        && (event->type() == QEvent::Resize || event->type() == QEvent::Move))
     {
-        const QWidget* body = lyrics_panel_->parentWidget();
-        lyrics_panel_->setGeometry(body->width() - kLyricsPanelWidth, 0, kLyricsPanelWidth, body->height());
+        place_lyrics_panel();
     }
     if (watched != nullptr && watched->objectName() == QStringLiteral("appTitleBar") && event->type() == QEvent::MouseButtonPress)
     {
@@ -402,8 +415,6 @@ void playlist_window::resizeEvent(QResizeEvent* event)
 {
     QMainWindow::resizeEvent(event);
     update_resize_handles();
-    if (song_tree_widget_ != nullptr && (event->oldSize().width() < 480) != (event->size().width() < 480))
-        song_tree_widget_->doItemsLayout();
 }
 
 void playlist_window::setup_ui()
@@ -432,7 +443,7 @@ void playlist_window::setup_ui()
 
     auto* app_logo = new QLabel(title_bar);
     app_logo->setObjectName("appLogo");
-    app_logo->setPixmap(themed_icon(":/icons/title-music.svg").pixmap(22, 22));
+    app_logo->setPixmap(QIcon(":/icons/app_icon.svg").pixmap(22, 22));
     app_logo->setFixedSize(24, 24);
     app_logo->setAttribute(Qt::WA_TransparentForMouseEvents);
     title_layout->addWidget(app_logo);
@@ -483,7 +494,6 @@ void playlist_window::setup_ui()
     song_tree_widget_ = song_tree;
     song_tree_widget_->setObjectName("songTreeWidget");
     song_tree_widget_->setColumnCount(2);
-    song_tree_widget_->setItemDelegate(new song_delegate(song_delegate::rows::nested_in_playlists, song_tree_widget_));
     song_tree_widget_->setUniformRowHeights(true);
     song_tree_widget_->setMouseTracking(true);
     song_tree_widget_->header()->hide();
@@ -565,7 +575,7 @@ void playlist_window::setup_ui()
     connect(search_edit_, &QLineEdit::textChanged, clear_action, [clear_action](const QString& text) { clear_action->setVisible(!text.isEmpty()); });
     search_edit_->hide();
     library->addWidget(search_edit_);
-    song_tree_widget_->setMinimumHeight(80);
+    song_tree_widget_->setMinimumHeight(72);
     empty_hint_ = new list_empty_hint(song_tree_widget_);
     connect(empty_hint_, &list_empty_hint::action_clicked, this, &playlist_window::show_add_menu);
     list_stack_ = new QStackedWidget(library_panel);
@@ -573,6 +583,7 @@ void playlist_window::setup_ui()
     library_view_ = new music_library_view(playlist_manager_, list_stack_);
     list_stack_->addWidget(library_view_);
     library->addWidget(list_stack_, 1);
+    for (auto* tab : {library_tab, playlist_tab}) connect(tab, &QPushButton::clicked, this, &playlist_window::uncover_list);
     connect(library_tab, &QPushButton::toggled, this, [this](bool checked)
     {
         list_stack_->setCurrentWidget(checked ? static_cast<QWidget*>(library_view_) : song_tree_widget_);
@@ -593,9 +604,10 @@ void playlist_window::setup_ui()
         if (controller_->is_media_loaded()) controller_->seek(timestamp_ms);
     });
     lyric_layout->addWidget(lyrics_view_, 1);
-    // 歌词面板不参与主体布局：普通窗口时占据加宽出的右侧区域，最大化时浮在右侧。
+    // 歌词面板不参与主体布局，位置见 place_lyrics_panel。
     lyrics_panel_->hide();
     body->installEventFilter(this);
+    list_stack_->installEventFilter(this);
 
     main_layout->addWidget(body, 1);
     resize_handles_ = {
@@ -699,33 +711,53 @@ void playlist_window::set_lyrics_open(bool open)
     update_lyrics_geometry();
 }
 
+bool playlist_window::lyrics_fit_beside_list() const { return lyrics_panel_->parentWidget()->width() >= kMinPageWidth + kLyricsPanelWidth; }
+
+void playlist_window::uncover_list()
+{
+    if (lyrics_open_ && !lyrics_fit_beside_list()) set_lyrics_open(false);
+}
+
+void playlist_window::place_lyrics_panel()
+{
+    QWidget* body = lyrics_panel_->parentWidget();
+    const bool beside = lyrics_fit_beside_list();
+    body->layout()->setContentsMargins(0, 0, lyrics_open_ && beside ? kLyricsPanelWidth : 0, 0);
+    body->layout()->activate();
+    if (lyrics_panel_->property("beside").toBool() != beside)
+    {
+        lyrics_panel_->setProperty("beside", beside);
+        lyrics_panel_->style()->unpolish(lyrics_panel_);
+        lyrics_panel_->style()->polish(lyrics_panel_);
+    }
+    lyrics_panel_->setGeometry(beside ? QRect(body->width() - kLyricsPanelWidth, 0, kLyricsPanelWidth, body->height())
+                                      : QRect(list_stack_->mapTo(body, QPoint()), list_stack_->size()));
+}
+
 void playlist_window::update_lyrics_geometry()
 {
-    // 最大化或全屏时窗口无法加宽，保持现有尺寸，歌词浮在右侧。
-    const bool resizable = !isMaximized() && !isFullScreen();
-    // 先调整预留宽度，窗口尺寸变化时布局即为最终状态，避免主界面闪动。
-    const bool widen = resizable ? lyrics_open_ : lyrics_widened_window_;
-    lyrics_panel_->parentWidget()->layout()->setContentsMargins(0, 0, resizable && widen ? kLyricsPanelWidth : 0, 0);
-    lyrics_panel_->parentWidget()->layout()->activate();
-    if (resizable && lyrics_open_ != lyrics_widened_window_)
+    // 最大化或全屏时窗口无法加宽，只在现有宽度内摆放。
+    if (!isMaximized() && !isFullScreen() && lyrics_open_ != lyrics_widened_window_)
     {
         QRect target = geometry();
         if (lyrics_open_)
         {
-            target.setWidth(target.width() + kLyricsPanelWidth);
             const QRect available = screen()->availableGeometry();
+            lyrics_window_growth_ = qBound(0, available.width() - target.width(), kLyricsPanelWidth);
+            target.setWidth(target.width() + lyrics_window_growth_);
             lyrics_window_shift_ = qBound(0, target.right() - available.right(), qMax(0, target.left() - available.left()));
             target.translate(-lyrics_window_shift_, 0);
         }
-        else
+        else if (lyrics_fit_beside_list())
         {
-            target.setWidth(target.width() - kLyricsPanelWidth);
+            target.setWidth(target.width() - lyrics_window_growth_);
             target.translate(lyrics_window_shift_, 0);
-            lyrics_window_shift_ = 0;
         }
+        // 打开后又被用户缩窄到放不下歌词的窗口，关闭歌词时保持现有大小。
         lyrics_widened_window_ = lyrics_open_;
         setGeometry(target);
     }
+    place_lyrics_panel();
 }
 
 void playlist_window::changeEvent(QEvent* event)
@@ -740,6 +772,7 @@ void playlist_window::changeEvent(QEvent* event)
 
 void playlist_window::open_search()
 {
+    uncover_list();
     search_edit_->show();
     search_edit_->setFocus();
     search_edit_->selectAll();

@@ -12,7 +12,9 @@ class QSlider;
 class QLabel;
 class QPushButton;
 class QEvent;
+class QGridLayout;
 class QHBoxLayout;
+class QVBoxLayout;
 class volume_meter;
 class scrolling_text_label;
 class playback_controller;
@@ -71,6 +73,8 @@ class player_window : public QWidget
 
    private:
     void setup_ui();
+    // 按是否紧凑摆放时间、进度条和播放控制。
+    void arrange(bool compact);
     void setup_connections();
     void update_playback_mode_button_style();
     void reset_ui();
@@ -99,6 +103,10 @@ class player_window : public QWidget
     QLabel* duration_label_ = nullptr;
     QLabel* artist_label_ = nullptr;
     QLabel* album_label_ = nullptr;
+    QVBoxLayout* root_layout_ = nullptr;
+    QVBoxLayout* details_layout_ = nullptr;
+    QGridLayout* progress_layout_ = nullptr;
+    QWidget* controls_ = nullptr;
     QHBoxLayout* controls_layout_ = nullptr;
     QPushButton* volume_button_ = nullptr;
     // 最近一次非零音量，取消静音时恢复。

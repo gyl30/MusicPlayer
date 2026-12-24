@@ -81,8 +81,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
 
     const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
-    delegate_->set_layout(grouping_ == grouping::none ? song_delegate::rows::all_songs : song_delegate::rows::nested_in_playlists);
-    setIndentation(grouping_ == grouping::none ? 0 : 6);
+    update_row_layout();
 }
 
 void music_library_view::set_grouping(grouping mode)
@@ -94,9 +93,15 @@ void music_library_view::set_grouping(grouping mode)
     grouping_ = mode;
     collapsed_groups_.clear();
     QSettings("MusicPlayer", "MusicPlayer").setValue(kGroupingSettingKey, mode == grouping::artist ? "artist" : mode == grouping::album ? "album" : "none");
-    delegate_->set_layout(mode == grouping::none ? song_delegate::rows::all_songs : song_delegate::rows::nested_in_playlists);
-    setIndentation(mode == grouping::none ? 0 : 6);
+    update_row_layout();
     refresh();
+}
+
+void music_library_view::update_row_layout()
+{
+    using rows = song_delegate::rows;
+    delegate_->set_layout(grouping_ == grouping::artist ? rows::nested_in_artists : grouping_ == grouping::album ? rows::nested_in_albums : rows::all_songs);
+    setIndentation(grouping_ == grouping::none ? 0 : 6);
 }
 
 QStringList music_library_view::song_paths()
@@ -134,13 +139,7 @@ void music_library_view::showEvent(QShowEvent* event)
 void music_library_view::resizeEvent(QResizeEvent* event)
 {
     QTreeWidget::resizeEvent(event);
-    // 行高随视图宽度变化，视图会缓存行高，变化时需要重新布局。
-    QStyleOptionViewItem option;
-    option.widget = this;
-    const int row_height = delegate_->sizeHint(option, {}).height();
-    if (row_height == row_height_) return;
-    row_height_ = row_height;
-    doItemsLayout();
+    delegate_->update_row_height(this);
 }
 
 void music_library_view::refresh_when_visible()
@@ -194,8 +193,6 @@ void music_library_view::refresh()
         auto* item = new QTreeWidgetItem;
         const bool available = QFileInfo(song.file_path).isFile();
         set_song_item_text(item, song);
-        // 分组标题已经是歌手，组内不再重复。
-        if (grouping_ == grouping::artist) item->setData(0, kArtistRole, QVariant());
         item->setText(1, available ? format_duration_ms(song.duration_ms) : QStringLiteral("失效"));
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         item->setData(0, Qt::UserRole, song.file_path);

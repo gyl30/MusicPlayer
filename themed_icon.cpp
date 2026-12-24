@@ -16,7 +16,6 @@ constexpr std::pair<const char*, const char*> kDarkColors[] = {
     {"#64758D", "#A2B2C7"},  // 次要控件
     {"#9DA9B8", "#5F7088"},  // 不可用状态，需比次要控件更暗
     {"#1478E8", "#61ACFA"},  // 强调色
-    {"#FFFFFF", "#18222F"},  // 强调色底上的图形
 };
 
 class themed_svg_engine final : public QIconEngine

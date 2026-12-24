@@ -10,6 +10,8 @@
 
 // 歌名与歌手之间的间距。
 constexpr int kArtistSpacing = 10;
+// 分列显示时，列与列之间的间距。
+constexpr int kColumnSpacing = 16;
 
 song_delegate::song_delegate(rows layout, QObject* parent)
     : QStyledItemDelegate(parent),
@@ -19,9 +21,16 @@ song_delegate::song_delegate(rows layout, QObject* parent)
 {
 }
 
-QSize song_delegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& /*index*/) const
+static int row_height(const QWidget* view) { return view != nullptr && view->width() >= 460 ? 40 : 34; }
+
+QSize song_delegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& /*index*/) const { return QSize(80, row_height(option.widget)); }
+
+void song_delegate::update_row_height(QTreeView* view)
 {
-    return QSize(80, option.widget != nullptr && option.widget->width() >= 460 ? 40 : 34);
+    const int height = row_height(view);
+    if (height == row_height_) return;
+    row_height_ = height;
+    view->doItemsLayout();
 }
 
 void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
@@ -59,7 +68,10 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     if (playing && first_column) painter->fillRect(QRect(row.topLeft(), QSize(3, row.height())), accent);
 
     QRect text = option.rect.adjusted(4, 0, -12, 0);
-    if (first_column) text.setLeft(layout_ == rows::all_songs ? 10 : kGroupArrowWidth);
+    if (first_column) text.setLeft(layout_ == rows::all_songs ? 10 : song ? kGroupArrowWidth + kNestedSongIndent : kGroupArrowWidth);
+    const bool columns = song && first_column && option.widget != nullptr && option.widget->width() >= kSongColumnsWidth;
+    // 分列时歌名占一半宽度，其余由歌手和专辑平分。
+    const int title_width = columns ? text.width() / 2 - kColumnSpacing : text.width();
     if (first_column && !song && index.model()->hasChildren(index))
     {
         QRect arrow(0, 0, 18, 18);
@@ -76,26 +88,38 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     QFont main_font = font;
     main_font.setBold(playing || !song);
     const QFontMetrics metrics(main_font);
-    const QString main_text = metrics.elidedText(index.data().toString(), Qt::ElideRight, text.width());
+    const QString main_text = metrics.elidedText(index.data().toString(), Qt::ElideRight, title_width);
     const int main_width = metrics.horizontalAdvance(main_text);
     painter->setFont(main_font);
     painter->setPen(playing ? accent : song && first_column ? QColor(dark ? "#E6EDF7" : "#26364E") : secondary);
     painter->drawText(first_column ? text.left() : text.left() + text.width() - main_width, baseline, main_text);
 
-    const QString artist = song && first_column ? index.data(kArtistRole).toString() : QString();
-    if (!artist.isEmpty())
+    if (song && first_column)
     {
-        // 歌手只使用歌名剩下的宽度，连一个字都放不下时不显示。
-        const int artist_left = text.left() + main_width + kArtistSpacing;
-        const QString artist_text = regular.elidedText(artist, Qt::ElideRight, text.left() + text.width() - artist_left);
-        if (artist_text.size() > 1 || artist_text == artist)
-        {
-            painter->setFont(font);
-            painter->setPen(secondary);
-            painter->drawText(artist_left, baseline, artist_text);
-        }
+        painter->setFont(font);
+        painter->setPen(secondary);
+        const int details_left = columns ? text.width() / 2 : main_width + kArtistSpacing;
+        paint_song_details(painter, index, text.adjusted(details_left, 0, 0, 0), baseline, columns);
     }
     painter->restore();
+}
+
+void song_delegate::paint_song_details(QPainter* painter, const QModelIndex& index, const QRect& area, int baseline, bool columns) const
+{
+    QList<int> roles;
+    if (layout_ != rows::nested_in_artists) roles.append(kArtistRole);
+    if (columns && layout_ != rows::nested_in_albums) roles.append(kAlbumRole);
+    if (roles.isEmpty()) return;
+    const QFontMetrics metrics(painter->font());
+    const int column_width = area.width() / static_cast<int>(roles.size());
+    for (int i = 0; i < roles.size(); ++i)
+    {
+        const QString detail = index.data(roles[i]).toString();
+        const bool last = i + 1 == roles.size();
+        const QString shown = metrics.elidedText(detail, Qt::ElideRight, last ? column_width : column_width - kColumnSpacing);
+        // 连一个字都放不下时不显示。
+        if (shown.size() > 1 || shown == detail) painter->drawText(area.left() + i * column_width, baseline, shown);
+    }
 }
 
 void update_duration_column_width(QTreeWidget* tree)
@@ -116,6 +140,7 @@ void set_song_item_text(QTreeWidgetItem* item, const Song& song)
 {
     item->setText(0, song_display_title(song));
     item->setData(0, kArtistRole, song_display_artist(song));
+    item->setData(0, kAlbumRole, song_display_album(song));
     item->setData(0, kSearchTextRole, song_search_text(song));
 }
 

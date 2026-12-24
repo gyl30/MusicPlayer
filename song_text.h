@@ -11,6 +11,7 @@ QString normalize_display_text(const QString& text);
 // 列表中显示的歌名：优先用标签标题，没有时用去掉扩展名的文件名。
 QString song_display_title(const Song& song);
 QString song_display_artist(const Song& song);
+QString song_display_album(const Song& song);
 // 搜索时匹配的文本，包含文件名、标题、歌手和专辑。
 QString song_search_text(const Song& song);
 // 完整路径以及已有的标题、歌手、专辑，每项一行。

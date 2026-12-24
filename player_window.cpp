@@ -1,3 +1,4 @@
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QSlider>
@@ -28,6 +29,10 @@
 
 namespace
 {
+// 播放区窄于该宽度时，封面右侧放不下整行按钮，改用紧凑模式：按钮在封面下方单独一行。
+constexpr int kCompactWidth = 500;
+constexpr int kCoverSize = 152;
+constexpr int kCompactCoverSize = 104;
 // 紧凑模式的尺寸保证窗口最窄（340 像素）时播放键仍能居中。
 constexpr int kControlSpacing = 6;
 constexpr int kCompactControlSpacing = 2;
@@ -130,39 +135,39 @@ void player_window::setup_ui()
 {
     setObjectName("playerView");
     setProperty("compact", true);
-    auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 6, 6, 8);
-    root->setSpacing(12);
+    root_layout_ = new QVBoxLayout(this);
+    root_layout_->setContentsMargins(6, 6, 6, 8);
+    root_layout_->setSpacing(12);
     auto* info = new QHBoxLayout();
     info->setSpacing(14);
     cover_art_label_ = new QLabel(this);
     cover_art_label_->setObjectName("coverArtLabel");
-    cover_art_label_->setFixedSize(104, 104);
+    cover_art_label_->setFixedSize(kCompactCoverSize, kCompactCoverSize);
     cover_art_label_->setAlignment(Qt::AlignCenter);
     clear_cover_art();
     info->addWidget(cover_art_label_);
-    auto* details = new QVBoxLayout();
-    details->setSpacing(2);
+    details_layout_ = new QVBoxLayout();
+    details_layout_->setSpacing(2);
     track_title_label_ = new scrolling_text_label(this);
     track_title_label_->setObjectName("trackTitleLabel");
     track_title_label_->setMinimumWidth(0);
     track_title_label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     track_title_label_->setText("欢迎使用");
-    details->addWidget(track_title_label_);
+    details_layout_->addWidget(track_title_label_);
     artist_label_ = new QLabel("本地音乐", this);
     artist_label_->setObjectName("artistLabel");
     artist_label_->setTextFormat(Qt::PlainText);
     artist_label_->setMinimumWidth(0);
     artist_label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    details->addWidget(artist_label_);
+    details_layout_->addWidget(artist_label_);
     album_label_ = new QLabel(this);
     album_label_->setObjectName("albumLabel");
     album_label_->setTextFormat(Qt::PlainText);
     album_label_->setMinimumWidth(0);
     album_label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    details->addWidget(album_label_);
-    info->addLayout(details, 1);
-    root->addLayout(info);
+    details_layout_->addWidget(album_label_);
+    info->addLayout(details_layout_, 1);
+    root_layout_->addLayout(info);
 
     progress_slider_ = new QSlider(Qt::Horizontal, this);
     progress_slider_->setObjectName("progressSlider");
@@ -171,34 +176,31 @@ void player_window::setup_ui()
     progress_slider_->setFocusPolicy(Qt::NoFocus); // suppress the persistent focus rectangle; mouse seeking remains enabled
     progress_slider_->setAccessibleName("播放进度");
     progress_slider_->installEventFilter(this);
-    details->addWidget(progress_slider_);
-    auto* times = new QHBoxLayout();
     time_label_ = new QLabel("0:00", this);
     time_label_->setObjectName("timeLabel");
     duration_label_ = new QLabel("--:--", this);
     duration_label_->setObjectName("durationLabel");
-    times->addWidget(time_label_);
-    times->addStretch();
-    times->addWidget(duration_label_);
-    details->addLayout(times);
+    progress_layout_ = new QGridLayout();
+    progress_layout_->setHorizontalSpacing(8);
+    progress_layout_->setVerticalSpacing(2);
+    progress_layout_->setColumnStretch(1, 1);
+    details_layout_->addLayout(progress_layout_);
 
-    auto* controls = new QWidget(this);
-    controls->setObjectName("controlsContainer");
-    auto* row = new QHBoxLayout(controls);
+    controls_ = new QWidget(this);
+    controls_->setObjectName("controlsContainer");
+    auto* row = new QHBoxLayout(controls_);
     row->setContentsMargins(0, 2, 0, 0);
     row->setSpacing(0);
-    // 左侧空白与右侧音量区平分剩余宽度，使播放键居中。
-    row->addStretch(1);
+    row->addStretch();
     controls_layout_ = new QHBoxLayout();
-    controls_layout_->setSpacing(kCompactControlSpacing);
     row->addLayout(controls_layout_);
-    shuffle_button_ = new QPushButton(themed_icon(":/icons/repeat.svg"), "", controls);
+    shuffle_button_ = new QPushButton(themed_icon(":/icons/repeat.svg"), "", controls_);
     shuffle_button_->setObjectName("modeButton");
-    prev_button_ = new QPushButton(themed_icon(":/icons/previous.svg"), "", controls);
-    play_pause_button_ = new QPushButton(themed_icon(":/icons/play.svg"), "", controls);
+    prev_button_ = new QPushButton(themed_icon(":/icons/previous.svg"), "", controls_);
+    play_pause_button_ = new QPushButton(themed_icon(":/icons/play.svg"), "", controls_);
     play_pause_button_->setObjectName("playPauseButton");
-    next_button_ = new QPushButton(themed_icon(":/icons/next.svg"), "", controls);
-    stop_button_ = new QPushButton(themed_icon(":/icons/stop.svg"), "", controls);
+    next_button_ = new QPushButton(themed_icon(":/icons/next.svg"), "", controls_);
+    stop_button_ = new QPushButton(themed_icon(":/icons/stop.svg"), "", controls_);
     stop_button_->setObjectName("stopButton");
     stop_button_->setToolTip("停止");
     prev_button_->setToolTip("上一首");
@@ -213,11 +215,11 @@ void player_window::setup_ui()
     auto* volume_row = new QHBoxLayout();
     volume_row->setSpacing(2);
     volume_row->addStretch();
-    volume_button_ = new QPushButton(controls);
+    volume_button_ = new QPushButton(controls_);
     volume_button_->setObjectName("volumeButton");
     volume_button_->installEventFilter(this);
     volume_row->addWidget(volume_button_);
-    volume_meter_ = new volume_meter(controls);
+    volume_meter_ = new volume_meter(controls_);
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, 100);
     QSettings settings("MusicPlayer", "MusicPlayer");
@@ -236,7 +238,37 @@ void player_window::setup_ui()
     volume_meter_->setToolTip("音量：方向键或滚轮调整，Home 静音，End 最大");
     volume_row->addWidget(volume_meter_);
     row->addLayout(volume_row, 1);
-    root->addWidget(controls);
+    arrange(true);
+}
+
+void player_window::arrange(bool compact)
+{
+    for (auto* widget : {static_cast<QWidget*>(progress_slider_), static_cast<QWidget*>(time_label_), static_cast<QWidget*>(duration_label_)})
+    {
+        progress_layout_->removeWidget(widget);
+    }
+    root_layout_->removeWidget(controls_);
+    details_layout_->removeWidget(controls_);
+    if (compact)
+    {
+        // 时间在进度条下方，按钮在封面下方单独一行。
+        progress_layout_->addWidget(progress_slider_, 0, 0, 1, 3);
+        progress_layout_->addWidget(time_label_, 1, 0);
+        progress_layout_->addWidget(duration_label_, 1, 2);
+        root_layout_->addWidget(controls_);
+    }
+    else
+    {
+        // 时间在进度条两侧，按钮在封面右侧，省出的高度留给歌曲列表。
+        progress_layout_->addWidget(time_label_, 0, 0);
+        progress_layout_->addWidget(progress_slider_, 0, 1);
+        progress_layout_->addWidget(duration_label_, 0, 2);
+        details_layout_->addWidget(controls_);
+    }
+    // 紧凑模式下左侧空白与右侧音量区平分剩余宽度，使播放键居中；否则按钮与歌名左对齐。
+    static_cast<QHBoxLayout*>(controls_->layout())->setStretch(0, compact ? 1 : 0);
+    controls_layout_->setSpacing(compact ? kCompactControlSpacing : kControlSpacing);
+    volume_meter_->setFixedWidth(compact ? kCompactVolumeWidth : kVolumeWidth);
 }
 
 void player_window::setup_connections()
@@ -533,7 +565,7 @@ void player_window::changeEvent(QEvent* event)
 void player_window::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    const bool compact = width() < 460;
+    const bool compact = width() < kCompactWidth;
     if (property("compact").toBool() != compact)
     {
         setProperty("compact", compact);
@@ -542,16 +574,15 @@ void player_window::resizeEvent(QResizeEvent* event)
             child->style()->unpolish(child);
             child->style()->polish(child);
         }
-        controls_layout_->setSpacing(compact ? kCompactControlSpacing : kControlSpacing);
-        volume_meter_->setFixedWidth(compact ? kCompactVolumeWidth : kVolumeWidth);
+        arrange(compact);
     }
     // 中文使用的后备字体行高更大，固定高度后切换歌曲或显示错误时布局不会跳动。
-    for (auto* label : {artist_label_, album_label_})
+    for (auto* label : {static_cast<QLabel*>(track_title_label_), artist_label_, album_label_})
     {
         label->ensurePolished();
         label->setFixedHeight(label->fontMetrics().size(Qt::TextSingleLine, "中g").height());
     }
-    const int side = compact ? 104 : 144;
+    const int side = compact ? kCompactCoverSize : kCoverSize;
     if (cover_art_label_->width() != side)
     {
         cover_art_label_->setFixedSize(side, side);

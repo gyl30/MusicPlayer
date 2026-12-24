@@ -26,6 +26,8 @@ QString song_display_title(const Song& song)
 
 QString song_display_artist(const Song& song) { return normalize_display_text(song.artist).simplified(); }
 
+QString song_display_album(const Song& song) { return normalize_display_text(song.album).simplified(); }
+
 QString song_search_text(const Song& song)
 {
     return normalize_display_text(QStringList{song.file_name, song.title, song.artist, song.album}.join('\n'));

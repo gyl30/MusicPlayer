@@ -856,12 +856,11 @@ private slots:
         QCOMPARE(view.topLevelItem(4)->data(0, kArtistRole).toString(), QString());
         for (const QString& part : {paths[4], QString("Song 1"), QString("Same")}) QVERIFY(view.topLevelItem(0)->toolTip(0).contains(part));
 
-        // 按歌手分组时组内不重复歌手，但仍能按歌手搜到；按专辑分组时保留。
+        // 按歌手或专辑分组时，仍能按歌手搜到。
         view.set_grouping(music_library_view::grouping::artist);
         view.set_filter("same");
         view.focus_first_match();
         QCOMPARE(view.currentItem()->text(0), QString("Song 1"));
-        QCOMPARE(view.currentItem()->data(0, kArtistRole).toString(), QString());
         view.set_grouping(music_library_view::grouping::album);
         view.focus_first_match();
         QCOMPARE(view.currentItem()->data(0, kArtistRole).toString(), QString("Same"));
@@ -1821,7 +1820,7 @@ private slots:
         for (const QSize size : {QSize(540, 740), QSize(360, 480)})
         {
             window.resize(size);
-            QTRY_COMPARE(cover->width(), size.width() == 540 ? 144 : 104);
+            QTRY_COMPARE(cover->width(), size.width() == 540 ? 152 : 104);
             QCOMPARE(qRound(cover->pixmap().deviceIndependentSize().width()), cover->width() * 2 / 5);
             QCOMPARE(icon_color(), QColor("#1478E8"));
             theme->click();
@@ -2246,13 +2245,26 @@ private slots:
         auto* volume = window.findChild<volume_meter*>();
         const auto rect_of = [player](QWidget* widget) { return QRect(widget->mapTo(player, QPoint()), widget->size()); };
         QHash<bool, int> stop_distance;
-        for (const int width : {340, 341, 400, 481, 482, 483, 540, 900, 1401})
+        for (const int width : {340, 341, 400, 521, 522, 523, 540, 900, 1401})
         {
             window.resize(width, 600);
             QTest::qWait(30);
             const QRect play_rect = rect_of(play);
-            const double offset = play_rect.left() + play_rect.width() / 2.0 - player->width() / 2.0;
-            QVERIFY2(std::abs(offset) <= 1, qPrintable(QString("width %1 offset %2").arg(width).arg(offset)));
+            const bool compact = player->property("compact").toBool();
+            if (compact)
+            {
+                const double offset = play_rect.left() + play_rect.width() / 2.0 - player->width() / 2.0;
+                QVERIFY2(std::abs(offset) <= 1, qPrintable(QString("width %1 offset %2").arg(width).arg(offset)));
+            }
+            else
+            {
+                // 按钮在封面右侧、进度条下方，不额外占用高度。
+                const QRect cover = rect_of(player->findChild<QLabel*>("coverArtLabel"));
+                const QRect slider = rect_of(player->findChild<QSlider*>("progressSlider"));
+                QVERIFY(play_rect.left() > cover.right());
+                QVERIFY(play_rect.top() > slider.bottom());
+                QVERIFY(play_rect.bottom() <= cover.bottom());
+            }
 
             // 按钮和音量条从左到右排列，互不重叠，也不超出播放区。
             int right = -1;
@@ -2266,7 +2278,6 @@ private slots:
             QVERIFY(player->width() - right <= 8);
 
             // 按钮间距不随窗口宽度变化，只区分紧凑和普通两种。
-            const bool compact = player->property("compact").toBool();
             const int distance = rect_of(stop).left() - play_rect.right();
             QCOMPARE(stop_distance.value(compact, distance), distance);
             stop_distance.insert(compact, distance);
@@ -2632,7 +2643,7 @@ private slots:
         button->click();
         QTRY_COMPARE(window.geometry(), near_edge);
 
-        // 最大化时没有加宽余地，歌词以浮层盖在右侧，不压缩主界面。
+        // 最大化时没有加宽余地，歌词与主界面并排，不盖住右侧的控件。
         window.showMaximized();
         QTRY_VERIFY(window.isMaximized());
         QTest::qWait(50);
@@ -2642,12 +2653,187 @@ private slots:
         QVERIFY(panel->isVisible());
         QTest::qWait(50);
         QCOMPARE(window.size(), maximized);
-        QCOMPARE(page->width(), page_width);
+        QCOMPARE(page->width(), page_width - panel->width());
+        QCOMPARE(panel_rect().left(), page_rect().right() + 1);
         QCOMPARE(panel_rect().right(), QRect(body->mapTo(&window, QPoint()), body->size()).right());
         QVERIFY(window.rect().contains(panel_rect()));
         button->click();
         QTRY_VERIFY(!panel->isVisible());
         QCOMPARE(window.size(), maximized);
+        QCOMPARE(page->width(), page_width);
+    }
+
+    // 打开歌词后把窗口缩窄，歌词只盖住列表区域，播放控制和歌词按钮仍可用。
+    void lyrics_narrow_window()
+    {
+        playlist_window window;
+        window.resize(340, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* panel = window.findChild<QWidget*>("lyricsPanel");
+        auto* button = window.findChild<QPushButton*>("lyricsButton");
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const auto rect_of = [&](QWidget* widget) { return QRect(widget->mapTo(&window, QPoint()), widget->size()); };
+        const auto covers_list = [&]
+        {
+            if (!panel->isVisible() || rect_of(panel) != rect_of(tree)) return false;
+            for (auto* control : window.findChild<QWidget*>("playbackPage")->findChildren<QPushButton*>())
+            {
+                if (control->isVisible() && !tree->isAncestorOf(control) && rect_of(control).intersects(rect_of(panel))) return false;
+            }
+            return true;
+        };
+        for (const int width : {340, 540, 697})
+        {
+            button->click();
+            QTRY_VERIFY(rect_of(panel).left() > rect_of(button).right());
+            window.resize(width, 480);
+            QTRY_VERIFY2(covers_list(), qPrintable(QString::number(width)));
+            window.resize(width, 600);
+            QTRY_VERIFY2(covers_list(), qPrintable(QString::number(width)));
+
+            // 关闭歌词时保持用户调整后的大小。
+            button->click();
+            QVERIFY(!panel->isVisible());
+            QCOMPARE(window.size(), QSize(width, 600));
+            window.resize(340, 480);
+        }
+
+        // 搜索和切换列表时，盖住列表的歌词自动关闭。
+        const auto cover_list = [&]
+        {
+            button->click();
+            window.resize(400, 480);
+            return QTest::qWaitFor(covers_list, 1000);
+        };
+        QVERIFY(cover_list());
+        window.findChild<QPushButton*>("searchButton")->click();
+        QVERIFY(!panel->isVisible());
+        QVERIFY(window.findChild<QLineEdit*>("songSearchEdit")->isVisible());
+        window.resize(340, 480);
+        QVERIFY(cover_list());
+        window.findChild<QPushButton*>("libraryTabButton")->click();
+        QVERIFY(!panel->isVisible());
+    }
+
+    // 行高由列表自身的宽度决定，打开和关闭歌词后与窗口宽度变化的结果一致。
+    void playlist_row_height()
+    {
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* button = window.findChild<QPushButton*>("lyricsButton");
+        const auto expected = [&] { return tree->visualItemRect(tree->topLevelItem(0)).height() == (tree->width() >= 460 ? 40 : 34); };
+        for (const int width : {540, 400, 481, 482, 483, 700, 540})
+        {
+            window.resize(width, 600);
+            QTRY_VERIFY2(expected(), qPrintable(QString::number(width)));
+            button->click();
+            QTRY_VERIFY2(expected(), qPrintable(QString::number(width)));
+            window.resize(720, 600);
+            QTRY_VERIFY2(expected(), qPrintable(QString::number(width)));
+            button->click();
+            QTRY_VERIFY2(expected(), qPrintable(QString::number(width)));
+        }
+    }
+
+    // 列表足够宽时歌手和专辑各占一列，与歌名长短无关；分组标题已有的信息不重复。
+    void song_columns()
+    {
+        QTreeWidget tree;
+        tree.setColumnCount(2);
+        auto* group = new QTreeWidgetItem(&tree, {"歌名"});
+        auto* item = new QTreeWidgetItem(group);
+        const auto row = [&](song_delegate::rows layout, const QTreeWidgetItem* node, int width)
+        {
+            tree.resize(width, 300);
+            const song_delegate delegate(layout);
+            QStyleOptionViewItem option;
+            option.initFrom(&tree);
+            option.widget = &tree;
+            option.state = QStyle::State_Enabled;
+            option.rect = QRect(0, 0, width - 80, 40);
+            QImage image(option.rect.size(), QImage::Format_RGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            const QModelIndex parent = tree.model()->index(0, 0);
+            delegate.paint(&painter, option, node == group ? parent : tree.model()->index(0, 0, parent));
+            return image;
+        };
+        const auto first_difference = [](const QImage& left, const QImage& right)
+        {
+            for (int x = 0; x < left.width(); ++x)
+            {
+                for (int y = 0; y < left.height(); ++y)
+                {
+                    if (left.pixel(x, y) != right.pixel(x, y)) return x;
+                }
+            }
+            return -1;
+        };
+        // 清空某一项后，画面从哪一列开始不同，即该项的起始位置；没有显示时为 -1。
+        const auto left_of = [&](int role, const QString& title, song_delegate::rows layout, int width)
+        {
+            set_song_item_text(item, {"/a/x.mp3", "x.mp3", 0, title, "歌手", "专辑"});
+            const QImage full = row(layout, item, width);
+            item->setData(0, role, QString());
+            return first_difference(full, row(layout, item, width));
+        };
+        using rows = song_delegate::rows;
+        const QString long_title = QString("很长的歌名").repeated(40);
+        const int artist = left_of(kArtistRole, "歌名", rows::nested_in_playlists, 900);
+        const int album = left_of(kAlbumRole, "歌名", rows::nested_in_playlists, 900);
+        QVERIFY(artist > 300);
+        QVERIFY(album > artist + 100);
+        QCOMPARE(left_of(kArtistRole, long_title, rows::nested_in_playlists, 900), artist);
+        QCOMPARE(left_of(kAlbumRole, long_title, rows::nested_in_playlists, 900), album);
+
+        QCOMPARE(left_of(kArtistRole, "歌名", rows::nested_in_artists, 900), -1);
+        QVERIFY(left_of(kAlbumRole, "歌名", rows::nested_in_artists, 900) > 300);
+        QVERIFY(left_of(kArtistRole, "歌名", rows::nested_in_albums, 900) > 300);
+        QCOMPARE(left_of(kAlbumRole, "歌名", rows::nested_in_albums, 900), -1);
+
+        // 不够宽时歌手紧跟歌名，不显示专辑。
+        const int inline_artist = left_of(kArtistRole, "歌名", rows::nested_in_playlists, kSongColumnsWidth - 1);
+        QVERIFY(inline_artist > 0 && inline_artist < 200);
+        QCOMPARE(left_of(kAlbumRole, "歌名", rows::nested_in_playlists, kSongColumnsWidth - 1), -1);
+        QCOMPARE(left_of(kArtistRole, "歌名", rows::nested_in_artists, kSongColumnsWidth - 1), -1);
+
+        // 分组内的歌曲比分组标题多缩进一段。
+        set_song_item_text(item, {"/a/x.mp3", "x.mp3", 0, "歌名", {}, {}});
+        const auto text_left = [&](QTreeWidgetItem* node)
+        {
+            const QImage full = row(rows::nested_in_playlists, node, 600);
+            const QString text = node->text(0);
+            node->setText(0, {});
+            const int left = first_difference(full, row(rows::nested_in_playlists, node, 600));
+            node->setText(0, text);
+            return left;
+        };
+        QVERIFY(text_left(item) >= text_left(group) + 8);
+    }
+
+    // 最小窗口中，打开搜索框后播放区各行仍不重叠。
+    void minimum_window_size()
+    {
+        playlist_window window;
+        window.show();
+        window.resize(100, 100);
+        QTest::qWait(50);
+        QCOMPARE(window.size(), window.minimumSize());
+        window.findChild<QPushButton*>("searchButton")->click();
+        QTest::qWait(50);
+        int bottom = -1;
+        for (const char* name : {"trackTitleLabel", "artistLabel", "albumLabel", "progressSlider", "timeLabel", "controlsContainer", "searchButton", "songSearchEdit", "songTreeWidget"})
+        {
+            auto* widget = window.findChild<QWidget*>(name);
+            const QRect rect(widget->mapTo(&window, QPoint()), widget->size());
+            QVERIFY2(rect.top() > bottom, name);
+            QVERIFY2(window.rect().contains(rect), name);
+            bottom = rect.bottom();
+        }
+        auto* title = window.findChild<QLabel*>("trackTitleLabel");
+        QVERIFY(title->height() >= title->fontMetrics().size(Qt::TextSingleLine, "中g").height());
     }
 
     void playback_state_restore_ui()

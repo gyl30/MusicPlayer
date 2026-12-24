@@ -81,7 +81,13 @@ class playlist_window : public QMainWindow
     void setup_connections();
     void set_lyrics_open(bool open);
     void update_lyrics_button();
+    // 打开或关闭歌词时加宽或收回窗口，再摆放歌词面板。
     void update_lyrics_geometry();
+    // 宽度足够时歌词与列表并排，否则歌词盖住列表区域，播放控制和歌词按钮始终可见。
+    void place_lyrics_panel();
+    [[nodiscard]] bool lyrics_fit_beside_list() const;
+    // 歌词盖住列表时关闭歌词，用于搜索和切换列表。
+    void uncover_list();
     void update_resize_handles();
     void apply_theme(bool dark);
     void clear_playing_indicator();
@@ -147,8 +153,9 @@ class playlist_window : public QMainWindow
     player_window* player_window_ = nullptr;
     lyrics_widget* lyrics_view_ = nullptr;
     QWidget* lyrics_panel_ = nullptr;
-    // 打开歌词时窗口向右加宽；右侧空间不足时左移的距离，关闭时移回。
+    // 打开歌词时窗口向右加宽的宽度，以及右侧空间不足时左移的距离，关闭时恢复。
     bool lyrics_widened_window_ = false;
+    int lyrics_window_growth_ = 0;
     int lyrics_window_shift_ = 0;
     QPushButton* lyrics_button_ = nullptr;
     bool lyrics_open_ = false;

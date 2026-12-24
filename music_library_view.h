@@ -52,6 +52,8 @@ class music_library_view : public QTreeWidget
     void refresh();
     void refresh_when_visible();
     void update_empty_hint();
+    // 按当前分组方式设置缩进和组内显示的内容。
+    void update_row_layout();
     void show_context_menu(const QPoint& position);
     [[nodiscard]] QStringList selected_paths() const;
 
@@ -59,7 +61,6 @@ class music_library_view : public QTreeWidget
     song_delegate* delegate_ = nullptr;
     list_empty_hint* empty_hint_ = nullptr;
     QString playing_path_;
-    int row_height_ = 0;
     grouping grouping_ = grouping::none;
     // 用户折叠的分组名称，刷新后保持折叠。
     QSet<QString> collapsed_groups_;

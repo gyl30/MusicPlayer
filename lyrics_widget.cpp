@@ -115,6 +115,8 @@ void lyrics_widget::resizeEvent(QResizeEvent* event)
     font_active_.setPointSize(reading ? 15 : 12);
     line_spacing_ = reading ? 16 : 8;
     layout_dirty_ = true;
+    // 当前行以垂直中心为准，高度变化时先随中心平移，避免歌词短暂移出可见区域。
+    if (event->oldSize().isValid()) current_scroll_y_ += (height() - event->oldSize().height()) / 2.0;
     if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
 }
 
