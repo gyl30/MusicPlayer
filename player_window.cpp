@@ -19,6 +19,7 @@
 #include <QPainterPath>
 #include <limits>
 
+#include "app_theme.h"
 #include "default_cover.h"
 #include "volumemeter.h"
 #include "player_window.h"
@@ -34,8 +35,9 @@ namespace
 constexpr int kCompactWidth = 500;
 constexpr int kCoverSize = 160;
 constexpr int kCompactCoverSize = 104;
-// 与样式表中 #coverArtLabel 的圆角一致。
+// 与各主题样式表中 #coverArtLabel 的圆角一致。
 constexpr int kCoverRadius = 12;
+constexpr int kXpCoverRadius = 0;
 // 紧凑模式的尺寸保证窗口最窄（340 像素）时播放键仍能居中。
 constexpr int kControlSpacing = 6;
 constexpr int kCompactControlSpacing = 2;
@@ -542,7 +544,8 @@ void player_window::refresh_cover_art()
     QPainter painter(&result);
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath clip;
-    clip.addRoundedRect(QRectF(QPointF(), QSizeF(cover_art_label_->size())), kCoverRadius, kCoverRadius);
+    const int radius = current_theme() == app_theme::xp ? kXpCoverRadius : kCoverRadius;
+    clip.addRoundedRect(QRectF(QPointF(), QSizeF(cover_art_label_->size())), radius, radius);
     painter.setClipPath(clip);
     const QPixmap scaled = cover_pixmap_.scaled(result.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     painter.drawPixmap(QRectF(QPointF(), QSizeF(cover_art_label_->size())), scaled,
@@ -554,10 +557,11 @@ void player_window::refresh_cover_art()
 void player_window::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    // 标签上的图标是固定位图，主题切换后按新主题重新生成。
-    if (event->type() == QEvent::StyleChange && cover_art_label_ != nullptr && cover_pixmap_.isNull())
+    // 封面是固定位图，各主题的字体也不同，主题切换后重新生成封面并调整文字高度。
+    if (event->type() == QEvent::StyleChange && track_title_label_ != nullptr)
     {
         refresh_cover_art();
+        update_label_heights();
     }
 }
 
@@ -575,17 +579,22 @@ void player_window::resizeEvent(QResizeEvent* event)
         }
         arrange(compact);
     }
-    // 中文使用的后备字体行高更大，固定高度后切换歌曲或显示错误时布局不会跳动。
-    for (auto* label : {static_cast<QLabel*>(track_title_label_), artist_label_, album_label_})
-    {
-        label->ensurePolished();
-        label->setFixedHeight(label->fontMetrics().size(Qt::TextSingleLine, "中g").height());
-    }
+    update_label_heights();
     const int side = compact ? kCompactCoverSize : kCoverSize;
     if (cover_art_label_->width() != side)
     {
         cover_art_label_->setFixedSize(side, side);
         refresh_cover_art();
+    }
+}
+
+void player_window::update_label_heights()
+{
+    // 中文使用的后备字体行高更大，固定高度后切换歌曲或显示错误时布局不会跳动。
+    for (auto* label : {static_cast<QLabel*>(track_title_label_), artist_label_, album_label_})
+    {
+        label->ensurePolished();
+        label->setFixedHeight(label->fontMetrics().size(Qt::TextSingleLine, "中g").height());
     }
 }
 

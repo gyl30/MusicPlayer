@@ -3,8 +3,8 @@ QMainWindow, QDialog { background: #FBFBFC; }
 quick_editor { background: #FBFBFC; border: 1px solid #D9DCE1; }
 QDialog QAbstractItemView, QDialog QComboBox, QDialog QHeaderView::section { background: #FFFFFF; border: 1px solid #D9DCE1; }
 QDialog QAbstractItemView::item:selected { background: #DCEAFF; color: #1D1F23; }
-#appFrame { qproperty-baseColor: #FBFBFC; qproperty-borderColor: #D9DCE1; }
-#appTitleBar { background: transparent; }
+#appFrame { qproperty-baseColor: #FBFBFC; qproperty-borderColor: #D9DCE1; qproperty-borderWidth: 1; qproperty-coverTint: true; }
+#appTitleBar { background: transparent; min-height: 40px; max-height: 40px; }
 QLabel, QStackedWidget { background: transparent; }
 #appTitleText { font-weight: 600; }
 QPushButton { background: #FFFFFF; border: 1px solid #E4E6EA; border-radius: 8px; padding: 5px 10px; min-height: 24px; qproperty-iconSize: 18px 18px; }

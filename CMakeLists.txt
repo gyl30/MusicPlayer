@@ -138,6 +138,7 @@ endif()
 set(MUSICPLAYER_SOURCES
     log.cpp
     app_frame.cpp
+    app_theme.cpp
     playback_controller.cpp
     playlist_manager.cpp
     database_manager.cpp

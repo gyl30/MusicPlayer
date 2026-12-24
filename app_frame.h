@@ -14,6 +14,8 @@ class app_frame final : public QWidget
     Q_OBJECT
     Q_PROPERTY(QColor baseColor READ base_color WRITE set_base_color)
     Q_PROPERTY(QColor borderColor READ border_color WRITE set_border_color)
+    Q_PROPERTY(int borderWidth READ border_width WRITE set_border_width)
+    Q_PROPERTY(bool coverTint READ cover_tint WRITE set_cover_tint)
 
    public:
     explicit app_frame(QWidget* parent = nullptr);
@@ -22,6 +24,12 @@ class app_frame final : public QWidget
     void set_base_color(const QColor& color);
     [[nodiscard]] QColor border_color() const { return border_color_; }
     void set_border_color(const QColor& color);
+    [[nodiscard]] int border_width() const { return border_width_; }
+    // 内容区随边框宽度内缩。
+    void set_border_width(int width);
+    // 关闭后背景始终为纯色，不随封面变化。
+    [[nodiscard]] bool cover_tint() const { return cover_tint_; }
+    void set_cover_tint(bool enabled);
 
     // 没有封面时传入空图片，背景恢复为纯色。
     void set_cover(const QImage& cover);
@@ -34,9 +42,13 @@ class app_frame final : public QWidget
 
    private:
     [[nodiscard]] QColor target_color() const;
+    // 切换主题时其他控件立即变色，背景不做过渡。
+    void reset_color();
 
     QColor base_color_{Qt::white};
     QColor border_color_{Qt::lightGray};
+    int border_width_ = 1;
+    bool cover_tint_ = true;
     // 当前封面的代表色，没有封面时无效。
     QColor cover_color_;
     QColor top_color_{Qt::white};

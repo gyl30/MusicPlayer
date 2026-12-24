@@ -25,6 +25,7 @@
 #include <QToolButton>
 #include <QPainter>
 #include "app_frame.h"
+#include "app_theme.h"
 #include "default_cover.h"
 #include "volumemeter.h"
 #include "lyrics_widget.h"
@@ -83,6 +84,13 @@ private:
     {
         const QWidget* viewport = tree->viewport();
         return tree->window()->grab(QRect(viewport->mapTo(tree->window(), QPoint()), viewport->size())).toImage();
+    }
+
+    // 设置下一个窗口启动时使用的主题。
+    static void save_theme(app_theme theme)
+    {
+        const char* name = theme == app_theme::dark ? "dark" : theme == app_theme::xp ? "xp" : "light";
+        QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/theme", name);
     }
 
     // 控件截图中与底色对比最强的像素，即文字笔画的对比度。
@@ -981,11 +989,11 @@ private slots:
     void song_row_text()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
-        for (const bool dark : {true, false})
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
         {
-            QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
+            save_theme(theme);
             playlist_window window;
             window.show();
             auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
@@ -1001,7 +1009,7 @@ private slots:
                 option.state = state;
                 option.rect = QRect(0, 0, width, 40);
                 QImage image(option.rect.size(), QImage::Format_RGB32);
-                image.fill(QColor(dark ? "#141518" : "#FBFBFC"));
+                image.fill(theme == app_theme::dark ? QColor("#141518") : theme == app_theme::xp ? QColor("#FFFFFF") : QColor("#FBFBFC"));
                 QPainter painter(&image);
                 tree->itemDelegate()->paint(&painter, option, index);
                 return image;
@@ -1625,22 +1633,25 @@ private slots:
     void theme_toggle()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
         QSettings settings("MusicPlayer", "MusicPlayer");
-        settings.setValue("appearance/dark", false);
+        save_theme(app_theme::light);
 
         playlist_window window;
         window.show();
         auto* button = window.findChild<QPushButton*>("themeButton");
         QVERIFY(button != nullptr);
-        QVERIFY(!qApp->property("darkMode").toBool());
+        QCOMPARE(current_theme(), app_theme::light);
         QCOMPARE(button->toolTip(), QString("切换到暗色模式"));
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTest::qWait(50);
+        const QImage original = window.grab().toImage();
         button->click();
-        QVERIFY(qApp->property("darkMode").toBool());
-        QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
+        QCOMPARE(current_theme(), app_theme::dark);
+        QCOMPARE(button->toolTip(), QString("切换到 XP 风格"));
         QVERIFY(qApp->styleSheet().contains("#141518"));
-        QCOMPARE(settings.value("appearance/dark").toBool(), true);
+        QCOMPARE(settings.value("appearance/theme").toString(), QString("dark"));
         auto* volume = window.findChild<volume_meter*>();
         auto* lyrics = window.findChild<lyrics_widget*>();
         QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#4A4E55"));
@@ -1675,27 +1686,64 @@ private slots:
         QVERIFY2(brightest(next->icon().pixmap(18, 18)) > 180, qPrintable(QString::number(brightest(next->icon().pixmap(18, 18)))));
         QVERIFY(brightest(volume_button->icon().pixmap(18, 18)) > 180);
         const QSize before = window.size();
+
+        // XP 主题作用于整个窗口：蓝色标题栏上的白色图标、米色面板、白色列表。
         button->click();
-        QVERIFY(!qApp->property("darkMode").toBool());
+        QCOMPARE(current_theme(), app_theme::xp);
+        QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
+        QCOMPARE(settings.value("appearance/theme").toString(), QString("xp"));
         QCOMPARE(window.size(), before);
-        QCOMPARE(settings.value("appearance/dark").toBool(), false);
+        QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0B4FCE"));
+        QVERIFY(brightest(next->icon().pixmap(18, 18)) < 130);
+        QCOMPARE(brightest(window.findChild<QPushButton*>("windowCloseButton")->icon().pixmap(18, 18)), 255);
+        QCoreApplication::processEvents();
+        const QImage classic = window.grab().toImage();
+        const QColor caption = classic.pixelColor(window.width() / 2, 18);
+        QVERIFY2(caption.blue() > 180 && caption.red() < 40, qPrintable(caption.name()));
+        QCOMPARE(classic.pixelColor(window.width() / 2, window.height() - 6), QColor("#ECE9D8"));
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        QCOMPARE(classic.pixelColor(tree->mapTo(&window, QPoint(tree->width() / 2, tree->height() - 10))), QColor(Qt::white));
+        QCOMPARE(saved_theme(), app_theme::xp);
+        {
+            // 启动时直接使用 XP 主题，与切换过来的画面相同。
+            playlist_window restarted;
+            restarted.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&restarted));
+            QTRY_COMPARE(restarted.grab().toImage(), window.grab().toImage());
+        }
+
+        button->click();
+        QCOMPARE(current_theme(), app_theme::light);
+        QCOMPARE(window.size(), before);
+        QCOMPARE(settings.value("appearance/theme").toString(), QString("light"));
         QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#CDCFD4"));
         QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#5B616B"));
         QVERIFY(brightest(next->icon().pixmap(18, 18)) < 100);
         QVERIFY(brightest(volume_button->icon().pixmap(18, 18)) < 100);
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0D5DBC"));
+        // 切换一圈后不残留其他主题的字体、尺寸和颜色。
+        QTRY_COMPARE(window.grab().toImage(), original);
+
+        // 旧版本只保存是否使用暗色；无法识别的主题按没有保存处理。
+        settings.remove("appearance/theme");
+        settings.setValue("appearance/dark", true);
+        QCOMPARE(saved_theme(), app_theme::dark);
+        settings.setValue("appearance/theme", "unknown");
+        QCOMPARE(saved_theme(), app_theme::dark);
+        settings.remove("appearance/dark");
+        QCOMPARE(saved_theme(), app_theme::light);
     }
 
     void popup_theme_contrast()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
-        for (const bool dark : {true, false})
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
         {
-            QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
+            save_theme(theme);
             playlist_window window;
-            const QColor expected(dark ? "#141518" : "#FBFBFC");
+            const QColor expected(theme == app_theme::dark ? "#141518" : theme == app_theme::xp ? "#ECE9D8" : "#FBFBFC");
 
             QMessageBox box(QMessageBox::Question, "删除歌单", "确定删除歌单吗？", QMessageBox::Yes | QMessageBox::Cancel, &window);
             box.show();
@@ -1719,11 +1767,11 @@ private slots:
     void list_row_background()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
-        for (const bool dark : {true, false})
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
         {
-            QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
+            save_theme(theme);
             playlist_window window;
             window.show();
             auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
@@ -1825,7 +1873,11 @@ private slots:
         window.findChild<QPushButton*>("themeButton")->click();
         QVERIFY(close_to(top(), app_frame::tinted(frame->base_color(), Qt::red)));
         QVERIFY(!close_to(top(), expected));
+        // XP 主题的背景不随封面变色。
         window.findChild<QPushButton*>("themeButton")->click();
+        QCOMPARE(window.grab().toImage().pixelColor(5, 60), frame->base_color());
+        window.findChild<QPushButton*>("themeButton")->click();
+        QVERIFY(close_to(top(), expected));
 
         QVERIFY(QMetaObject::invokeMethod(player, "on_playback_stopped"));
         QTRY_COMPARE(top(), frame->base_color());
@@ -1858,9 +1910,9 @@ private slots:
     void default_cover_theme()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
-        QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", false);
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        save_theme(app_theme::light);
         playlist_window window;
         window.show();
         auto* cover = window.findChild<QLabel*>("coverArtLabel");
@@ -1892,6 +1944,8 @@ private slots:
             QCOMPARE(icon_color(), QColor("#1478E8"));
             theme->click();
             QCOMPARE(icon_color(), QColor("#61ACFA"));
+            theme->click();
+            QCOMPARE(icon_color(), QColor("#C25700"));
             theme->click();
             QCOMPARE(icon_color(), QColor("#1478E8"));
         }
@@ -1941,11 +1995,11 @@ private slots:
     void keyboard_focus_visible()
     {
         const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("darkMode");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
-        for (const bool dark : {true, false})
+        const QVariant previous_mode = qApp->property("theme");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
         {
-            QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
+            save_theme(theme);
             playlist_window window;
             window.show();
             window.activateWindow();

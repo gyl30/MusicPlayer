@@ -88,6 +88,7 @@ class player_window : public QWidget
     void update_volume_button();
     void clear_cover_art();
     void refresh_cover_art();
+    void update_label_heights();
 
    private:
     playback_controller* controller_ = nullptr;

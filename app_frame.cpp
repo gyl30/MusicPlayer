@@ -1,4 +1,5 @@
 #include <QImage>
+#include <QLayout>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QStyleOption>
@@ -56,9 +57,27 @@ void app_frame::set_base_color(const QColor& color)
 {
     if (base_color_ == color) return;
     base_color_ = color;
-    // 切换主题时其他控件立即变色，背景不做过渡。
+    reset_color();
+}
+
+void app_frame::set_cover_tint(bool enabled)
+{
+    if (cover_tint_ == enabled) return;
+    cover_tint_ = enabled;
+    reset_color();
+}
+
+void app_frame::reset_color()
+{
     fade_.stop();
     top_color_ = target_color();
+    update();
+}
+
+void app_frame::set_border_width(int width)
+{
+    border_width_ = width;
+    if (layout() != nullptr) layout()->setContentsMargins(width, width, width, width);
     update();
 }
 
@@ -79,7 +98,7 @@ void app_frame::set_cover(const QImage& cover)
     fade_.start();
 }
 
-QColor app_frame::target_color() const { return cover_color_.isValid() ? tinted(base_color_, cover_color_) : base_color_; }
+QColor app_frame::target_color() const { return cover_tint_ && cover_color_.isValid() ? tinted(base_color_, cover_color_) : base_color_; }
 
 QColor app_frame::tinted(const QColor& base, const QColor& cover_color)
 {
@@ -101,7 +120,7 @@ void app_frame::paintEvent(QPaintEvent* /*event*/)
     QPainter painter(this);
     paint_background(painter);
     painter.setPen(border_color_);
-    painter.drawRect(rect().adjusted(0, 0, -1, -1));
+    for (int i = 0; i < border_width_; ++i) painter.drawRect(rect().adjusted(i, i, -1 - i, -1 - i));
 }
 
 void app_frame_panel::paintEvent(QPaintEvent* /*event*/)

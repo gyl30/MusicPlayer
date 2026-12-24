@@ -8,6 +8,7 @@
 #include <QPoint>
 #include <QUrl>
 
+#include "app_theme.h"
 #include "playlist_data.h"
 #include "player_window.h"
 
@@ -89,7 +90,7 @@ class playlist_window : public QMainWindow
     // 歌词盖住列表时关闭歌词，用于搜索和切换列表。
     void uncover_list();
     void update_resize_handles();
-    void apply_theme(bool dark);
+    void update_theme_button();
     void clear_playing_indicator();
     void populate_playlists_on_startup();
     void show_load_error();

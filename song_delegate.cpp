@@ -4,15 +4,43 @@
 #include <QTreeWidgetItemIterator>
 #include <QWidget>
 
+#include "app_theme.h"
 #include "song_delegate.h"
 #include "song_text.h"
 #include "themed_icon.h"
 
 // 歌名与歌手之间的间距。
 constexpr int kArtistSpacing = 10;
-// 行色块距列表左右边缘的距离和圆角。
-constexpr int kRowInset = 4;
-constexpr int kRowRadius = 8;
+
+// 各主题下列表行的颜色和形状。
+struct row_style
+{
+    const char* accent;
+    const char* primary;
+    const char* secondary;
+    // 选中行的文字颜色，为空时与未选中时相同。
+    const char* selected_text;
+    const char* playing;
+    const char* playing_selected;
+    const char* selected;
+    const char* hovered;
+    // 行色块距列表左右边缘的距离和圆角。
+    int inset;
+    int radius;
+};
+
+static const row_style& current_row_style()
+{
+    static constexpr row_style kLight{"#0D5DBC", "#1D1F23", "#5B616B", nullptr, "#E3EEFC", "#CFE2FA", "#E6E8EC", "#EFF0F3", 4, 8};
+    static constexpr row_style kDark{"#8CC3FF", "#F1F2F4", "#AEB3BB", nullptr, "#1E3348", "#25425F", "#2F3238", "#25272B", 4, 8};
+    static constexpr row_style kXp{"#0B4FCE", "#000000", "#4D4D4D", "#FFFFFF", "#DCE8FB", "#1E4FA0", "#316AC5", "#EFF3FB", 0, 0};
+    switch (current_theme())
+    {
+        case app_theme::dark: return kDark;
+        case app_theme::xp: return kXp;
+        default: return kLight;
+    }
+}
 // 分列显示时，列与列之间的间距。
 constexpr int kColumnSpacing = 16;
 
@@ -39,13 +67,13 @@ void song_delegate::update_row_height(QTreeView* view)
 void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const
 {
     painter->save();
-    const bool dark = qApp->property("darkMode").toBool();
-    const QColor accent(dark ? "#8CC3FF" : "#0D5DBC");
+    const row_style& style = current_row_style();
     const bool song = layout_ == rows::all_songs || index.parent().isValid();
     const bool first_column = index.column() == 0;
     const bool playing = song && index.siblingAtColumn(0).data(kPlayingRole).toBool();
     const bool selected = option.state & QStyle::State_Selected;
     const bool hovered = option.state & QStyle::State_MouseOver;
+    const auto text_color = [&](const char* color) { return QColor(selected && style.selected_text != nullptr ? style.selected_text : color); };
 
     // 整行画成一个圆角色块，每一列只画落在自己范围内的部分；首列连同左侧缩进区一起绘制。
     QRect row = option.rect;
@@ -60,16 +88,16 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     {
         QColor fill(Qt::transparent);
         if (playing)
-            fill = selected ? QColor(dark ? "#25425F" : "#CFE2FA") : QColor(dark ? "#1E3348" : "#E3EEFC");
+            fill = QColor(selected ? style.playing_selected : style.playing);
         else if (selected)
-            fill = QColor(dark ? "#2F3238" : "#E6E8EC");
+            fill = QColor(style.selected);
         else if (hovered)
-            fill = QColor(dark ? "#25272B" : "#EFF0F3");
+            fill = QColor(style.hovered);
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setClipRect(row);
-        painter->setPen(focus_ring ? QPen(accent) : QPen(Qt::NoPen));
+        painter->setPen(focus_ring ? QPen(text_color(style.accent)) : QPen(Qt::NoPen));
         painter->setBrush(fill);
-        painter->drawRoundedRect(QRectF(kRowInset + 0.5, row.top() + 1.5, row_width - 2 * kRowInset - 1, row.height() - 3), kRowRadius, kRowRadius);
+        painter->drawRoundedRect(QRectF(style.inset + 0.5, row.top() + 1.5, row_width - 2 * style.inset - 1, row.height() - 3), style.radius, style.radius);
         painter->setClipping(false);
     }
 
@@ -82,7 +110,7 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     {
         QRect arrow(0, 0, 18, 18);
         arrow.moveCenter(QRect(0, row.top(), kGroupArrowWidth, row.height()).center());
-        (option.state & QStyle::State_Open ? expanded_icon_ : collapsed_icon_).paint(painter, arrow);
+        (option.state & QStyle::State_Open ? expanded_icon_ : collapsed_icon_).paint(painter, arrow, Qt::AlignCenter, selected ? QIcon::Selected : QIcon::Normal);
     }
 
     QFont font = option.font;
@@ -90,14 +118,14 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const QFontMetrics regular(font);
     // 按垂直居中绘制时，中文后备字体会改变行高，时长与歌名会错开；改为整行共用由主字体决定的基线。
     const int baseline = text.top() + (text.height() - regular.height()) / 2 + regular.ascent();
-    const QColor secondary(dark ? "#AEB3BB" : "#5B616B");
+    const QColor secondary = text_color(style.secondary);
     QFont main_font = font;
     main_font.setBold(playing || !song);
     const QFontMetrics metrics(main_font);
     const QString main_text = metrics.elidedText(index.data().toString(), Qt::ElideRight, title_width);
     const int main_width = metrics.horizontalAdvance(main_text);
     painter->setFont(main_font);
-    painter->setPen(playing ? accent : song && first_column ? QColor(dark ? "#F1F2F4" : "#1D1F23") : secondary);
+    painter->setPen(playing ? text_color(style.accent) : song && first_column ? text_color(style.primary) : secondary);
     painter->drawText(first_column ? text.left() : text.left() + text.width() - main_width, baseline, main_text);
 
     if (song && first_column)

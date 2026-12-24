@@ -154,6 +154,36 @@ private:
     song_delegate* delegate_ = new song_delegate(song_delegate::rows::nested_in_playlists, this);
 };
 
+struct theme_text
+{
+    const char* icon;
+    const char* name;
+};
+
+static const theme_text& theme_label(app_theme theme)
+{
+    static constexpr theme_text kLight{":/icons/sun.svg", "亮色模式"};
+    static constexpr theme_text kDark{":/icons/moon.svg", "暗色模式"};
+    static constexpr theme_text kXp{":/icons/classic.svg", " XP 风格"};
+    switch (theme)
+    {
+        case app_theme::dark: return kDark;
+        case app_theme::xp: return kXp;
+        default: return kLight;
+    }
+}
+
+// 主题按钮按亮色、暗色、XP 的顺序循环切换。
+static app_theme next_theme(app_theme theme)
+{
+    switch (theme)
+    {
+        case app_theme::light: return app_theme::dark;
+        case app_theme::dark: return app_theme::xp;
+        default: return app_theme::light;
+    }
+}
+
 static QTreeWidgetItem* find_item_by_id(QTreeWidget* tree, qint64 id)
 {
     if (tree == nullptr || id == -1)
@@ -306,6 +336,8 @@ static void warn_read_failed(QWidget* parent)
 playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
 {
     setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
+    // 先于控件创建，窗口显示前改变程序字体不会通知已有的控件。
+    apply_app_theme(saved_theme());
 
     controller_ = new playback_controller(this);
     playlist_manager_ = new playlist_manager(this);
@@ -333,7 +365,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
         // 等主窗口显示后再提示，不阻塞启动。
         QTimer::singleShot(0, this, &playlist_window::show_load_error);
     }
-    apply_theme(QSettings("MusicPlayer", "MusicPlayer").value("appearance/dark", false).toBool());
+    update_theme_button();
     setWindowTitle("音乐播放器");
     layout()->setSizeConstraint(QLayout::SetNoConstraint);
     setMinimumSize(kMinWindowSize);
@@ -436,7 +468,6 @@ void playlist_window::setup_ui()
 
     auto* title_bar = new QWidget(central_widget);
     title_bar->setObjectName("appTitleBar");
-    title_bar->setFixedHeight(40);
     title_bar->installEventFilter(this);
 
     auto* title_layout = new QHBoxLayout(title_bar);
@@ -460,15 +491,16 @@ void playlist_window::setup_ui()
     title_layout->addWidget(theme_button_);
     connect(theme_button_, &QPushButton::clicked, this, [this]
     {
-        apply_theme(!qApp->property("darkMode").toBool());
+        apply_app_theme(next_theme(current_theme()));
+        update_theme_button();
     });
-    auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg"), "", title_bar);
+    auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
     minimize_button->setAccessibleName("最小化");
     minimize_button->setFocusPolicy(Qt::NoFocus);
     title_layout->addWidget(minimize_button);
 
-    auto* maximize_button = new QPushButton(themed_icon(":/icons/maximize.svg"), "", title_bar);
+    auto* maximize_button = new QPushButton(themed_icon(":/icons/maximize.svg", icon_place::title_bar), "", title_bar);
     maximize_button->setObjectName("windowMaxButton");
     maximize_button->setAccessibleName("最大化或还原");
     maximize_button->setFocusPolicy(Qt::NoFocus);
@@ -479,7 +511,7 @@ void playlist_window::setup_ui()
         else showMaximized();
     });
 
-    auto* close_button = new QPushButton(themed_icon(":/icons/close.svg"), "", title_bar);
+    auto* close_button = new QPushButton(themed_icon(":/icons/close.svg", icon_place::title_bar), "", title_bar);
     close_button->setObjectName("windowCloseButton");
     close_button->setAccessibleName("关闭");
     close_button->setFocusPolicy(Qt::NoFocus);
@@ -641,20 +673,13 @@ void playlist_window::setup_ui()
     connect(tray_icon_, &tray_icon::quit_triggered, this, &playlist_window::quit_application);
 }
 
-void playlist_window::apply_theme(bool dark)
+void playlist_window::update_theme_button()
 {
-    QFile style(dark ? ":/style/stylesheet-dark.qss" : ":/style/stylesheet.qss");
-    if (!style.open(QIODevice::ReadOnly))
-    {
-        return;
-    }
-
-    qApp->setProperty("darkMode", dark);
-    qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
-    theme_button_->setIcon(themed_icon(dark ? ":/icons/moon.svg" : ":/icons/sun.svg"));
-    theme_button_->setToolTip(dark ? "切换到亮色模式" : "切换到暗色模式");
+    const app_theme theme = current_theme();
+    // 图标表示当前主题，提示说明点击后的主题。
+    theme_button_->setIcon(themed_icon(theme_label(theme).icon));
+    theme_button_->setToolTip(QString("切换到%1").arg(theme_label(next_theme(theme)).name));
     theme_button_->setAccessibleName(theme_button_->toolTip());
-    QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
 }
 
 void playlist_window::update_resize_handles()
