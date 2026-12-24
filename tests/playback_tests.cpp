@@ -2716,6 +2716,56 @@ private slots:
         QVERIFY(!panel->isVisible());
     }
 
+    // 屏幕窄到歌词无法与列表并排时，打开歌词不改变窗口的大小和位置。
+    void lyrics_small_screen()
+    {
+        playlist_window window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QRect screen = window.screen()->availableGeometry();
+        QVERIFY(screen.width() < 700);
+        auto* panel = window.findChild<QWidget*>("lyricsPanel");
+        auto* button = window.findChild<QPushButton*>("lyricsButton");
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        for (const int left : {0, screen.width() - 200})
+        {
+            window.setGeometry(left, 0, 400, 450);
+            QTest::qWait(30);
+            const QRect before = window.geometry();
+            button->click();
+            QTRY_COMPARE(panel->mapTo(&window, QPoint()), tree->mapTo(&window, QPoint()));
+            QCOMPARE(window.geometry(), before);
+            button->click();
+            QVERIFY(!panel->isVisible());
+            QCOMPARE(window.geometry(), before);
+        }
+    }
+
+    // 标签里的换行不会把文字挤出单行，从右向左的文字也靠左显示。
+    void track_info_single_line()
+    {
+        playlist_window window;
+        window.show();
+        auto* player = window.findChild<player_window*>();
+        player->on_metadata_updated({{"title", "歌\n名"}, {"artist", "甲\r\n乙"}, {"album", "专\t辑\n二"}});
+        QCOMPARE(window.findChild<QLabel*>("trackTitleLabel")->text(), QString("歌 名"));
+        QCOMPARE(window.findChild<QLabel*>("artistLabel")->text(), QString("甲 乙"));
+        QCOMPARE(window.findChild<QLabel*>("albumLabel")->text(), QString("专 辑 二"));
+
+        player->on_metadata_updated({{"title", "x"}, {"artist", "שלום"}, {"album", "العربية"}});
+        for (const char* name : {"artistLabel", "albumLabel"})
+        {
+            auto* label = window.findChild<QLabel*>(name);
+            const QImage image = label->grab().toImage();
+            // 右半边没有文字，即整块颜色相同。
+            const QImage right = image.copy(image.width() / 2, 0, image.width() / 2, image.height());
+            QImage blank = right;
+            blank.fill(right.pixelColor(0, 0));
+            QVERIFY2(right == blank, name);
+            QVERIFY2(image.copy(0, 0, image.width() / 2, image.height()) != blank, name);
+        }
+    }
+
     // 行高由列表自身的宽度决定，打开和关闭歌词后与窗口宽度变化的结果一致。
     void playlist_row_height()
     {

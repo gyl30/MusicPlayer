@@ -166,6 +166,8 @@ void player_window::setup_ui()
     album_label_->setMinimumWidth(0);
     album_label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     details_layout_->addWidget(album_label_);
+    // 从右向左书写的文字也与歌名左对齐。
+    for (auto* label : {artist_label_, album_label_}) label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter | Qt::AlignAbsolute);
     info->addLayout(details_layout_, 1);
     root_layout_->addLayout(info);
 
@@ -499,7 +501,7 @@ void player_window::on_metadata_updated(const QMap<QString, QString>& metadata)
     QStringList extra;
     if (!metadata.value("album").isEmpty()) extra << metadata.value("album");
     if (!metadata.value("date").isEmpty()) extra << metadata.value("date");
-    album_label_->setText(extra.join(" · "));
+    album_label_->setText(extra.join(" · ").simplified());
     album_label_->setToolTip(album_label_->text());
     if (!title.isEmpty()) set_track_title(title);
 }
@@ -507,12 +509,13 @@ void player_window::on_metadata_updated(const QMap<QString, QString>& metadata)
 void player_window::set_track_title(const QString& title)
 {
     track_title_label_->setToolTip(title);
-    track_title_label_->setText(title);
+    // 标签中可能带换行，每项只占一行。
+    track_title_label_->setText(title.simplified());
 }
 
 void player_window::set_artist_text(const QString& text, const QString& tool_tip, bool error)
 {
-    artist_label_->setText(text);
+    artist_label_->setText(text.simplified());
     artist_label_->setToolTip(tool_tip);
     if (artist_label_->property("error").toBool() != error)
     {

@@ -743,10 +743,16 @@ void playlist_window::update_lyrics_geometry()
         if (lyrics_open_)
         {
             const QRect available = screen()->availableGeometry();
-            lyrics_window_growth_ = qBound(0, available.width() - target.width(), kLyricsPanelWidth);
-            target.setWidth(target.width() + lyrics_window_growth_);
-            lyrics_window_shift_ = qBound(0, target.right() - available.right(), qMax(0, target.left() - available.left()));
-            target.translate(-lyrics_window_shift_, 0);
+            lyrics_window_growth_ = 0;
+            lyrics_window_shift_ = 0;
+            // 屏幕窄到加宽后仍不能并排时，窗口保持原来的大小和位置。
+            if (available.width() >= kMinWindowSize.width() + kLyricsPanelWidth)
+            {
+                lyrics_window_growth_ = qBound(0, available.width() - target.width(), kLyricsPanelWidth);
+                target.setWidth(target.width() + lyrics_window_growth_);
+                lyrics_window_shift_ = qBound(0, target.right() - available.right(), qMax(0, target.left() - available.left()));
+                target.translate(-lyrics_window_shift_, 0);
+            }
         }
         else if (lyrics_fit_beside_list())
         {
