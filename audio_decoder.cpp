@@ -408,10 +408,8 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     {
         cover = read_folder_cover(file_path);
     }
-    if (!cover.isEmpty())
-    {
-        emit cover_art_ready(session_id_, cover);
-    }
+    // 没有封面时也要通知，界面据此换上默认封面。
+    emit cover_art_ready(session_id_, cover);
 
     audio_stream_index_ = av_find_best_stream(format_ctx_, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
     if (audio_stream_index_ < 0)

@@ -46,7 +46,7 @@ class volume_meter : public QProgressBar
     void setValueFromPosition(const QPoint& pos);
     bool dragging_ = false;
     QColor bar_color_;
-    QColor track_color_{"#D4DEEA"};
+    QColor track_color_{"#CDCFD4"};
 };
 
 #endif

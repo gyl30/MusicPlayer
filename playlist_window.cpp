@@ -37,6 +37,7 @@
 #include <functional>
 
 #include "log.h"
+#include "app_frame.h"
 #include "themed_icon.h"
 #include "tray_icon.h"
 #include "quick_editor.h"
@@ -422,9 +423,10 @@ void playlist_window::setup_ui()
     tray_icon_ = new tray_icon(this);
     tray_icon_->show();
 
-    auto* central_widget = new QWidget(this);
+    auto* central_widget = new app_frame(this);
     central_widget->setObjectName("appFrame");
     setCentralWidget(central_widget);
+    connect(player_window_, &player_window::cover_changed, central_widget, &app_frame::set_cover);
     central_widget->installEventFilter(this);
 
     auto* main_layout = new QVBoxLayout(central_widget);
@@ -593,7 +595,7 @@ void playlist_window::setup_ui()
     playback_layout->addWidget(library_panel, 1);
 
     body_layout->addWidget(playback_page, 1);
-    lyrics_panel_ = new QWidget(body);
+    lyrics_panel_ = new app_frame_panel(central_widget, body);
     lyrics_panel_->setObjectName("lyricsPanel");
     auto* lyric_layout = new QVBoxLayout(lyrics_panel_);
     lyric_layout->setContentsMargins(12, 8, 12, 8);

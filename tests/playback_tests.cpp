@@ -24,6 +24,8 @@
 #include <QMenu>
 #include <QToolButton>
 #include <QPainter>
+#include "app_frame.h"
+#include "default_cover.h"
 #include "volumemeter.h"
 #include "lyrics_widget.h"
 #include "lyrics_parser.h"
@@ -74,6 +76,13 @@ private:
         const double a = luminance(left);
         const double b = luminance(right);
         return (qMax(a, b) + 0.05) / (qMin(a, b) + 0.05);
+    }
+
+    // 列表背景透明，从窗口上截取才包含实际底色。
+    static QImage viewport_image(const QTreeWidget* tree)
+    {
+        const QWidget* viewport = tree->viewport();
+        return tree->window()->grab(QRect(viewport->mapTo(tree->window(), QPoint()), viewport->size())).toImage();
     }
 
     // 控件截图中与底色对比最强的像素，即文字笔画的对比度。
@@ -992,7 +1001,7 @@ private slots:
                 option.state = state;
                 option.rect = QRect(0, 0, width, 40);
                 QImage image(option.rect.size(), QImage::Format_RGB32);
-                image.fill(QColor(dark ? "#18222F" : "#F5F8FC"));
+                image.fill(QColor(dark ? "#141518" : "#FBFBFC"));
                 QPainter painter(&image);
                 tree->itemDelegate()->paint(&painter, option, index);
                 return image;
@@ -1052,7 +1061,7 @@ private slots:
         auto* latin = new QTreeWidgetItem(group, {"Song1", "1:11"});
         group->setText(0, "歌单1");
         group->setExpanded(true);
-        const QImage image = tree->viewport()->grab().toImage();
+        const QImage image = viewport_image(tree);
         // 行内 [left, right) 中最后一个字符的底部相对行顶的位置。
         const auto digit_bottom = [&](QTreeWidgetItem* item, int left, int right)
         {
@@ -1630,12 +1639,12 @@ private slots:
         button->click();
         QVERIFY(qApp->property("darkMode").toBool());
         QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
-        QVERIFY(qApp->styleSheet().contains("#18222F"));
+        QVERIFY(qApp->styleSheet().contains("#141518"));
         QCOMPARE(settings.value("appearance/dark").toBool(), true);
         auto* volume = window.findChild<volume_meter*>();
         auto* lyrics = window.findChild<lyrics_widget*>();
-        QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#34465C"));
-        QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#8C9DB3"));
+        QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#4A4E55"));
+        QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#9499A2"));
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#61ACFA"));
         // 为亮色背景设计的深色图标在暗色主题下要换成浅色，否则几乎看不见。
         const auto brightest = [](const QPixmap& pixmap)
@@ -1670,8 +1679,8 @@ private slots:
         QVERIFY(!qApp->property("darkMode").toBool());
         QCOMPARE(window.size(), before);
         QCOMPARE(settings.value("appearance/dark").toBool(), false);
-        QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#D4DEEA"));
-        QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#526279"));
+        QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#CDCFD4"));
+        QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#5B616B"));
         QVERIFY(brightest(next->icon().pixmap(18, 18)) < 100);
         QVERIFY(brightest(volume_button->icon().pixmap(18, 18)) < 100);
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0D5DBC"));
@@ -1686,7 +1695,7 @@ private slots:
         {
             QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
             playlist_window window;
-            const QColor expected(dark ? "#18222F" : "#F5F8FC");
+            const QColor expected(dark ? "#141518" : "#FBFBFC");
 
             QMessageBox box(QMessageBox::Question, "删除歌单", "确定删除歌单吗？", QMessageBox::Yes | QMessageBox::Cancel, &window);
             box.show();
@@ -1727,41 +1736,99 @@ private slots:
             tree->setFocus();
             QTRY_VERIFY(tree->hasFocus());
 
-            // 避开文字和底部分隔线，取整行上下两条像素；颜色不一致时返回无效颜色。
-            const auto background = [tree](QTreeWidgetItem* item, int left)
+            // 圆角色块内避开文字的上下两条像素；颜色不一致时返回无效颜色。
+            const auto background = [tree](QTreeWidgetItem* item)
             {
-                const QImage image = tree->viewport()->grab().toImage();
+                const QImage image = viewport_image(tree);
                 const QRect row = tree->visualItemRect(item);
-                const QColor color = image.pixelColor(left, row.top() + 2);
-                for (int x = left; x < image.width(); ++x)
+                const QColor color = image.pixelColor(14, row.top() + 4);
+                for (int x = 14; x < image.width() - 14; ++x)
                 {
-                    if (image.pixelColor(x, row.top() + 2) != color || image.pixelColor(x, row.bottom() - 3) != color) return QColor();
+                    if (image.pixelColor(x, row.top() + 4) != color || image.pixelColor(x, row.bottom() - 4) != color) return QColor();
                 }
                 return color;
             };
-            const auto left_edge = [tree](QTreeWidgetItem* item)
-            {
-                return tree->viewport()->grab().toImage().pixelColor(1, tree->visualItemRect(item).center().y());
-            };
 
             tree->setCurrentItem(songs[0]);
-            const QColor selected = background(songs[0], 0);
-            const QColor playing = background(songs[1], 3);
-            const QColor normal = background(songs[2], 0);
+            const QColor selected = background(songs[0]);
+            const QColor playing = background(songs[1]);
+            const QColor normal = background(songs[2]);
             QVERIFY(selected.isValid() && playing.isValid() && normal.isValid());
             QVERIFY(selected != playing && selected != normal && playing != normal);
-            const QColor bar = left_edge(songs[1]);
-            QVERIFY(contrast_ratio(bar, playing) >= 3);
 
-            // 正在播放的行被选中后换成选中底色，竖条保留。
+            // 正在播放的行被选中后，与只播放、只选中都能区分。
             tree->setCurrentItem(songs[1]);
-            QCOMPARE(background(songs[1], 3), selected);
-            QCOMPARE(left_edge(songs[1]), bar);
-            QVERIFY(contrast_ratio(bar, selected) >= 3);
+            const QColor both = background(songs[1]);
+            QVERIFY(both.isValid());
+            QVERIFY(both != selected && both != playing && both != normal);
 
             tree->setCurrentItem(group);
-            QCOMPARE(background(group, 0), selected);
+            QCOMPARE(background(group), selected);
         }
+    }
+
+    // 任何封面颜色下文字都看得清；封面颜色只影响背景上半部分，没有封面时恢复纯色。
+    void cover_tint()
+    {
+        for (const bool dark : {true, false})
+        {
+            const QColor base(dark ? "#141518" : "#FBFBFC");
+            const QStringList texts = dark ? QStringList{"#F1F2F4", "#AEB3BB", "#8CC3FF", "#F1A4A0"} : QStringList{"#1D1F23", "#5B616B", "#0D5DBC", "#A23931"};
+            for (int hue = 0; hue < 360; hue += 5)
+            {
+                for (const int saturation : {0, 60, 120, 180, 255})
+                {
+                    for (const int lightness : {5, 60, 128, 200, 250})
+                    {
+                        const QColor tint = app_frame::tinted(base, QColor::fromHsl(hue, saturation, lightness));
+                        for (const QString& text : texts) QVERIFY2(contrast_ratio(QColor(text), tint) >= 4.5, qPrintable(text + tint.name()));
+                    }
+                }
+            }
+        }
+
+        playlist_window window;
+        window.show();
+        auto* frame = window.findChild<app_frame*>();
+        auto* player = window.findChild<player_window*>();
+        const auto top = [&] { return window.grab().toImage().pixelColor(window.width() / 2, 2); };
+        const auto bottom = [&] { return window.grab().toImage().pixelColor(5, window.height() - 4); };
+        const auto close_to = [](const QColor& left, const QColor& right)
+        {
+            return qAbs(left.red() - right.red()) <= 2 && qAbs(left.green() - right.green()) <= 2 && qAbs(left.blue() - right.blue()) <= 2;
+        };
+        QCOMPARE(top(), frame->base_color());
+        QImage red(20, 20, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        QByteArray data;
+        QBuffer buffer(&data);
+        QVERIFY(buffer.open(QIODevice::WriteOnly) && red.save(&buffer, "PNG"));
+        player->on_cover_art_updated(data);
+        const QColor expected = app_frame::tinted(frame->base_color(), Qt::red);
+        QVERIFY(!close_to(expected, frame->base_color()));
+        QTRY_VERIFY(close_to(top(), expected));
+        QCOMPARE(bottom(), frame->base_color());
+
+        // 歌词盖住列表时，面板边缘两侧的背景颜色一致。
+        auto* panel = window.findChild<QWidget*>("lyricsPanel");
+        auto* lyrics_button = window.findChild<QPushButton*>("lyricsButton");
+        lyrics_button->click();
+        window.resize(540, 740);
+        QTRY_COMPARE(panel->size(), window.findChild<QTreeWidget*>("songTreeWidget")->size());
+        const QPoint edge = panel->mapTo(&window, QPoint());
+        const QImage covered = window.grab().toImage();
+        QVERIFY(!close_to(covered.pixelColor(edge), frame->base_color()));
+        QVERIFY(close_to(covered.pixelColor(edge), covered.pixelColor(edge - QPoint(2, 0))));
+        lyrics_button->click();
+
+        // 切换主题后立即按新的底色重新计算。
+        window.findChild<QPushButton*>("themeButton")->click();
+        QVERIFY(close_to(top(), app_frame::tinted(frame->base_color(), Qt::red)));
+        QVERIFY(!close_to(top(), expected));
+        window.findChild<QPushButton*>("themeButton")->click();
+
+        QVERIFY(QMetaObject::invokeMethod(player, "on_playback_stopped"));
+        QTRY_COMPARE(top(), frame->base_color());
     }
 
     void group_arrow()
@@ -1773,7 +1840,7 @@ private slots:
         const auto arrow = [tree, group]
         {
             const QRect row = tree->visualItemRect(group);
-            return tree->viewport()->grab(QRect(0, row.top(), kGroupArrowWidth, row.height())).toImage();
+            return viewport_image(tree).copy(0, row.top(), kGroupArrowWidth, row.height());
         };
         const QImage empty = arrow();
         new QTreeWidgetItem(group, {"歌曲", "1:00"});
@@ -1820,7 +1887,7 @@ private slots:
         for (const QSize size : {QSize(540, 740), QSize(360, 480)})
         {
             window.resize(size);
-            QTRY_COMPARE(cover->width(), size.width() == 540 ? 152 : 104);
+            QTRY_COMPARE(cover->width(), size.width() == 540 ? 160 : 104);
             QCOMPARE(qRound(cover->pixmap().deviceIndependentSize().width()), cover->width() * 2 / 5);
             QCOMPARE(icon_color(), QColor("#1478E8"));
             theme->click();
@@ -1828,6 +1895,47 @@ private slots:
             theme->click();
             QCOMPARE(icon_color(), QColor("#1478E8"));
         }
+    }
+
+    // 没有封面的歌曲各有一张默认封面，重复播放时不变，背景跟着变色。
+    void default_cover_per_song()
+    {
+        QSet<QByteArray> covers;
+        for (int i = 0; i < 200; ++i)
+        {
+            const QString path = QString("/music/%1.mp3").arg(i);
+            const QImage cover = default_cover(path);
+            QCOMPARE(default_cover(path), cover);
+            covers.insert(QByteArray(reinterpret_cast<const char*>(cover.constBits()), cover.sizeInBytes()));
+        }
+        QVERIFY(covers.size() > 150);
+
+        const QString first = temp_.filePath("no-cover-1.wav");
+        const QString second = temp_.filePath("no-cover-2.wav");
+        QVERIFY(QFile::copy(tone_, first) && QFile::copy(tone_, second));
+        playlist_window window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* controller = window.findChild<playback_controller*>();
+        auto* label = window.findChild<QLabel*>("coverArtLabel");
+        const QImage placeholder = label->pixmap().toImage();
+        const auto play = [&](const QString& path)
+        {
+            QSignalSpy ready(controller, &playback_controller::cover_art_ready);
+            controller->play_file(path, 0);
+            return ready.wait(3000) ? label->pixmap().toImage() : QImage();
+        };
+        const QImage first_cover = play(first);
+        QVERIFY(!first_cover.isNull() && first_cover != placeholder);
+        QCOMPARE(first_cover.size(), label->size() * label->devicePixelRatioF());
+        auto* frame = window.findChild<app_frame*>();
+        QTRY_VERIFY(window.grab().toImage().pixelColor(window.width() / 2, 2) != frame->base_color());
+        QVERIFY(play(second) != first_cover);
+        QCOMPARE(play(first), first_cover);
+
+        // 无法识别的封面图片同样换成默认封面。
+        window.findChild<player_window*>()->on_cover_art_updated("broken");
+        QCOMPARE(label->pixmap().toImage(), first_cover);
     }
 
     void keyboard_focus_visible()
@@ -1841,6 +1949,9 @@ private slots:
             playlist_window window;
             window.show();
             window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            // 首次显示后还会按窗口宽度重排一次，等位置稳定再比较。
+            QTest::qWait(50);
             for (const char* name : {"playPauseButton", "volumeButton", "libraryTabButton", "playlistTabButton"})
             {
                 auto* button = window.findChild<QPushButton*>(name);
@@ -2987,7 +3098,7 @@ private slots:
             emit window.findChild<music_library_view*>("musicLibraryView")->play_requested(plain);
             QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 3000);
             QCOMPARE(text_of(window, "trackTitleLabel"), QString("810.plain"));
-            QVERIFY(covers.isEmpty());
+            for (const auto& arguments : covers) QVERIFY(arguments.first().toByteArray().isEmpty());
         }
 
         // 没有标签时显示文件名和“未知歌手”；读取中退出也不能卡住或崩溃。

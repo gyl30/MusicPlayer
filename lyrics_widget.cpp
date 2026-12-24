@@ -27,7 +27,7 @@ lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
     font_active_.setPointSize(14);
     font_active_.setBold(true);
 
-    color_normal_ = QColor("#64758D");
+    color_normal_ = QColor("#5B616B");
     color_active_ = QColor("#1478E8");
 
     animation_timer_ = new QTimer(this);

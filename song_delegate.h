@@ -9,7 +9,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 struct Song;
 
-// 标记正在播放的歌曲节点，由 song_delegate 绘制底色和左侧竖条。
+// 标记正在播放的歌曲节点，由 song_delegate 绘制底色并加粗文字。
 constexpr int kPlayingRole = Qt::UserRole + 1;
 // 歌曲的搜索文本，见 song_search_text。
 constexpr int kSearchTextRole = Qt::UserRole + 2;

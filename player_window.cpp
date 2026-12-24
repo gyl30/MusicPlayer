@@ -19,6 +19,7 @@
 #include <QPainterPath>
 #include <limits>
 
+#include "default_cover.h"
 #include "volumemeter.h"
 #include "player_window.h"
 #include "playlist_window.h"
@@ -31,8 +32,10 @@ namespace
 {
 // 播放区窄于该宽度时，封面右侧放不下整行按钮，改用紧凑模式：按钮在封面下方单独一行。
 constexpr int kCompactWidth = 500;
-constexpr int kCoverSize = 152;
+constexpr int kCoverSize = 160;
 constexpr int kCompactCoverSize = 104;
+// 与样式表中 #coverArtLabel 的圆角一致。
+constexpr int kCoverRadius = 12;
 // 紧凑模式的尺寸保证窗口最窄（340 像素）时播放键仍能居中。
 constexpr int kControlSpacing = 6;
 constexpr int kCompactControlSpacing = 2;
@@ -128,6 +131,7 @@ void player_window::restore_idle_state(const QString& file_path, qint64 position
 
     duration_label_->setText(format_duration_ms(safe_duration_ms));
     set_time_text(format_position_ms(safe_position_ms));
+    cover_file_path_ = file_path;
     controller_->load_track_info(file_path);
 }
 
@@ -395,8 +399,8 @@ void player_window::update_volume_button()
 
 void player_window::on_playback_started(const QString& file_path, const QString& file_name)
 {
-    (void)file_path;
     reset_ui();
+    cover_file_path_ = file_path;
     is_paused_ = false;
     play_pause_button_->setIcon(themed_icon(":/icons/pause.svg"));
     set_track_title(QFileInfo(file_name).completeBaseName());
@@ -406,19 +410,10 @@ void player_window::on_playback_started(const QString& file_path, const QString&
 
 void player_window::on_cover_art_updated(const QByteArray& image_data)
 {
-    if (image_data.isEmpty())
-    {
-        clear_cover_art();
-        return;
-    }
-
-    if (!cover_pixmap_.loadFromData(image_data))
-    {
-        clear_cover_art();
-        return;
-    }
+    if (!cover_pixmap_.loadFromData(image_data)) cover_pixmap_ = QPixmap::fromImage(default_cover(cover_file_path_));
 
     refresh_cover_art();
+    emit cover_changed(cover_pixmap_.toImage());
 }
 
 void player_window::on_playback_mode_clicked()
@@ -529,6 +524,7 @@ void player_window::clear_cover_art()
 {
     cover_pixmap_ = QPixmap();
     refresh_cover_art();
+    emit cover_changed({});
 }
 
 void player_window::refresh_cover_art()
@@ -546,7 +542,7 @@ void player_window::refresh_cover_art()
     QPainter painter(&result);
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath clip;
-    clip.addRoundedRect(QRectF(QPointF(), QSizeF(cover_art_label_->size())), 10, 10);
+    clip.addRoundedRect(QRectF(QPointF(), QSizeF(cover_art_label_->size())), kCoverRadius, kCoverRadius);
     painter.setClipPath(clip);
     const QPixmap scaled = cover_pixmap_.scaled(result.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
     painter.drawPixmap(QRectF(QPointF(), QSizeF(cover_art_label_->size())), scaled,

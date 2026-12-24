@@ -10,6 +10,9 @@
 
 // 歌名与歌手之间的间距。
 constexpr int kArtistSpacing = 10;
+// 行色块距列表左右边缘的距离和圆角。
+constexpr int kRowInset = 4;
+constexpr int kRowRadius = 8;
 // 分列显示时，列与列之间的间距。
 constexpr int kColumnSpacing = 16;
 
@@ -37,35 +40,38 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
 {
     painter->save();
     const bool dark = qApp->property("darkMode").toBool();
-    const QColor accent(dark ? "#74B6FF" : "#0D5DBC");
+    const QColor accent(dark ? "#8CC3FF" : "#0D5DBC");
     const bool song = layout_ == rows::all_songs || index.parent().isValid();
     const bool first_column = index.column() == 0;
     const bool playing = song && index.siblingAtColumn(0).data(kPlayingRole).toBool();
     const bool selected = option.state & QStyle::State_Selected;
     const bool hovered = option.state & QStyle::State_MouseOver;
 
-    // 首列连同左侧缩进区一起绘制，整行只有一种底色。
+    // 整行画成一个圆角色块，每一列只画落在自己范围内的部分；首列连同左侧缩进区一起绘制。
     QRect row = option.rect;
     if (first_column) row.setLeft(0);
-    if (selected)
-        painter->fillRect(row, QColor(dark ? "#30445F" : "#D5E1F0"));
-    else if (playing)
-        painter->fillRect(row, QColor(dark ? "#1F3A58" : "#E4F0FF"));
-    else if (hovered)
-        painter->fillRect(row, QColor(dark ? "#223042" : "#EEF3FA"));
-    if (song)
-    {
-        painter->setPen(QColor(dark ? "#3B4C61" : "#E8EDF5"));
-        painter->drawLine(row.bottomLeft(), row.bottomRight());
-    }
-    // 不用 setAllColumnsShowFocus：Fusion 会在整行上叠加自己的渐变和边框。
     const auto* view = qobject_cast<const QTreeWidget*>(option.widget);
-    if (view != nullptr && view->hasFocus() && view->currentIndex().siblingAtColumn(index.column()) == index)
+    const int row_width = view != nullptr ? view->viewport()->width() : row.right() + 1;
+    // 不用 setAllColumnsShowFocus：Fusion 会在整行上叠加自己的渐变和边框。
+    const bool current = view != nullptr && view->hasFocus() && view->currentIndex().siblingAtColumn(index.column()) == index;
+    // 选中的行已有底色，只在用键盘操作时再加焦点框。
+    const bool focus_ring = current && (!selected || (option.state & QStyle::State_KeyboardFocusChange));
+    if (selected || playing || hovered || focus_ring)
     {
-        painter->setPen(accent);
-        painter->drawLine(row.bottomLeft(), row.bottomRight());
+        QColor fill(Qt::transparent);
+        if (playing)
+            fill = selected ? QColor(dark ? "#25425F" : "#CFE2FA") : QColor(dark ? "#1E3348" : "#E3EEFC");
+        else if (selected)
+            fill = QColor(dark ? "#2F3238" : "#E6E8EC");
+        else if (hovered)
+            fill = QColor(dark ? "#25272B" : "#EFF0F3");
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setClipRect(row);
+        painter->setPen(focus_ring ? QPen(accent) : QPen(Qt::NoPen));
+        painter->setBrush(fill);
+        painter->drawRoundedRect(QRectF(kRowInset + 0.5, row.top() + 1.5, row_width - 2 * kRowInset - 1, row.height() - 3), kRowRadius, kRowRadius);
+        painter->setClipping(false);
     }
-    if (playing && first_column) painter->fillRect(QRect(row.topLeft(), QSize(3, row.height())), accent);
 
     QRect text = option.rect.adjusted(4, 0, -12, 0);
     if (first_column) text.setLeft(layout_ == rows::all_songs ? 10 : song ? kGroupArrowWidth + kNestedSongIndent : kGroupArrowWidth);
@@ -84,14 +90,14 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const QFontMetrics regular(font);
     // 按垂直居中绘制时，中文后备字体会改变行高，时长与歌名会错开；改为整行共用由主字体决定的基线。
     const int baseline = text.top() + (text.height() - regular.height()) / 2 + regular.ascent();
-    const QColor secondary(dark ? "#A2B2C7" : "#526279");
+    const QColor secondary(dark ? "#AEB3BB" : "#5B616B");
     QFont main_font = font;
     main_font.setBold(playing || !song);
     const QFontMetrics metrics(main_font);
     const QString main_text = metrics.elidedText(index.data().toString(), Qt::ElideRight, title_width);
     const int main_width = metrics.horizontalAdvance(main_text);
     painter->setFont(main_font);
-    painter->setPen(playing ? accent : song && first_column ? QColor(dark ? "#E6EDF7" : "#26364E") : secondary);
+    painter->setPen(playing ? accent : song && first_column ? QColor(dark ? "#F1F2F4" : "#1D1F23") : secondary);
     painter->drawText(first_column ? text.left() : text.left() + text.width() - main_width, baseline, main_text);
 
     if (song && first_column)

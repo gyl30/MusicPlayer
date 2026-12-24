@@ -2,6 +2,7 @@
 #define PLAYER_WINDOW_H
 
 #include <QWidget>
+#include <QImage>
 #include <QMap>
 #include <QByteArray>
 #include <QPixmap>
@@ -39,6 +40,8 @@ class player_window : public QWidget
     void restore_idle_state(const QString& file_path, qint64 position_ms, qint64 duration_ms = 0);
 
    signals:
+    // 没有歌曲或还在读取封面时图片为空。
+    void cover_changed(const QImage& cover);
     void next_requested();
     void previous_requested();
     void playback_mode_changed(playback_mode new_mode);
@@ -111,6 +114,8 @@ class player_window : public QWidget
     QPushButton* volume_button_ = nullptr;
     // 最近一次非零音量，取消静音时恢复。
     int unmuted_volume_ = 80;
+    // 当前歌曲的路径，决定默认封面的样式。
+    QString cover_file_path_;
     QPixmap cover_pixmap_;
     QLabel* cover_art_label_ = nullptr;
     scrolling_text_label* track_title_label_ = nullptr;
