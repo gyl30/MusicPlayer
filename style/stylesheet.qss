@@ -22,7 +22,7 @@ QPushButton:disabled { color: #8895A7; background: #EDF1F7; border-color: #E5EBF
 #timeLabel { color: #526279; font-size: 10pt; }
 #coverArtLabel { background: #E5EBF4; border: none; }
 #controlsContainer { background: transparent; }
-#controlsContainer QPushButton { min-width: 30px; max-width: 30px; min-height: 34px; max-height: 34px; padding: 0; border-color: transparent; background: transparent; }
+#controlsContainer QPushButton { min-width: 26px; max-width: 26px; min-height: 34px; max-height: 34px; padding: 0; border-color: transparent; background: transparent; }
 #controlsContainer QPushButton:hover { background: #E4F0FF; }
 #controlsContainer QPushButton:focus { border-color: #1478E8; }
 #controlsContainer #playPauseButton { min-width: 38px; max-width: 38px; min-height: 38px; max-height: 38px; padding: 2px; border: 2px solid transparent; background: #1478E8; border-radius: 23px; qproperty-iconSize: 24px 24px; }
@@ -53,6 +53,7 @@ QLineEdit { background: #FFFFFF; color: #26364E; border: 1px solid #BCCADD; bord
 QLineEdit:focus { border-color: #1478E8; }
 
 #durationLabel, #artistLabel, #listEmptyHintText { color: #526279; }
+#artistLabel[error="true"] { color: #A23931; }
 
 #coverArtLabel { border-radius: 10px; }
 #albumLabel { color: #526279; font-size: 9pt; }
@@ -60,7 +61,7 @@ QLineEdit:focus { border-color: #1478E8; }
 #playerView[compact="false"] #artistLabel { font-size: 12pt; }
 #playerView[compact="false"] #albumLabel { font-size: 10pt; }
 #playerView[compact="false"] #controlsContainer #playPauseButton { min-width: 48px; max-width: 48px; min-height: 48px; max-height: 48px; border-radius: 28px; qproperty-iconSize: 28px 28px; }
-#playerView[compact="false"] #controlsContainer QPushButton { qproperty-iconSize: 22px 22px; }
+#playerView[compact="false"] #controlsContainer QPushButton { min-width: 30px; max-width: 30px; qproperty-iconSize: 22px 22px; }
 
 #searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed { background: #CFDFF4; }
 #searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled { background: #EDF1F7; }

@@ -12,6 +12,7 @@ class QSlider;
 class QLabel;
 class QPushButton;
 class QEvent;
+class QHBoxLayout;
 class volume_meter;
 class scrolling_text_label;
 class playback_controller;
@@ -33,7 +34,7 @@ class player_window : public QWidget
     explicit player_window(playback_controller* controller, playlist_window* main_wnd);
     ~player_window() override;
     void set_playback_mode(playback_mode mode);
-    void restore_idle_state(const QString& title, qint64 position_ms, qint64 duration_ms = 0);
+    void restore_idle_state(const QString& file_path, qint64 position_ms, qint64 duration_ms = 0);
 
    signals:
     void next_requested();
@@ -46,7 +47,7 @@ class player_window : public QWidget
     void update_track_info(qint64 duration_ms);
     void on_playback_started(const QString& file_path, const QString& file_name);
     void update_progress(qint64 current_ms, qint64 total_ms);
-    void handle_playback_error(const QString& error_message);
+    void handle_playback_error(const QString& error_message, const QString& detail);
     void on_metadata_updated(const QMap<QString, QString>& metadata);
     void on_cover_art_updated(const QByteArray& image_data);
     void on_playback_stopped();
@@ -65,6 +66,7 @@ class player_window : public QWidget
     void on_prev_clicked();
     void on_stop_clicked();
     void on_volume_changed(int value);
+    void on_mute_clicked();
     void on_playback_mode_clicked();
 
    private:
@@ -74,6 +76,9 @@ class player_window : public QWidget
     void reset_ui();
     void set_time_text(const QString& text);
     void set_track_title(const QString& title);
+    // 歌手一行也用来显示播放错误，error 为真时使用醒目的颜色。
+    void set_artist_text(const QString& text, const QString& tool_tip = {}, bool error = false);
+    void update_volume_button();
     void clear_cover_art();
     void refresh_cover_art();
 
@@ -94,7 +99,10 @@ class player_window : public QWidget
     QLabel* duration_label_ = nullptr;
     QLabel* artist_label_ = nullptr;
     QLabel* album_label_ = nullptr;
-    QLabel* volume_icon_ = nullptr;
+    QHBoxLayout* controls_layout_ = nullptr;
+    QPushButton* volume_button_ = nullptr;
+    // 最近一次非零音量，取消静音时恢复。
+    int unmuted_volume_ = 80;
     QPixmap cover_pixmap_;
     QLabel* cover_art_label_ = nullptr;
     scrolling_text_label* track_title_label_ = nullptr;

@@ -34,7 +34,8 @@ class audio_decoder : public QObject
     bool is_aborted() const { return abort_request_.load(); }
 
    public slots:
-    void start_decoding(qint64 session_id, const QString& file);
+    // info_only 为真时只读取标签、封面和歌词，不解码，也不报告错误。
+    void start_decoding(qint64 session_id, const QString& file, bool info_only = false);
     void resume_decoding();
     void pause_decoding();
     void shutdown();
@@ -44,7 +45,7 @@ class audio_decoder : public QObject
     void duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
     void packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void seek_finished(qint64 session_id, qint64 actual_seek_ms);
-    void decoding_error(qint64 session_id, const QString& error_message);
+    void decoding_error(qint64 session_id, const QString& error_message, const QString& detail = {});
     void metadata_ready(qint64 session_id, const QMap<QString, QString>& metadata);
     void cover_art_ready(qint64 session_id, const QByteArray& image_data);
     void lyrics_ready(qint64 session_id, const QList<LyricLine>& lyrics);
@@ -63,6 +64,7 @@ class audio_decoder : public QObject
    private:
     QString file_path_;
     qint64 session_id_ = 0;
+    bool info_only_ = false;
 
     std::thread worker_thread_;
     std::mutex state_mutex_;

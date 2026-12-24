@@ -3,7 +3,6 @@
 #include <QSlider>
 #include <QPushButton>
 #include <QLabel>
-#include <QTime>
 #include <QFileInfo>
 #include <QSettings>
 #include <QStyle>
@@ -12,6 +11,7 @@
 #include <QFontMetrics>
 #include <QEvent>
 #include <QColor>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QPainter>
@@ -23,7 +23,17 @@
 #include "playlist_window.h"
 #include "scrolling_text_label.h"
 #include "playback_controller.h"
+#include "song_delegate.h"
 #include "themed_icon.h"
+
+namespace
+{
+// 紧凑模式的尺寸保证窗口最窄（340 像素）时播放键仍能居中。
+constexpr int kControlSpacing = 6;
+constexpr int kCompactControlSpacing = 2;
+constexpr int kVolumeWidth = 80;
+constexpr int kCompactVolumeWidth = 40;
+}  // namespace
 
 player_window::player_window(playback_controller* controller, playlist_window* main_wnd)
     : QWidget(main_wnd), controller_(controller)
@@ -67,6 +77,13 @@ bool player_window::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
+    // 空格是窗口的播放快捷键，静音按钮获得焦点时改为触发按钮本身。
+    if (watched == volume_button_ && event->type() == QEvent::ShortcutOverride && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space)
+    {
+        event->accept();
+        return true;
+    }
+
     return QWidget::eventFilter(watched, event);
 }
 
@@ -83,11 +100,12 @@ void player_window::set_playback_mode(playback_mode mode)
     emit playback_mode_changed(current_mode_);
 }
 
-void player_window::restore_idle_state(const QString& title, qint64 position_ms, qint64 duration_ms)
+void player_window::restore_idle_state(const QString& file_path, qint64 position_ms, qint64 duration_ms)
 {
     is_paused_ = false;
     play_pause_button_->setIcon(themed_icon(":/icons/play.svg"));
-    set_track_title(title);
+    set_track_title(QFileInfo(file_path).completeBaseName());
+    set_artist_text("未知歌手");
 
     const qint64 safe_position_ms = qMax<qint64>(0, position_ms);
     const qint64 safe_duration_ms = qMax<qint64>(0, duration_ms);
@@ -103,11 +121,9 @@ void player_window::restore_idle_state(const QString& title, qint64 position_ms,
         progress_slider_->setValue(0);
     }
 
-    duration_label_->setText(safe_duration_ms > 0 ? QTime(0, 0).addMSecs(static_cast<int>(safe_duration_ms)).toString(safe_duration_ms >= 3600000 ? "hh:mm:ss" : "mm:ss") : "--:--");
-    const QTime restored_time = QTime(0, 0).addMSecs(static_cast<int>(safe_position_ms));
-    const QString format = safe_position_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
-    set_time_text(restored_time.toString(format));
-
+    duration_label_->setText(format_duration_ms(safe_duration_ms));
+    set_time_text(format_position_ms(safe_position_ms));
+    controller_->load_track_info(file_path);
 }
 
 void player_window::setup_ui()
@@ -157,7 +173,7 @@ void player_window::setup_ui()
     progress_slider_->installEventFilter(this);
     details->addWidget(progress_slider_);
     auto* times = new QHBoxLayout();
-    time_label_ = new QLabel("00:00", this);
+    time_label_ = new QLabel("0:00", this);
     time_label_->setObjectName("timeLabel");
     duration_label_ = new QLabel("--:--", this);
     duration_label_->setObjectName("durationLabel");
@@ -170,8 +186,12 @@ void player_window::setup_ui()
     controls->setObjectName("controlsContainer");
     auto* row = new QHBoxLayout(controls);
     row->setContentsMargins(0, 2, 0, 0);
-    row->setSpacing(3);
-    row->addStretch();
+    row->setSpacing(0);
+    // 左侧空白与右侧音量区平分剩余宽度，使播放键居中。
+    row->addStretch(1);
+    controls_layout_ = new QHBoxLayout();
+    controls_layout_->setSpacing(kCompactControlSpacing);
+    row->addLayout(controls_layout_);
     shuffle_button_ = new QPushButton(themed_icon(":/icons/repeat.svg"), "", controls);
     shuffle_button_->setObjectName("modeButton");
     prev_button_ = new QPushButton(themed_icon(":/icons/previous.svg"), "", controls);
@@ -179,6 +199,7 @@ void player_window::setup_ui()
     play_pause_button_->setObjectName("playPauseButton");
     next_button_ = new QPushButton(themed_icon(":/icons/next.svg"), "", controls);
     stop_button_ = new QPushButton(themed_icon(":/icons/stop.svg"), "", controls);
+    stop_button_->setObjectName("stopButton");
     stop_button_->setToolTip("停止");
     prev_button_->setToolTip("上一首");
     play_pause_button_->setToolTip("播放/暂停");
@@ -187,24 +208,28 @@ void player_window::setup_ui()
     for (auto* button : {shuffle_button_, prev_button_, play_pause_button_, next_button_, stop_button_})
     {
         button->setAccessibleName(button->toolTip());
-        row->addWidget(button);
-        if (button != stop_button_) row->addStretch();
+        controls_layout_->addWidget(button);
     }
-    row->addStretch();
-    volume_icon_ = new QLabel(controls);
-    volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(QSize(14, 14), devicePixelRatioF()));
-    volume_icon_->setToolTip("音量");
-    row->addWidget(volume_icon_);
+    auto* volume_row = new QHBoxLayout();
+    volume_row->setSpacing(2);
+    volume_row->addStretch();
+    volume_button_ = new QPushButton(controls);
+    volume_button_->setObjectName("volumeButton");
+    volume_button_->installEventFilter(this);
+    volume_row->addWidget(volume_button_);
     volume_meter_ = new volume_meter(controls);
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, 100);
     QSettings settings("MusicPlayer", "MusicPlayer");
     volume_meter_->setValue(qBound(0, settings.value("playback/volume", 80).toInt(), 100));
-    volume_meter_->setFixedSize(44, 24);
+    unmuted_volume_ = volume_meter_->value() > 0 ? volume_meter_->value() : qBound(1, settings.value("playback/unmutedVolume", 80).toInt(), 100);
+    update_volume_button();
+    volume_meter_->setFixedSize(kCompactVolumeWidth, 24);
     volume_meter_->setOrientation(Qt::Horizontal);
     volume_meter_->setAccessibleName("音量");
     volume_meter_->setToolTip("音量：方向键或滚轮调整，Home 静音，End 最大");
-    row->addWidget(volume_meter_);
+    volume_row->addWidget(volume_meter_);
+    row->addLayout(volume_row, 1);
     root->addWidget(controls);
 }
 
@@ -215,11 +240,7 @@ void player_window::setup_connections()
     connect(progress_slider_,
             &QSlider::sliderMoved,
             this,
-            [this](int position_ms)
-            {
-                const QString format = progress_slider_->maximum() >= 3600000 ? "hh:mm:ss" : "mm:ss";
-                set_time_text(QTime(0, 0).addMSecs(position_ms).toString(format));
-            });
+            [this](int position_ms) { set_time_text(format_position_ms(position_ms)); });
 
     connect(play_pause_button_, &QPushButton::clicked, this, &player_window::on_play_pause_clicked);
     connect(next_button_, &QPushButton::clicked, this, &player_window::on_next_clicked);
@@ -227,6 +248,7 @@ void player_window::setup_connections()
     connect(stop_button_, &QPushButton::clicked, this, &player_window::on_stop_clicked);
     connect(shuffle_button_, &QPushButton::clicked, this, &player_window::on_playback_mode_clicked);
     connect(volume_meter_, &volume_meter::value_changed, this, &player_window::on_volume_changed);
+    connect(volume_button_, &QPushButton::clicked, this, &player_window::on_mute_clicked);
 
     connect(controller_, &playback_controller::track_info_ready, this, &player_window::update_track_info);
     connect(controller_, &playback_controller::playback_started, this, &player_window::on_playback_started);
@@ -240,15 +262,15 @@ void player_window::setup_connections()
                 const qint64 slider_min = static_cast<qint64>(progress_slider_->minimum());
                 const qint64 slider_max = static_cast<qint64>(progress_slider_->maximum());
                 progress_slider_->setValue(static_cast<int>(qBound<qint64>(slider_min, safe_actual_ms, slider_max)));
-                const qint64 total_ms = progress_slider_->maximum();
-                const QTime current_time = QTime(0, 0).addMSecs(static_cast<int>(safe_actual_ms));
-                const QString format = total_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
-                set_time_text(current_time.toString(format));
+                set_time_text(format_position_ms(safe_actual_ms));
             });
     connect(controller_, &playback_controller::playback_error, this, &player_window::handle_playback_error);
     connect(controller_, &playback_controller::file_unavailable, this, [this](const QString& file_path)
     {
-        handle_playback_error(QString("音乐文件不存在或无法访问：%1").arg(QFileInfo(file_path).fileName()));
+        // 文件不可用时不会发出 playback_started，界面上还是上一首。
+        reset_ui();
+        set_track_title(QFileInfo(file_path).completeBaseName());
+        handle_playback_error("音乐文件不存在或无法访问", file_path);
     });
     connect(controller_, &playback_controller::metadata_ready, this, &player_window::on_metadata_updated);
     connect(controller_, &playback_controller::cover_art_ready, this, &player_window::on_cover_art_updated);
@@ -264,10 +286,9 @@ void player_window::reset_ui()
     play_pause_button_->setIcon(themed_icon(":/icons/play.svg"));
     clear_cover_art();
     set_track_title("欢迎使用");
-    set_time_text("00:00");
+    set_time_text("0:00");
     duration_label_->setText("--:--");
-    artist_label_->setText("本地音乐");
-    artist_label_->setToolTip({});
+    set_artist_text("本地音乐");
     album_label_->clear();
     album_label_->setToolTip({});
     progress_slider_->setRange(0, 100);
@@ -307,8 +328,29 @@ void player_window::on_volume_changed(int value)
 {
     QSettings settings("MusicPlayer", "MusicPlayer");
     settings.setValue("playback/volume", value);
+    // 拖到 0 途中经过的音量不算静音前的音量。
+    if (value > 0 && !volume_meter_->is_dragging())
+    {
+        unmuted_volume_ = value;
+        settings.setValue("playback/unmutedVolume", value);
+    }
 
     controller_->set_volume(value);
+    update_volume_button();
+}
+
+void player_window::on_mute_clicked()
+{
+    volume_meter_->setValue(volume_meter_->value() > 0 ? 0 : unmuted_volume_);
+    on_volume_changed(volume_meter_->value());
+}
+
+void player_window::update_volume_button()
+{
+    const bool muted = volume_meter_->value() == 0;
+    volume_button_->setIcon(themed_icon(muted ? ":/icons/volume-muted.svg" : ":/icons/volume.svg"));
+    volume_button_->setToolTip(muted ? "取消静音" : "静音");
+    volume_button_->setAccessibleName(volume_button_->toolTip());
 }
 
 void player_window::on_playback_started(const QString& file_path, const QString& file_name)
@@ -318,6 +360,7 @@ void player_window::on_playback_started(const QString& file_path, const QString&
     is_paused_ = false;
     play_pause_button_->setIcon(themed_icon(":/icons/pause.svg"));
     set_track_title(QFileInfo(file_name).completeBaseName());
+    set_artist_text("未知歌手");
     setWindowTitle(file_name);
 }
 
@@ -385,14 +428,13 @@ void player_window::update_playback_mode_button_style()
 
 void player_window::update_track_info(qint64 duration_ms)
 {
-    duration_label_->setText(duration_ms > 0 ? QTime(0, 0).addMSecs(static_cast<int>(duration_ms)).toString(duration_ms >= 3600000 ? "hh:mm:ss" : "mm:ss") : "--:--");
+    duration_label_->setText(format_duration_ms(duration_ms));
     progress_slider_->setRange(0, qMax(1, static_cast<int>(duration_ms)));
     progress_slider_->setValue(0);
-    QString format = duration_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
-    set_time_text(QTime(0, 0).toString(format));
+    set_time_text(format_position_ms(0));
 }
 
-void player_window::update_progress(qint64 current_ms, qint64 total_ms)
+void player_window::update_progress(qint64 current_ms, qint64 /*total_ms*/)
 {
     // 拖动进度条时显示拖动目标时间。
     if (is_slider_pressed_)
@@ -400,21 +442,22 @@ void player_window::update_progress(qint64 current_ms, qint64 total_ms)
         return;
     }
     progress_slider_->setValue(static_cast<int>(current_ms));
-    QTime current_time = QTime(0, 0).addMSecs(static_cast<int>(current_ms));
-    QString format = total_ms >= 3600000 ? "hh:mm:ss" : "mm:ss";
-    set_time_text(current_time.toString(format));
-
-
+    set_time_text(format_position_ms(current_ms));
 }
 
-void player_window::handle_playback_error(const QString& error_message) { set_track_title(QString("错误: %1").arg(error_message)); }
+void player_window::handle_playback_error(const QString& error_message, const QString& detail)
+{
+    // 出错后播放已停止。
+    is_paused_ = false;
+    play_pause_button_->setIcon(themed_icon(":/icons/play.svg"));
+    set_artist_text(error_message, detail.isEmpty() ? error_message : error_message + "\n" + detail, true);
+}
 
 void player_window::on_metadata_updated(const QMap<QString, QString>& metadata)
 {
     QString title = metadata.value("title");
     QString artist = metadata.value("artist");
-    artist_label_->setText(artist.isEmpty() ? "未知歌手" : artist);
-    artist_label_->setToolTip(artist);
+    set_artist_text(artist.isEmpty() ? "未知歌手" : artist, artist);
     QStringList extra;
     if (!metadata.value("album").isEmpty()) extra << metadata.value("album");
     if (!metadata.value("date").isEmpty()) extra << metadata.value("date");
@@ -427,6 +470,18 @@ void player_window::set_track_title(const QString& title)
 {
     track_title_label_->setToolTip(title);
     track_title_label_->setText(title);
+}
+
+void player_window::set_artist_text(const QString& text, const QString& tool_tip, bool error)
+{
+    artist_label_->setText(text);
+    artist_label_->setToolTip(tool_tip);
+    if (artist_label_->property("error").toBool() != error)
+    {
+        artist_label_->setProperty("error", error);
+        artist_label_->style()->unpolish(artist_label_);
+        artist_label_->style()->polish(artist_label_);
+    }
 }
 
 void player_window::clear_cover_art()
@@ -463,10 +518,9 @@ void player_window::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
     // 标签上的图标是固定位图，主题切换后按新主题重新生成。
-    if (event->type() == QEvent::StyleChange && volume_icon_ != nullptr)
+    if (event->type() == QEvent::StyleChange && cover_art_label_ != nullptr && cover_pixmap_.isNull())
     {
-        volume_icon_->setPixmap(themed_icon(":/icons/volume.svg").pixmap(QSize(14, 14), devicePixelRatioF()));
-        if (cover_pixmap_.isNull()) refresh_cover_art();
+        refresh_cover_art();
     }
 }
 
@@ -482,6 +536,14 @@ void player_window::resizeEvent(QResizeEvent* event)
             child->style()->unpolish(child);
             child->style()->polish(child);
         }
+        controls_layout_->setSpacing(compact ? kCompactControlSpacing : kControlSpacing);
+        volume_meter_->setFixedWidth(compact ? kCompactVolumeWidth : kVolumeWidth);
+    }
+    // 中文使用的后备字体行高更大，固定高度后切换歌曲或显示错误时布局不会跳动。
+    for (auto* label : {artist_label_, album_label_})
+    {
+        label->ensurePolished();
+        label->setFixedHeight(label->fontMetrics().size(Qt::TextSingleLine, "中g").height());
     }
     const int side = compact ? 104 : 144;
     if (cover_art_label_->width() != side)

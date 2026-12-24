@@ -28,6 +28,8 @@ class playback_controller : public QObject
 
    public slots:
     void play_file(const QString& file_path, qint64 start_position_ms = 0);
+    // 在后台读取歌曲的标签、封面和歌词，不播放；播放其他歌曲或停止后结果作废。
+    void load_track_info(const QString& file_path);
     void seek(qint64 position_ms);
     void stop();
     void pause_resume();
@@ -37,7 +39,8 @@ class playback_controller : public QObject
     void track_info_ready(qint64 duration_ms);
     void progress_updated(qint64 current_ms, qint64 total_ms);
     void playback_finished();
-    void playback_error(const QString& error_message);
+    // detail 是底层库给出的英文说明，可能为空。
+    void playback_error(const QString& error_message, const QString& detail);
     void file_unavailable(const QString& file_path);
     void seek_finished(bool success);
     void playback_started(const QString& file_path, const QString& file_name);
@@ -63,7 +66,7 @@ class playback_controller : public QObject
     void cleanup_player();
     void resume_decoding(qint64 session_id);
     // source 是出错的组件名，只用于日志。
-    void fail_session(const char* source, qint64 session_id, const QString& error_message);
+    void fail_session(const char* source, qint64 session_id, const QString& error_message, const QString& detail);
 
     QThread* decoder_thread_ = nullptr;
     audio_decoder* decoder_ = nullptr;

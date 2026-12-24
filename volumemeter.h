@@ -27,12 +27,16 @@ class volume_meter : public QProgressBar
         update();
     }
 
+    [[nodiscard]] bool is_dragging() const { return dragging_; }
+
    signals:
+    // 拖动结束时会以最终值再发送一次。
     void value_changed(int value);
 
    protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -40,6 +44,7 @@ class volume_meter : public QProgressBar
 
    private:
     void setValueFromPosition(const QPoint& pos);
+    bool dragging_ = false;
     QColor bar_color_;
     QColor track_color_{"#D4DEEA"};
 };

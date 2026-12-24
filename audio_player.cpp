@@ -117,7 +117,7 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
                   desired_spec.freq,
                   desired_spec.channels,
                   SDL_GetError());
-        emit playback_error(session_id_, QString("打开音频设备失败 %1").arg(SDL_GetError()));
+        emit playback_error(session_id_, QStringLiteral("打开音频设备失败"), QString::fromUtf8(SDL_GetError()));
         return;
     }
     LOG_INFO("音频设备已打开 session {} driver {} device {} sample_rate {} channels {} format {:#x} buffer_bytes {}",

@@ -21,7 +21,7 @@ playback_controller::playback_controller(QObject* parent) : QObject(parent)
     connect(decoder_, &audio_decoder::duration_ready, this, &playback_controller::on_duration_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::seek_finished, this, &playback_controller::on_decoder_seek_finished, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::decoding_error, this,
-            [this](qint64 session_id, const QString& message) { fail_session("解码器", session_id, message); }, Qt::QueuedConnection);
+            [this](qint64 session_id, const QString& message, const QString& detail) { fail_session("解码器", session_id, message, detail); }, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::metadata_ready, this, &playback_controller::on_metadata_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::cover_art_ready, this, &playback_controller::on_cover_art_ready, Qt::QueuedConnection);
     connect(decoder_, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
@@ -61,6 +61,19 @@ void playback_controller::play_file(const QString& file_path, qint64 start_posit
                               Qt::QueuedConnection,
                               Q_ARG(qint64, current_session_id_),
                               Q_ARG(QString, file_path));
+}
+
+void playback_controller::load_track_info(const QString& file_path)
+{
+    stop();
+    current_session_id_ = ++session_id_counter_;
+    LOG_DEBUG("读取歌曲信息 session {} file {}", current_session_id_, file_path.toStdString());
+    QMetaObject::invokeMethod(decoder_,
+                              "start_decoding",
+                              Qt::QueuedConnection,
+                              Q_ARG(qint64, current_session_id_),
+                              Q_ARG(QString, file_path),
+                              Q_ARG(bool, true));
 }
 
 void playback_controller::stop()
@@ -172,7 +185,7 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
     connect(player_, &audio_player::playback_finished, this, &playback_controller::on_playback_completed, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_ready, this, &playback_controller::on_player_ready, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_error, this,
-            [this](qint64 session_id, const QString& message) { fail_session("播放器", session_id, message); }, Qt::QueuedConnection);
+            [this](qint64 session_id, const QString& message, const QString& detail) { fail_session("播放器", session_id, message, detail); }, Qt::QueuedConnection);
     connect(player_, &audio_player::seek_handled, this, &playback_controller::on_player_seek_handled, Qt::QueuedConnection);
     connect(player_, &audio_player::buffer_level_low, this, &playback_controller::on_buffer_level_low, Qt::QueuedConnection);
     // pause_decoding 只修改互斥保护的状态，必须在生产下一包前施加背压。
@@ -218,14 +231,14 @@ void playback_controller::resume_decoding(qint64 session_id)
     QMetaObject::invokeMethod(decoder_, "resume_decoding", Qt::QueuedConnection);
 }
 
-void playback_controller::fail_session(const char* source, qint64 session_id, const QString& error_message)
+void playback_controller::fail_session(const char* source, qint64 session_id, const QString& error_message, const QString& detail)
 {
     if (session_id != current_session_id_)
     {
         return;
     }
-    LOG_ERROR("{}错误 session {} error {}", source, session_id, error_message.toStdString());
-    emit playback_error(error_message);
+    LOG_ERROR("{}错误 session {} error {} detail {}", source, session_id, error_message.toStdString(), detail.toStdString());
+    emit playback_error(error_message, detail);
     stop();
 }
 

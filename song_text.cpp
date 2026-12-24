@@ -1,0 +1,65 @@
+#include <QCollator>
+#include <QFileInfo>
+#include <algorithm>
+#include <numeric>
+
+#include "song_text.h"
+
+QString normalize_display_text(const QString& text)
+{
+    QString display_text = text.trimmed();
+    display_text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+    display_text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+    display_text.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+    display_text.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+    return display_text;
+}
+
+QString song_display_title(const Song& song)
+{
+    // 标签中可能有换行，列表只显示一行。
+    const QString title = normalize_display_text(song.title).simplified();
+    if (!title.isEmpty()) return title;
+    const QString base_name = normalize_display_text(QFileInfo(song.file_name).completeBaseName());
+    return base_name.isEmpty() ? song.file_name : base_name;
+}
+
+QString song_display_artist(const Song& song) { return normalize_display_text(song.artist).simplified(); }
+
+QString song_search_text(const Song& song)
+{
+    return normalize_display_text(QStringList{song.file_name, song.title, song.artist, song.album}.join('\n'));
+}
+
+QStringList song_tooltip_lines(const Song& song)
+{
+    QStringList lines{song.file_path};
+    if (!song.title.isEmpty()) lines.append(QString("标题：%1").arg(song.title));
+    if (!song.artist.isEmpty()) lines.append(QString("歌手：%1").arg(song.artist));
+    if (!song.album.isEmpty()) lines.append(QString("专辑：%1").arg(song.album));
+    return lines;
+}
+
+QList<qsizetype> sorted_song_order(const QList<Song>& songs)
+{
+    // 歌名和歌手由标签整理得到，先算好再比较。
+    QStringList titles;
+    QStringList artists;
+    for (const Song& song : songs)
+    {
+        titles.append(song_display_title(song));
+        artists.append(song_display_artist(song));
+    }
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    QList<qsizetype> order(songs.size());
+    std::iota(order.begin(), order.end(), qsizetype{0});
+    std::stable_sort(order.begin(), order.end(), [&](qsizetype left, qsizetype right)
+    {
+        if (const int result = collator.compare(titles[left], titles[right]); result != 0) return result < 0;
+        if (const int result = collator.compare(artists[left], artists[right]); result != 0) return result < 0;
+        return collator.compare(songs[left].file_name, songs[right].file_name) < 0;
+    });
+    return order;
+}

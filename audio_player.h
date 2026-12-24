@@ -26,7 +26,7 @@ class audio_player : public QObject
     void progress_update(qint64 session_id, qint64 current_ms);
     void playback_finished(qint64 session_id);
     void playback_ready(qint64 session_id);
-    void playback_error(qint64 session_id, const QString& error_message);
+    void playback_error(qint64 session_id, const QString& error_message, const QString& detail);
     void seek_handled(qint64 session_id);
     void buffer_level_low(qint64 session_id);
     void buffer_level_high(qint64 session_id);

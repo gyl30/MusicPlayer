@@ -39,8 +39,8 @@ class playlist_manager : public QObject
     void playlist_removed(qint64 playlist_id);
     void playlist_renamed(qint64 playlist_id);
     void songs_changed_in_playlist(qint64 playlist_id);
-    // 后台扫描写入了时长和标签的歌曲及其时长。
-    void songs_scanned(const QMap<QString, qint64>& durations);
+    // 后台扫描写入了时长和标签的歌曲，以文件路径为键。
+    void songs_scanned(const QMap<QString, scanned_song>& results);
     void library_changed();
 
    private:

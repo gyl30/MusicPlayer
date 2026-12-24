@@ -92,12 +92,13 @@ void audio_decoder::shutdown()
     close_audio_context();
 }
 
-void audio_decoder::start_decoding(qint64 session_id, const QString& file)
+void audio_decoder::start_decoding(qint64 session_id, const QString& file, bool info_only)
 {
     shutdown();
 
     session_id_ = session_id;
     file_path_ = file;
+    info_only_ = info_only;
     is_running_ = true;
     abort_request_ = false;
     is_paused_ = true;
@@ -157,7 +158,12 @@ void audio_decoder::seek(qint64 session_id, qint64 position_ms)
 
 void audio_decoder::decoding_loop()
 {
-    if (!open_audio_context(file_path_))
+    const bool opened = open_audio_context(file_path_);
+    if (info_only_)
+    {
+        return;
+    }
+    if (!opened)
     {
         emit decoding_error(session_id_, QStringLiteral("无法打开音频文件"));
         return;
@@ -260,7 +266,7 @@ void audio_decoder::decoding_loop()
             // 个别坏帧可以跳过，但没有一帧能播放时必须报错，否则只是静默结束。
             if (!has_output && decode_error < 0)
             {
-                emit decoding_error(session_id_, QString("音频解码失败：%1").arg(QString::fromStdString(ffmpeg_error_string(decode_error))));
+                emit decoding_error(session_id_, QStringLiteral("音频解码失败"), QString::fromStdString(ffmpeg_error_string(decode_error)));
                 break;
             }
 
@@ -294,7 +300,7 @@ void audio_decoder::decoding_loop()
             {
                 break;
             }
-            emit decoding_error(session_id_, QString("读取音频数据失败：%1").arg(QString::fromStdString(ffmpeg_error_string(read_ret))));
+            emit decoding_error(session_id_, QStringLiteral("读取音频数据失败"), QString::fromStdString(ffmpeg_error_string(read_ret)));
             break;
         }
 
@@ -370,6 +376,10 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     time_base_ = audio_stream->time_base;
 
     process_metadata_and_lyrics(format_ctx_->metadata, audio_stream->metadata);
+    if (info_only_)
+    {
+        return true;
+    }
 
     const AVCodec* codec = avcodec_find_decoder(audio_stream->codecpar->codec_id);
     if (codec == nullptr)

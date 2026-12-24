@@ -5,7 +5,11 @@
 #include <QWidget>
 
 #include "song_delegate.h"
+#include "song_text.h"
 #include "themed_icon.h"
+
+// 歌名与歌手之间的间距。
+constexpr int kArtistSpacing = 10;
 
 song_delegate::song_delegate(rows layout, QObject* parent)
     : QStyledItemDelegate(parent),
@@ -65,13 +69,32 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
 
     QFont font = option.font;
     font.setPointSize(option.widget != nullptr && option.widget->width() >= 460 ? 11 : 10);
-    font.setBold(playing || !song);
-    painter->setFont(font);
-    painter->setPen(playing ? accent
-                            : song && first_column ? QColor(dark ? "#E6EDF7" : "#26364E")
-                                                   : QColor(dark ? "#A2B2C7" : "#526279"));
-    painter->drawText(text, Qt::AlignVCenter | (index.column() == 1 ? Qt::AlignRight : Qt::AlignLeft),
-                      painter->fontMetrics().elidedText(index.data().toString(), Qt::ElideRight, text.width()));
+    const QFontMetrics regular(font);
+    // 按垂直居中绘制时，中文后备字体会改变行高，时长与歌名会错开；改为整行共用由主字体决定的基线。
+    const int baseline = text.top() + (text.height() - regular.height()) / 2 + regular.ascent();
+    const QColor secondary(dark ? "#A2B2C7" : "#526279");
+    QFont main_font = font;
+    main_font.setBold(playing || !song);
+    const QFontMetrics metrics(main_font);
+    const QString main_text = metrics.elidedText(index.data().toString(), Qt::ElideRight, text.width());
+    const int main_width = metrics.horizontalAdvance(main_text);
+    painter->setFont(main_font);
+    painter->setPen(playing ? accent : song && first_column ? QColor(dark ? "#E6EDF7" : "#26364E") : secondary);
+    painter->drawText(first_column ? text.left() : text.left() + text.width() - main_width, baseline, main_text);
+
+    const QString artist = song && first_column ? index.data(kArtistRole).toString() : QString();
+    if (!artist.isEmpty())
+    {
+        // 歌手只使用歌名剩下的宽度，连一个字都放不下时不显示。
+        const int artist_left = text.left() + main_width + kArtistSpacing;
+        const QString artist_text = regular.elidedText(artist, Qt::ElideRight, text.left() + text.width() - artist_left);
+        if (artist_text.size() > 1 || artist_text == artist)
+        {
+            painter->setFont(font);
+            painter->setPen(secondary);
+            painter->drawText(artist_left, baseline, artist_text);
+        }
+    }
     painter->restore();
 }
 
@@ -89,14 +112,16 @@ void update_duration_column_width(QTreeWidget* tree)
     tree->setColumnWidth(1, qMax(text_width + 24, 64));
 }
 
-QString normalize_display_text(const QString& text)
+void set_song_item_text(QTreeWidgetItem* item, const Song& song)
 {
-    QString display_text = text.trimmed();
-    display_text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
-    display_text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
-    display_text.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
-    display_text.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
-    return display_text;
+    item->setText(0, song_display_title(song));
+    item->setData(0, kArtistRole, song_display_artist(song));
+    item->setData(0, kSearchTextRole, song_search_text(song));
+}
+
+bool song_item_matches(const QTreeWidgetItem* item, const QString& keyword)
+{
+    return keyword.isEmpty() || item->data(0, kSearchTextRole).toString().contains(keyword, Qt::CaseInsensitive);
 }
 
 QString format_duration_ms(qint64 duration_ms)
@@ -105,8 +130,12 @@ QString format_duration_ms(qint64 duration_ms)
     {
         return QStringLiteral("--:--");
     }
+    return format_position_ms(duration_ms);
+}
 
-    const qint64 total_seconds = duration_ms / 1000;
+QString format_position_ms(qint64 position_ms)
+{
+    const qint64 total_seconds = qMax<qint64>(0, position_ms) / 1000;
     const qint64 hours = total_seconds / 3600;
     const qint64 minutes = (total_seconds % 3600) / 60;
     const qint64 seconds = total_seconds % 60;

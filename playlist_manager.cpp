@@ -2,13 +2,13 @@
 #include <QTextStream>
 #include <QFileInfo>
 #include <algorithm>
-#include <QCollator>
 #include <QStandardPaths>
 #include <QDir>
 #include "log.h"
 #include "playlist_manager.h"
 #include "database_manager.h"
 #include "song_scanner.h"
+#include "song_text.h"
 
 playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
 {
@@ -16,7 +16,7 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
     scanner_ = new song_scanner(this);
     connect(scanner_, &song_scanner::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
     {
-        QMap<QString, qint64> updated;
+        QMap<QString, scanned_song> updated;
         if (db_manager_->update_scan_results(results, updated) && !updated.isEmpty())
         {
             emit songs_scanned(updated);
@@ -210,13 +210,12 @@ bool playlist_manager::sort_playlist(qint64 id)
     LOG_INFO("排序播放列表 id {}", id);
     Playlist playlist = db_manager_->get_playlist_with_songs(id);
 
-    QCollator collator;
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-
-    std::sort(playlist.songs.begin(),
-              playlist.songs.end(),
-              [&collator](const Song& s1, const Song& s2) { return collator.compare(s1.file_name, s2.file_name) < 0; });
+    QList<Song> sorted;
+    for (const qsizetype index : sorted_song_order(playlist.songs))
+    {
+        sorted.append(playlist.songs[index]);
+    }
+    playlist.songs = sorted;
 
     return save_playlists({{id, playlist}});
 }

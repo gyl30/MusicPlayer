@@ -14,9 +14,8 @@
 #include "music_library_view.h"
 #include "playlist_manager.h"
 #include "song_delegate.h"
+#include "song_text.h"
 
-// 文件名、标题、歌手、专辑拼成的搜索文本。
-constexpr int kSearchTextRole = Qt::UserRole + 2;
 constexpr auto kGroupingSettingKey = "library/grouping";
 
 music_library_view::music_library_view(playlist_manager* manager, QWidget* parent) : QTreeWidget(parent), manager_(manager)
@@ -157,14 +156,9 @@ void music_library_view::refresh()
     const QSet<QString> selected(selected_list.cbegin(), selected_list.cend());
     const QString current = currentItem() != nullptr ? currentItem()->data(0, Qt::UserRole).toString() : QString();
 
-    QList<LibrarySong> songs = manager_->get_library_songs();
-    QCollator collator;
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::sort(songs.begin(), songs.end(), [&collator](const LibrarySong& left, const LibrarySong& right)
-    {
-        return collator.compare(left.song.file_name, right.song.file_name) < 0;
-    });
+    const QList<LibrarySong> entries = manager_->get_library_songs();
+    QList<Song> songs;
+    for (const auto& entry : entries) songs.append(entry.song);
 
     const QString unknown_group = grouping_ == grouping::artist ? QStringLiteral("未知歌手") : QStringLiteral("未知专辑");
     QMap<QString, QTreeWidgetItem*> groups;
@@ -185,22 +179,21 @@ void music_library_view::refresh()
 
     clear();
     QList<QTreeWidgetItem*> rows;
-    for (const auto& entry : songs)
+    for (const qsizetype index : sorted_song_order(songs))
     {
-        const Song& song = entry.song;
+        const Song& song = songs[index];
+        const QStringList& playlists = entries[index].playlists;
         auto* item = new QTreeWidgetItem;
         const bool available = QFileInfo(song.file_path).isFile();
-        item->setText(0, normalize_display_text(song.file_name));
+        set_song_item_text(item, song);
+        // 分组标题已经是歌手，组内不再重复。
+        if (grouping_ == grouping::artist) item->setData(0, kArtistRole, QVariant());
         item->setText(1, available ? format_duration_ms(song.duration_ms) : QStringLiteral("失效"));
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         item->setData(0, Qt::UserRole, song.file_path);
         item->setData(0, kPlayingRole, song.file_path == playing_path_);
-        item->setData(0, kSearchTextRole, QStringList{song.file_name, song.title, song.artist, song.album}.join('\n'));
-        QStringList tip{song.file_path};
-        if (!song.title.isEmpty()) tip.append(QString("标题：%1").arg(song.title));
-        if (!song.artist.isEmpty()) tip.append(QString("歌手：%1").arg(song.artist));
-        if (!song.album.isEmpty()) tip.append(QString("专辑：%1").arg(song.album));
-        tip.append(entry.playlists.isEmpty() ? QStringLiteral("未加入歌单") : QString("所在歌单：%1").arg(entry.playlists.join("、")));
+        QStringList tip = song_tooltip_lines(song);
+        tip.append(playlists.isEmpty() ? QStringLiteral("未加入歌单") : QString("所在歌单：%1").arg(playlists.join("、")));
         if (!available) tip.append(QStringLiteral("文件不存在或无法访问"));
         item->setToolTip(0, tip.join('\n'));
         if (QTreeWidgetItem* group = group_item(song))
@@ -215,6 +208,9 @@ void music_library_view::refresh()
 
     if (grouping_ != grouping::none)
     {
+        QCollator collator;
+        collator.setNumericMode(true);
+        collator.setCaseSensitivity(Qt::CaseInsensitive);
         QStringList names = groups.keys();
         std::sort(names.begin(), names.end(), [&](const QString& left, const QString& right)
         {
@@ -266,22 +262,18 @@ void music_library_view::refresh()
 void music_library_view::set_filter(const QString& keyword)
 {
     filter_ = keyword.trimmed();
-    const auto matches = [this](const QTreeWidgetItem* item)
-    {
-        return filter_.isEmpty() || item->data(0, kSearchTextRole).toString().contains(filter_, Qt::CaseInsensitive);
-    };
     for (int i = 0; i < topLevelItemCount(); ++i)
     {
         QTreeWidgetItem* top = topLevelItem(i);
         if (top->childCount() == 0)
         {
-            top->setHidden(!matches(top));
+            top->setHidden(!song_item_matches(top, filter_));
             continue;
         }
         bool any_visible = false;
         for (int j = 0; j < top->childCount(); ++j)
         {
-            const bool visible = matches(top->child(j));
+            const bool visible = song_item_matches(top->child(j), filter_);
             top->child(j)->setHidden(!visible);
             any_visible = any_visible || visible;
         }

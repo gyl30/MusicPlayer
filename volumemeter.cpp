@@ -12,7 +12,17 @@ volume_meter::volume_meter(QWidget* parent) : QProgressBar(parent), bar_color_(Q
     setAutoFillBackground(false);
 }
 
-void volume_meter::mousePressEvent(QMouseEvent* event) { setValueFromPosition(event->pos()); }
+void volume_meter::mousePressEvent(QMouseEvent* event)
+{
+    dragging_ = true;
+    setValueFromPosition(event->pos());
+}
+
+void volume_meter::mouseReleaseEvent(QMouseEvent* /*event*/)
+{
+    dragging_ = false;
+    emit value_changed(value());
+}
 
 void volume_meter::mouseMoveEvent(QMouseEvent* event)
 {

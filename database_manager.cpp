@@ -287,7 +287,7 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
 
     QSqlQuery query_songs;
     query_songs.prepare(R"(
-        SELECT s.song_id, s.file_path, s.file_name, s.duration_ms
+        SELECT s.song_id, s.file_path, s.file_name, s.duration_ms, s.title, s.artist, s.album
         FROM PlaylistSongs ps
         JOIN Songs s ON ps.song_id = s.song_id
         WHERE ps.playlist_id = :id
@@ -304,6 +304,9 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
             song.file_name = query_songs.value(2).toString();
             const QVariant duration_value = query_songs.value(3);
             song.duration_ms = duration_value.isNull() ? 0 : qMax<qint64>(0, duration_value.toLongLong());
+            song.title = query_songs.value(4).toString();
+            song.artist = query_songs.value(5).toString();
+            song.album = query_songs.value(6).toString();
             playlist.songs.append(song);
         }
     }
@@ -631,7 +634,7 @@ QStringList database_manager::pending_scan_paths()
     return paths;
 }
 
-bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, qint64>& updated)
+bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
 {
     updated.clear();
     if (!db_.transaction())
@@ -669,7 +672,7 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
         }
         if (query.numRowsAffected() > 0)
         {
-            updated.insert(it.key(), it.value().duration_ms);
+            updated.insert(it.key(), it.value());
         }
     }
     if (!db_.commit())

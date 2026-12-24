@@ -8,6 +8,7 @@
     <file alias="icons/chevron-right.svg">icons/chevron-right.svg</file>
     <file alias="icons/chevron-down.svg">icons/chevron-down.svg</file>
     <file alias="icons/volume.svg">icons/volume.svg</file>
+    <file alias="icons/volume-muted.svg">icons/volume-muted.svg</file>
     <file alias="icons/play.svg">icons/play.svg</file>
     <file alias="icons/pause.svg">icons/pause.svg</file>
     <file alias="icons/stop.svg">icons/stop.svg</file>
@@ -19,6 +20,7 @@
     <file alias="icons/lyrics.svg">icons/lyrics.svg</file>
     <file alias="icons/lyrics-active.svg">icons/lyrics-active.svg</file>
     <file alias="icons/search.svg">icons/search.svg</file>
+    <file alias="icons/clear.svg">icons/clear.svg</file>
     <file alias="icons/lyrics-unavailable.svg">icons/lyrics-unavailable.svg</file>
     <file alias="icons/moon.svg">icons/moon.svg</file>
     <file alias="icons/sun.svg">icons/sun.svg</file>

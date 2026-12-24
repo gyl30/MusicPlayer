@@ -22,6 +22,8 @@
 #include <QPropertyAnimation>
 #include <QIcon>
 #include <QMenu>
+#include <QToolButton>
+#include <QPainter>
 #include "volumemeter.h"
 #include "lyrics_widget.h"
 #include "lyrics_parser.h"
@@ -29,6 +31,7 @@
 #include "music_library_view.h"
 #include "quick_editor.h"
 #include "song_delegate.h"
+#include "song_text.h"
 #include <cmath>
 #include <atomic>
 #include "audio_decoder.h"
@@ -250,6 +253,24 @@ private:
         QFile output(path);
         QVERIFY(output.open(QFile::WriteOnly));
         QCOMPARE(output.write(joined), joined.size());
+    }
+
+    // 生成带标签的歌曲：每项为文件名、标题、歌手，返回路径。
+    QStringList tagged_songs(const QList<QStringList>& songs)
+    {
+        QStringList paths;
+        for (const auto& song : songs)
+        {
+            paths.append(temp_.filePath(song[0]));
+            encode({"-i", tone_, "-t", "0.1", "-metadata", "title=" + song[1], "-metadata", "artist=" + song[2], paths.last()});
+        }
+        return paths;
+    }
+
+    static int unscanned_songs()
+    {
+        QSqlQuery query("SELECT COUNT(*) FROM Songs WHERE title IS NULL");
+        return query.next() ? query.value(0).toInt() : -1;
     }
 
 private slots:
@@ -533,13 +554,15 @@ private slots:
             }
             return texts;
         };
-        QTRY_COMPARE(top_texts(), QStringList({"group-a1.mp3", "group-a2.mp3", "group-b1.mp3", "group-none.wav"}));
+        QTRY_COMPARE(top_texts(), QStringList({"group-a1", "group-a2", "group-b1", "group-none"}));
 
-        // 搜索同时匹配标签，列表仍显示文件名。
+        // 没有标题标签时显示去掉扩展名的文件名；搜索同时匹配标签和完整文件名。
+        view->set_filter("b1.mp3");
+        QCOMPARE(top_texts(), QStringList({"group-b1"}));
         view->set_filter("歌手甲");
-        QCOMPARE(top_texts(), QStringList({"group-a1.mp3", "group-a2.mp3"}));
+        QCOMPARE(top_texts(), QStringList({"group-a1", "group-a2"}));
         view->set_filter("专辑一");
-        QCOMPARE(top_texts(), QStringList({"group-a1.mp3", "group-b1.mp3"}));
+        QCOMPARE(top_texts(), QStringList({"group-a1", "group-b1"}));
         view->set_filter({});
 
         view->set_grouping(music_library_view::grouping::artist);
@@ -572,6 +595,255 @@ private slots:
         restored.show();
         QCOMPARE(restored.topLevelItem(0)->text(0), QString("专辑一 [2]"));
         view->set_grouping(music_library_view::grouping::none);
+    }
+
+    // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
+    void library_title_order()
+    {
+        const QStringList paths = tagged_songs({{"order-1.mp3", "Song 10", "甲"}, {"order-2.mp3", "song 2", "Zed"}, {"order-3.mp3", "Song 2", "Beta"},
+                                                {"order-5.mp3", "Song 1", "Same"}, {"order-4.mp3", "Song 1", "Same"}, {"Song 3.mp3", "", ""}});
+        const QStringList expected{paths[4], paths[3], paths[2], paths[1], paths[5], paths[0]};
+        // Qt 的 QCollator 在 C 区域设置下忽略数字顺序，按用户常见的中文环境测试。
+        const QLocale old_locale;
+        QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
+        DEFER(QLocale::setDefault(old_locale));
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QVERIFY(manager.add_songs_to_library(paths));
+        music_library_view view(&manager);
+        view.show();
+        QTRY_COMPARE_WITH_TIMEOUT(view.song_paths(), expected, 3000);
+        QCOMPARE(view.topLevelItem(0)->text(0), QString("Song 1"));
+        QCOMPARE(view.topLevelItem(0)->data(0, kArtistRole).toString(), QString("Same"));
+        QCOMPARE(view.topLevelItem(4)->text(0), QString("Song 3"));
+        QCOMPARE(view.topLevelItem(4)->data(0, kArtistRole).toString(), QString());
+        for (const QString& part : {paths[4], QString("Song 1"), QString("Same")}) QVERIFY(view.topLevelItem(0)->toolTip(0).contains(part));
+
+        // 按歌手分组时组内不重复歌手，但仍能按歌手搜到；按专辑分组时保留。
+        view.set_grouping(music_library_view::grouping::artist);
+        view.set_filter("same");
+        view.focus_first_match();
+        QCOMPARE(view.currentItem()->text(0), QString("Song 1"));
+        QCOMPARE(view.currentItem()->data(0, kArtistRole).toString(), QString());
+        view.set_grouping(music_library_view::grouping::album);
+        view.focus_first_match();
+        QCOMPARE(view.currentItem()->data(0, kArtistRole).toString(), QString("Same"));
+        view.set_grouping(music_library_view::grouping::none);
+    }
+
+    void sort_playlist_by_title()
+    {
+        const QStringList paths = tagged_songs({{"sort-1.mp3", "Song 10", "甲"}, {"sort-2.mp3", "song 2", "Zed"}, {"sort-3.mp3", "Song 2", "Beta"}});
+        const QLocale old_locale;
+        QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
+        DEFER(QLocale::setDefault(old_locale));
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        const qint64 id = manager->get_all_playlists().first().id;
+        QVERIFY(manager->add_songs_to_playlist(id, paths));
+        QTRY_COMPARE_WITH_TIMEOUT(unscanned_songs(), 0, 3000);
+        QTreeWidgetItem* group = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        const auto shown = [group]
+        {
+            QStringList result;
+            for (int i = 0; i < group->childCount(); ++i) result.append(group->child(i)->data(0, Qt::UserRole).toString());
+            return result;
+        };
+        // 导入顺序不因扫描出歌名而改变。
+        QCOMPARE(shown(), paths);
+        QVERIFY(manager->sort_playlist(id));
+        QCOMPARE(shown(), QStringList({paths[2], paths[1], paths[0]}));
+    }
+
+    // 扫描完成后歌单页就地更新歌名和歌手，选中、展开、滚动和播放标记都保留。
+    void song_titles_scanned_in_place()
+    {
+        QList<QStringList> songs;
+        for (int i = 0; i < 40; ++i) songs.append({QString("place-%1.mp3").arg(i), QString("歌名%1").arg(i), "周杰伦"});
+        const QStringList paths = tagged_songs(songs);
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, paths));
+        QTreeWidgetItem* group = tree->topLevelItem(0);
+        QTreeWidgetItem* item = group->child(30);
+        QCOMPARE(item->text(0), QString("place-30"));
+        group->setExpanded(true);
+        tree->setCurrentItem(item);
+        item->setData(0, kPlayingRole, true);
+        tree->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+        const int scroll = tree->verticalScrollBar()->value();
+        QVERIFY(scroll > 0);
+        QCOMPARE(item->text(0), QString("place-30"));
+
+        QTRY_COMPARE_WITH_TIMEOUT(item->text(0), QString("歌名30"), 5000);
+        QCOMPARE(group->child(30), item);
+        QCOMPARE(item->data(0, kArtistRole).toString(), QString("周杰伦"));
+        QVERIFY(item->text(1) != "--:--");
+        for (const QString& part : {paths[30], QString("歌名30"), QString("周杰伦")}) QVERIFY(item->toolTip(0).contains(part));
+        QVERIFY(group->isExpanded());
+        QCOMPARE(tree->selectedItems(), QList<QTreeWidgetItem*>{item});
+        QCOMPARE(tree->currentItem(), item);
+        QVERIFY(item->data(0, kPlayingRole).toBool());
+        QCOMPARE(tree->verticalScrollBar()->value(), scroll);
+
+        // 重新启动后直接从数据库显示。
+        playlist_window restored;
+        QCOMPARE(restored.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(30)->text(0), QString("歌名30"));
+    }
+
+    // 搜索期间扫描出的标签立即参与过滤，手动折叠的歌单不会被重新展开。
+    void song_search_during_scan()
+    {
+        const QStringList paths = tagged_songs({{"during-1.mp3", "夜曲", "周杰伦"}, {"during-2.mp3", "红豆", "王菲"}});
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->create_new_playlist("其他"));
+        const auto lists = manager->get_all_playlists();
+        auto* search = window.findChild<QLineEdit*>("songSearchEdit");
+        search->setText("周杰伦");
+        QVERIFY(manager->add_songs_to_playlist(lists[0].id, paths));
+        QTreeWidgetItem* first = tree->topLevelItem(0);
+        QTreeWidgetItem* other = tree->topLevelItem(1);
+        QVERIFY(first->isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(!first->isHidden(), 3000);
+        QVERIFY(first->isExpanded());
+        QVERIFY(!first->child(0)->isHidden());
+        QVERIFY(first->child(1)->isHidden());
+        QVERIFY(other->isHidden());
+
+        const QStringList more = tagged_songs({{"during-3.mp3", "晴天", "周杰伦"}});
+        QVERIFY(manager->add_songs_to_playlist(lists[1].id, more));
+        first->setExpanded(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!other->isHidden(), 3000);
+        QVERIFY(other->isExpanded());
+        QVERIFY(!first->isExpanded());
+
+        // 歌名、歌手和完整文件名都能搜到。
+        for (const char* keyword : {"红豆", "王菲", "during-2.MP3"})
+        {
+            search->setText(keyword);
+            QVERIFY(first->child(0)->isHidden());
+            QVERIFY(!first->child(1)->isHidden());
+            QVERIFY(other->isHidden());
+        }
+    }
+
+    // 歌手画在歌名之后；宽度不够时先省略歌手，再省略歌名。各种状态下两者都清晰可读。
+    void song_row_text()
+    {
+        const QString previous_style = qApp->styleSheet();
+        const QVariant previous_mode = qApp->property("darkMode");
+        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("darkMode", previous_mode));
+        for (const bool dark : {true, false})
+        {
+            QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/dark", dark);
+            playlist_window window;
+            window.show();
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* item = new QTreeWidgetItem(tree->topLevelItem(0));
+            tree->topLevelItem(0)->setExpanded(true);
+            const QModelIndex index = tree->model()->index(0, 0, tree->model()->index(0, 0));
+            const auto row = [&](const Song& song, QStyle::State state, int width)
+            {
+                set_song_item_text(item, song);
+                QStyleOptionViewItem option;
+                option.initFrom(tree);
+                option.widget = tree;
+                option.state = state;
+                option.rect = QRect(0, 0, width, 40);
+                QImage image(option.rect.size(), QImage::Format_RGB32);
+                image.fill(QColor(dark ? "#18222F" : "#F5F8FC"));
+                QPainter painter(&image);
+                tree->itemDelegate()->paint(&painter, option, index);
+                return image;
+            };
+            Song song{"/a/x.mp3", "x.mp3", 0, "沉默是金", "张国荣", {}};
+            Song untagged = song;
+            untagged.artist.clear();
+            // 两种歌曲的像素从哪一列开始不同，即歌手的起始位置；相同时为 -1。
+            const auto artist_left = [&](QStyle::State state, int width)
+            {
+                const QImage with = row(song, state, width);
+                const QImage without = row(untagged, state, width);
+                for (int x = 0; x < width; ++x)
+                {
+                    for (int y = 0; y < with.height(); ++y)
+                    {
+                        if (with.pixel(x, y) != without.pixel(x, y)) return x;
+                    }
+                }
+                return -1;
+            };
+            for (const bool playing : {false, true})
+            {
+                item->setData(0, kPlayingRole, playing);
+                for (const auto state : {QStyle::State_Enabled, QStyle::State_Selected, QStyle::State_MouseOver})
+                {
+                    const int split = artist_left(state, 400);
+                    QVERIFY(split > 40);
+                    const QImage image = row(song, state, 400);
+                    const QColor background = image.pixelColor(390, 4);
+                    QVERIFY(text_contrast(image.copy(kGroupArrowWidth, 5, split - kGroupArrowWidth, 30), background) >= 4.5);
+                    QVERIFY(text_contrast(image.copy(split, 5, 390 - split, 30), background) >= 4.5);
+                }
+            }
+            item->setData(0, kPlayingRole, false);
+
+            // 放不下歌手时整行与没有歌手的歌曲相同，歌名保持完整或被省略。
+            const int split = artist_left(QStyle::State_Enabled, 400);
+            QCOMPARE(artist_left(QStyle::State_Enabled, split + 8), -1);
+            song.artist = QString("很长的歌手名").repeated(20);
+            const QImage narrow = row(song, QStyle::State_Enabled, 300);
+            QCOMPARE(narrow.copy(0, 0, split - 2, 40), row(song, QStyle::State_Enabled, 400).copy(0, 0, split - 2, 40));
+            QCOMPARE(text_contrast(narrow.copy(290, 5, 10, 30), narrow.pixelColor(295, 4)), 1.0);
+            song.title = untagged.title = QString("很长的歌名").repeated(20);
+            QCOMPARE(artist_left(QStyle::State_Enabled, 300), -1);
+        }
+    }
+
+    // 时长、歌名和分组标题的数字底部在同一高度，不受中文后备字体影响。
+    void song_row_baseline()
+    {
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* group = tree->topLevelItem(0);
+        auto* song = new QTreeWidgetItem(group, {"歌曲1", "1:11"});
+        auto* latin = new QTreeWidgetItem(group, {"Song1", "1:11"});
+        group->setText(0, "歌单1");
+        group->setExpanded(true);
+        const QImage image = tree->viewport()->grab().toImage();
+        // 行内 [left, right) 中最后一个字符的底部相对行顶的位置。
+        const auto digit_bottom = [&](QTreeWidgetItem* item, int left, int right)
+        {
+            const QRect row = tree->visualItemRect(item);
+            const QColor background = image.pixelColor(right - 1, row.top() + 3);
+            const auto ink = [&](int x, int y) { return contrast_ratio(image.pixelColor(x, y), background) > 2; };
+            const auto column = [&](int x)
+            {
+                for (int y = row.bottom() - 3; y > row.top() + 3; --y)
+                {
+                    if (ink(x, y)) return y - row.top();
+                }
+                return -1;
+            };
+            int x = right - 1;
+            while (x > left && column(x) < 0) --x;
+            int bottom = -1;
+            for (; x > left && column(x) >= 0; --x) bottom = qMax(bottom, column(x));
+            return bottom;
+        };
+        const int split = tree->columnViewportPosition(1);
+        const int right = split + tree->columnWidth(1);
+        const int duration = digit_bottom(song, split, right);
+        QVERIFY(duration > 0);
+        QCOMPARE(digit_bottom(song, kGroupArrowWidth, split), duration);
+        QCOMPARE(digit_bottom(latin, kGroupArrowWidth, split), duration);
+        QCOMPARE(digit_bottom(group, kGroupArrowWidth, split), duration);
     }
 
     // 刷新会重建列表，之前选中的歌曲（含不相邻的和分组内的）应保持选中，且不多选。
@@ -906,7 +1178,7 @@ private slots:
         inspect_menu.stop();
         QVERIFY(menu_entries.contains("添加到歌单/目标"));
         QVERIFY(menu_entries.contains("移动到歌单/目标"));
-        QVERIFY(menu_entries.contains("从播放列表移除"));
+        QVERIFY(menu_entries.contains("从歌单移除"));
         tree->clearSelection();
 
         source->child(0)->setSelected(true);
@@ -975,6 +1247,18 @@ private slots:
         QTest::keyClick(search, Qt::Key_Return);
         QCOMPARE(tree->currentItem(), first->child(0));
         QVERIFY(tree->hasFocus());
+
+        // 清除按钮只在有文字时显示，点击后恢复全部歌曲，搜索框仍打开。
+        auto* clear_button = search->findChild<QToolButton*>();
+        QVERIFY(clear_button != nullptr);
+        QVERIFY(clear_button->isVisible());
+        QTest::mouseClick(clear_button, Qt::LeftButton);
+        QVERIFY(search->text().isEmpty());
+        QVERIFY(search->isVisible());
+        QVERIFY(!clear_button->isVisible());
+        QVERIFY(!first->child(1)->isHidden());
+        QTest::keyClicks(search, "ALPHA");
+        QVERIFY(clear_button->isVisible());
 
         search->setFocus();
         QTest::keyClick(search, Qt::Key_Escape);
@@ -1141,10 +1425,10 @@ private slots:
             return nullptr;
         };
         auto* next = qobject_cast<QPushButton*>(child_with_tip("下一首"));
-        auto* volume_icon = qobject_cast<QLabel*>(child_with_tip("音量"));
-        QVERIFY(next != nullptr && volume_icon != nullptr);
+        auto* volume_button = qobject_cast<QPushButton*>(child_with_tip("静音"));
+        QVERIFY(next != nullptr && volume_button != nullptr);
         QVERIFY2(brightest(next->icon().pixmap(18, 18)) > 180, qPrintable(QString::number(brightest(next->icon().pixmap(18, 18)))));
-        QVERIFY(brightest(volume_icon->pixmap()) > 150);
+        QVERIFY(brightest(volume_button->icon().pixmap(18, 18)) > 180);
         const QSize before = window.size();
         button->click();
         QVERIFY(!qApp->property("darkMode").toBool());
@@ -1153,7 +1437,7 @@ private slots:
         QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#D4DEEA"));
         QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#526279"));
         QVERIFY(brightest(next->icon().pixmap(18, 18)) < 100);
-        QVERIFY(brightest(volume_icon->pixmap()) < 150);
+        QVERIFY(brightest(volume_button->icon().pixmap(18, 18)) < 100);
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0D5DBC"));
     }
 
@@ -1176,7 +1460,7 @@ private slots:
             QVERIFY(message != nullptr);
             QVERIFY(text_contrast(box_image.copy(QRect(message->mapTo(&box, QPoint()), message->size())), expected) >= 4.5);
 
-            auto* editor = new quick_editor("新建播放列表", &window);
+            auto* editor = new quick_editor("新建歌单", &window);
             editor->show();
             const QImage editor_image = editor->grab().toImage();
             QCOMPARE(editor_image.pixelColor(4, 4), expected);
@@ -1321,7 +1605,7 @@ private slots:
             playlist_window window;
             window.show();
             window.activateWindow();
-            for (const char* name : {"playPauseButton", "libraryTabButton", "playlistTabButton"})
+            for (const char* name : {"playPauseButton", "volumeButton", "libraryTabButton", "playlistTabButton"})
             {
                 auto* button = window.findChild<QPushButton*>(name);
                 window.findChild<QTreeWidget*>("songTreeWidget")->setFocus();
@@ -1537,7 +1821,12 @@ private slots:
         player->update_track_info(0);
         QCOMPARE(duration->text(), QString("--:--"));
         player->update_track_info(266000);
-        QCOMPARE(duration->text(), QString("04:26"));
+        QCOMPARE(duration->text(), QString("4:26"));
+        QCOMPARE(window.findChild<QLabel*>("timeLabel")->text(), QString("0:00"));
+        player->update_track_info(3723000);
+        QCOMPARE(duration->text(), QString("1:02:03"));
+        player->update_progress(249000, 3723000);
+        QCOMPARE(window.findChild<QLabel*>("timeLabel")->text(), QString("4:09"));
         auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
         QTest::qWait(50);
         QVERIFY(tree->columnWidth(0) > tree->columnWidth(1) * 2);
@@ -1644,10 +1933,10 @@ private slots:
 
         slider->setSliderDown(true);
         slider->setSliderPosition(7000);
-        QCOMPARE(time_label->text(), QString("00:07"));
+        QCOMPARE(time_label->text(), QString("0:07"));
         const int updates = progress.count();
         QTRY_VERIFY_WITH_TIMEOUT(progress.count() > updates + 1, 1000);
-        QCOMPARE(time_label->text(), QString("00:07"));
+        QCOMPARE(time_label->text(), QString("0:07"));
 
         slider->setSliderDown(false);
         QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 1, 1000);
@@ -1710,6 +1999,178 @@ private slots:
         }
     }
 
+    void controls_centered()
+    {
+        playlist_window window;
+        window.show();
+        auto* player = window.findChild<player_window*>();
+        auto* play = window.findChild<QPushButton*>("playPauseButton");
+        auto* stop = window.findChild<QPushButton*>("stopButton");
+        auto* volume = window.findChild<volume_meter*>();
+        const auto rect_of = [player](QWidget* widget) { return QRect(widget->mapTo(player, QPoint()), widget->size()); };
+        QHash<bool, int> stop_distance;
+        for (const int width : {340, 341, 400, 481, 482, 483, 540, 900, 1401})
+        {
+            window.resize(width, 600);
+            QTest::qWait(30);
+            const QRect play_rect = rect_of(play);
+            const double offset = play_rect.left() + play_rect.width() / 2.0 - player->width() / 2.0;
+            QVERIFY2(std::abs(offset) <= 1, qPrintable(QString("width %1 offset %2").arg(width).arg(offset)));
+
+            // 按钮和音量条从左到右排列，互不重叠，也不超出播放区。
+            int right = -1;
+            for (auto* widget : player->findChild<QWidget*>("controlsContainer")->findChildren<QWidget*>())
+            {
+                const QRect rect = rect_of(widget);
+                QVERIFY2(rect.left() > right, qPrintable(QString::number(width)));
+                right = rect.right();
+            }
+            QVERIFY(right < player->width());
+            QVERIFY(player->width() - right <= 8);
+
+            // 按钮间距不随窗口宽度变化，只区分紧凑和普通两种。
+            const bool compact = player->property("compact").toBool();
+            const int distance = rect_of(stop).left() - play_rect.right();
+            QCOMPARE(stop_distance.value(compact, distance), distance);
+            stop_distance.insert(compact, distance);
+            QCOMPARE(volume->width() >= 80, !compact);
+        }
+        QCOMPARE(stop_distance.size(), 2);
+    }
+
+    void volume_mute()
+    {
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        settings.setValue("playback/volume", 60);
+        const auto icon_of = [](QPushButton* button) { return button->icon().pixmap(18, 18).toImage(); };
+        {
+            playlist_window window;
+            window.show();
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            auto* button = window.findChild<QPushButton*>("volumeButton");
+            auto* volume = window.findChild<volume_meter*>();
+            QSignalSpy started(window.findChild<playback_controller*>(), &playback_controller::playback_started);
+            QCOMPARE(button->toolTip(), QString("静音"));
+            QCOMPARE(button->accessibleName(), QString("静音"));
+            const QImage audible = icon_of(button);
+            button->click();
+            QCOMPARE(volume->value(), 0);
+            QCOMPARE(button->toolTip(), QString("取消静音"));
+            QCOMPARE(button->accessibleName(), QString("取消静音"));
+            QVERIFY(icon_of(button) != audible);
+            // 焦点在按钮上时，空格切换静音而不是播放。
+            QVERIFY((button->focusPolicy() & Qt::TabFocus) != 0);
+            button->setFocus();
+            QTest::keyClick(button, Qt::Key_Space);
+            QCOMPARE(volume->value(), 60);
+            QCOMPARE(button->toolTip(), QString("静音"));
+            QCOMPARE(icon_of(button), audible);
+            QCOMPARE(started.count(), 0);
+
+            // 静音时拖动音量条即取消静音。
+            button->click();
+            const int middle = volume->height() / 2;
+            QTest::mouseClick(volume, Qt::LeftButton, Qt::NoModifier, QPoint(volume->width() / 2, middle));
+            QCOMPARE(volume->value(), 50);
+            QCOMPARE(button->toolTip(), QString("静音"));
+
+            // 拖到 0 也是静音，恢复的是拖动前的音量，而不是途中的值。
+            QTest::mousePress(volume, Qt::LeftButton, Qt::NoModifier, QPoint(volume->width() / 2, middle));
+            for (const int x : {volume->width() / 4, 2, 0})
+            {
+                QMouseEvent move(QEvent::MouseMove, QPointF(x, middle), volume->mapToGlobal(QPointF(x, middle)), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(volume, &move);
+            }
+            QTest::mouseRelease(volume, Qt::LeftButton, Qt::NoModifier, QPoint(0, middle));
+            QCOMPARE(volume->value(), 0);
+            QCOMPARE(button->toolTip(), QString("取消静音"));
+        }
+        {
+            // 静音状态下重启后仍可恢复。
+            playlist_window window;
+            auto* button = window.findChild<QPushButton*>("volumeButton");
+            QCOMPARE(window.findChild<volume_meter*>()->value(), 0);
+            QCOMPARE(button->toolTip(), QString("取消静音"));
+            button->click();
+            QCOMPARE(window.findChild<volume_meter*>()->value(), 50);
+        }
+        // 没有保存过非零音量时恢复到默认值。
+        settings.setValue("playback/volume", 0);
+        settings.remove("playback/unmutedVolume");
+        playlist_window window;
+        window.findChild<QPushButton*>("volumeButton")->click();
+        QCOMPARE(window.findChild<volume_meter*>()->value(), 80);
+    }
+
+    void playback_error_notice()
+    {
+        const QString path = temp_.filePath("error-tags.flac");
+        encode({"-i", tone_, "-t", "2", "-metadata", "title=Hyperballad", "-metadata", "artist=Bjork", "-metadata", "album=Post", path});
+        playlist_window window;
+        window.resize(340, 400);
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {path}));
+        auto* controller = window.findChild<playback_controller*>();
+        auto* title = window.findChild<QLabel*>("trackTitleLabel");
+        auto* artist = window.findChild<QLabel*>("artistLabel");
+        auto* slider = window.findChild<QSlider*>("progressSlider");
+        auto* play = window.findChild<QPushButton*>("playPauseButton");
+        const auto play_icon = [play] { return play->icon().pixmap(24, 24).toImage(); };
+        const QImage idle_icon = play_icon();
+        window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
+        auto* song = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(0);
+        const auto play_song = [&]
+        {
+            QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, song), Q_ARG(int, 0));
+        };
+
+        play_song();
+        QTRY_COMPARE_WITH_TIMEOUT(artist->text(), QString("Bjork"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 3000);
+        QVERIFY(play_icon() != idle_icon);
+        const QColor normal_color = artist->palette().color(QPalette::WindowText);
+        QTest::qWait(50);
+        const int slider_top = slider->mapTo(&window, QPoint()).y();
+
+        // 音频设备打不开：保留歌名，只显示简短中文，英文细节放在提示里。
+        QSignalSpy errors(controller, &playback_controller::playback_error);
+        const QByteArray driver = qgetenv("SDL_AUDIODRIVER");
+        {
+            qputenv("SDL_AUDIODRIVER", "no-such-driver");
+            DEFER(qputenv("SDL_AUDIODRIVER", driver));
+            play_song();
+            QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 3000);
+        }
+        QCOMPARE(title->text(), QString("Hyperballad"));
+        QCOMPARE(artist->text(), QString("打开音频设备失败"));
+        QVERIFY(!errors.first().at(1).toString().isEmpty());
+        QVERIFY(artist->toolTip().contains(errors.first().at(1).toString()));
+        QVERIFY(artist->palette().color(QPalette::WindowText) != normal_color);
+        // 顺序播放的最后一首失败后不再有下一首，按钮应回到可播放状态。
+        QTest::qWait(350);
+        QVERIFY(!controller->is_media_loaded());
+        QCOMPARE(play_icon(), idle_icon);
+        QCOMPARE(slider->mapTo(&window, QPoint()).y(), slider_top);
+
+        // 重新播放后清除提示。
+        play->click();
+        QTRY_COMPARE_WITH_TIMEOUT(artist->text(), QString("Bjork"), 3000);
+        QCOMPARE(artist->palette().color(QPalette::WindowText), normal_color);
+
+        // 文件丢失时显示的是这首歌的文件名，停止后清除提示。
+        QVERIFY(QFile::rename(path, path + ".away"));
+        play_song();
+        QCOMPARE(title->text(), QString("error-tags"));
+        QCOMPARE(artist->text(), QString("音乐文件不存在或无法访问"));
+        QCOMPARE(play_icon(), idle_icon);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+        QCOMPARE(artist->palette().color(QPalette::WindowText), normal_color);
+        QVERIFY(!artist->text().contains("无法访问"));
+        QTest::qWait(250);
+    }
+
     void large_playlist_ui()
     {
         const auto old_style = qApp->styleSheet();
@@ -1753,7 +2214,7 @@ private slots:
         }
         QCOMPARE(tree->viewport()->findChildren<QWidget*>().count(), children);
         QCOMPARE(group->child(0)->data(0, Qt::UserRole).toString(), paths.first());
-        QVERIFY(group->child(0)->text(0).endsWith(".wav"));
+        QCOMPARE(group->child(0)->text(0), QString("列表歌曲-0"));
         qInfo() << "1200首：导入同步(ms)" << import_ms << "含扫描(ms)" << total_ms
                 << "最大选择滚动重绘(ms)" << max_interaction_ms << "逐行QWidget新增" << 0;
     }
@@ -1986,6 +2447,85 @@ private slots:
         QCOMPARE(restored.findChild<QPushButton*>("modeButton")->toolTip(), QString("随机播放"));
         QVERIFY(!restored.findChild<playback_controller*>()->is_media_loaded());
         QCOMPARE(restored.findChild<QTreeWidget*>("songTreeWidget")->currentItem()->data(0, Qt::UserRole).toString(), tone_);
+    }
+
+    void restored_track_info()
+    {
+        const QString picture = temp_.filePath("restored-cover.png");
+        encode({"-f", "lavfi", "-i", "color=c=green:s=8x8", "-frames:v", "1", picture});
+        const QString tagged = temp_.filePath("809.tagged.mp3");
+        encode({"-i", tone_, "-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic",
+                "-metadata", "title=Hyperballad", "-metadata", "artist=Björk", "-metadata", "album=Post",
+                "-metadata", "lyrics=[00:00.50]内嵌歌词", tagged});
+        const QString plain = temp_.filePath("810.plain.wav");
+        QVERIFY(QFile::copy(tone_, plain));
+        {
+            playlist_window window;
+            auto* manager = window.findChild<playlist_manager*>();
+            QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tagged}));
+            QVERIFY(manager->add_songs_to_library({plain}));
+        }
+        QSettings saved("MusicPlayer", "MusicPlayer");
+        const auto save = [&saved](const QString& path)
+        {
+            saved.setValue("playback/filePath", path);
+            saved.setValue("playback/positionMs", 3000);
+            saved.setValue("playback/durationMs", 12000);
+            saved.sync();
+        };
+        const auto text_of = [](playlist_window& window, const char* name) { return window.findChild<QLabel*>(name)->text(); };
+        const auto cover_center = [](playlist_window& window)
+        {
+            const QImage image = window.findChild<QLabel*>("coverArtLabel")->pixmap().toImage();
+            return image.pixelColor(image.width() / 2, image.height() / 2);
+        };
+
+        save(tagged);
+        {
+            playlist_window window;
+            auto* controller = window.findChild<playback_controller*>();
+            QSignalSpy started(controller, &playback_controller::playback_started);
+            QSignalSpy opened(controller, &playback_controller::track_info_ready);
+            QCOMPARE(text_of(window, "trackTitleLabel"), QString("809.tagged"));
+            QTRY_COMPARE_WITH_TIMEOUT(text_of(window, "trackTitleLabel"), QString("Hyperballad"), 3000);
+            QCOMPARE(text_of(window, "artistLabel"), QString("Björk"));
+            QCOMPARE(text_of(window, "albumLabel"), QString("Post"));
+            const QColor cover = cover_center(window);
+            QVERIFY2(cover.green() > 100 && cover.red() < 30 && cover.blue() < 30, qPrintable(cover.name()));
+            QVERIFY(window.findChild<lyrics_widget*>()->has_lyrics());
+            QTest::qWait(100);
+            // 只读取信息，不播放，进度保持不变。
+            QVERIFY(started.isEmpty() && opened.isEmpty());
+            QVERIFY(!controller->is_media_loaded());
+            QCOMPARE(text_of(window, "timeLabel"), QString("0:03"));
+            QCOMPARE(text_of(window, "durationLabel"), QString("0:12"));
+            QCOMPARE(window.findChild<QSlider*>("progressSlider")->value(), 3000);
+        }
+
+        // 读取完成前播放别的歌曲，迟到的标签和封面不能显示出来。
+        save(tagged);
+        {
+            playlist_window window;
+            auto* controller = window.findChild<playback_controller*>();
+            // 让读取结果先排入事件队列。
+            QThread::msleep(100);
+            QSignalSpy covers(controller, &playback_controller::cover_art_ready);
+            QSignalSpy progress(controller, &playback_controller::progress_updated);
+            emit window.findChild<music_library_view*>("musicLibraryView")->play_requested(plain);
+            QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 3000);
+            QCOMPARE(text_of(window, "trackTitleLabel"), QString("810.plain"));
+            QVERIFY(covers.isEmpty());
+        }
+
+        // 没有标签时显示文件名和“未知歌手”；读取中退出也不能卡住或崩溃。
+        save(plain);
+        {
+            playlist_window window;
+            QTest::qWait(200);
+            QCOMPARE(text_of(window, "trackTitleLabel"), QString("810.plain"));
+            QCOMPARE(text_of(window, "artistLabel"), QString("未知歌手"));
+        }
+        for (int i = 0; i < 5; ++i) playlist_window window;
     }
 
     void playback_state_saved_while_playing()
