@@ -154,6 +154,9 @@ private:
     song_delegate* delegate_ = new song_delegate(song_delegate::rows::nested_in_playlists, this);
 };
 
+// Mac 主题左侧三个窗口按钮比右侧主题按钮多占的宽度。
+constexpr int kMacTitleBalance = 36;
+
 struct theme_text
 {
     const char* icon;
@@ -165,21 +168,24 @@ static const theme_text& theme_label(app_theme theme)
     static constexpr theme_text kLight{":/icons/sun.svg", "亮色模式"};
     static constexpr theme_text kDark{":/icons/moon.svg", "暗色模式"};
     static constexpr theme_text kXp{":/icons/classic.svg", " XP 风格"};
+    static constexpr theme_text kMac{":/icons/classic-mac.svg", " Mac 风格"};
     switch (theme)
     {
         case app_theme::dark: return kDark;
         case app_theme::xp: return kXp;
+        case app_theme::mac: return kMac;
         default: return kLight;
     }
 }
 
-// 主题按钮按亮色、暗色、XP 的顺序循环切换。
+// 主题按钮按亮色、暗色、XP、Mac 的顺序循环切换。
 static app_theme next_theme(app_theme theme)
 {
     switch (theme)
     {
         case app_theme::light: return app_theme::dark;
         case app_theme::dark: return app_theme::xp;
+        case app_theme::xp: return app_theme::mac;
         default: return app_theme::light;
     }
 }
@@ -470,41 +476,35 @@ void playlist_window::setup_ui()
     title_bar->setObjectName("appTitleBar");
     title_bar->installEventFilter(this);
 
-    auto* title_layout = new QHBoxLayout(title_bar);
-    title_layout->setContentsMargins(12, 0, 6, 0);
-    title_layout->setSpacing(3);
+    title_layout_ = new QHBoxLayout(title_bar);
+    title_layout_->setSpacing(3);
 
     auto* app_logo = new QLabel(title_bar);
     app_logo->setObjectName("appLogo");
     app_logo->setPixmap(QIcon(":/icons/app_icon.svg").pixmap(22, 22));
     app_logo->setFixedSize(24, 24);
     app_logo->setAttribute(Qt::WA_TransparentForMouseEvents);
-    title_layout->addWidget(app_logo);
     auto* title_label = new QLabel("MusicPlayer", title_bar);
     title_label->setObjectName("appTitleText");
     title_label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    title_layout->addWidget(title_label);
-    title_layout->addStretch();
     theme_button_ = new QPushButton(title_bar);
     theme_button_->setObjectName("themeButton");
     theme_button_->setFocusPolicy(Qt::NoFocus);
-    title_layout->addWidget(theme_button_);
     connect(theme_button_, &QPushButton::clicked, this, [this]
     {
         apply_app_theme(next_theme(current_theme()));
+        arrange_title_bar();
         update_theme_button();
     });
     auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
     minimize_button->setAccessibleName("最小化");
     minimize_button->setFocusPolicy(Qt::NoFocus);
-    title_layout->addWidget(minimize_button);
 
     auto* maximize_button = new QPushButton(themed_icon(":/icons/maximize.svg", icon_place::title_bar), "", title_bar);
     maximize_button->setObjectName("windowMaxButton");
     maximize_button->setAccessibleName("最大化或还原");
     maximize_button->setFocusPolicy(Qt::NoFocus);
-    title_layout->addWidget(maximize_button);
     connect(maximize_button, &QPushButton::clicked, this, [this]
     {
         if (isMaximized()) showNormal();
@@ -515,7 +515,9 @@ void playlist_window::setup_ui()
     close_button->setObjectName("windowCloseButton");
     close_button->setAccessibleName("关闭");
     close_button->setFocusPolicy(Qt::NoFocus);
-    title_layout->addWidget(close_button);
+    title_labels_ = {app_logo, title_label};
+    window_buttons_ = {minimize_button, maximize_button, close_button};
+    arrange_title_bar();
 
     main_layout->addWidget(title_bar);
 
@@ -671,6 +673,29 @@ void playlist_window::setup_ui()
                 }
             });
     connect(tray_icon_, &tray_icon::quit_triggered, this, &playlist_window::quit_application);
+}
+
+void playlist_window::arrange_title_bar()
+{
+    while (QLayoutItem* item = title_layout_->takeAt(0)) delete item;
+    if (current_theme() == app_theme::mac)
+    {
+        title_layout_->setContentsMargins(10, 0, 10, 0);
+        // 从左到右为关闭、最小化、最大化。
+        for (const int index : {2, 0, 1}) title_layout_->addWidget(window_buttons_[index]);
+        title_layout_->addStretch();
+        for (auto* label : title_labels_) title_layout_->addWidget(label);
+        title_layout_->addStretch();
+        // 与左侧按钮占用的宽度相抵，使标题居中。
+        title_layout_->addSpacing(kMacTitleBalance);
+        title_layout_->addWidget(theme_button_);
+        return;
+    }
+    title_layout_->setContentsMargins(12, 0, 6, 0);
+    for (auto* label : title_labels_) title_layout_->addWidget(label);
+    title_layout_->addStretch();
+    title_layout_->addWidget(theme_button_);
+    for (auto* button : window_buttons_) title_layout_->addWidget(button);
 }
 
 void playlist_window::update_theme_button()

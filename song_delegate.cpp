@@ -24,20 +24,24 @@ struct row_style
     const char* playing_selected;
     const char* selected;
     const char* hovered;
-    // 行色块距列表左右边缘的距离和圆角。
+    // 隔行底色，为空时各行相同。
+    const char* striped;
+    // 行色块距列表左右边缘的距离和圆角；圆角为 0 时铺满整行。
     int inset;
     int radius;
 };
 
 static const row_style& current_row_style()
 {
-    static constexpr row_style kLight{"#0D5DBC", "#1D1F23", "#5B616B", nullptr, "#E3EEFC", "#CFE2FA", "#E6E8EC", "#EFF0F3", 4, 8};
-    static constexpr row_style kDark{"#8CC3FF", "#F1F2F4", "#AEB3BB", nullptr, "#1E3348", "#25425F", "#2F3238", "#25272B", 4, 8};
-    static constexpr row_style kXp{"#0B4FCE", "#000000", "#4D4D4D", "#FFFFFF", "#DCE8FB", "#1E4FA0", "#316AC5", "#EFF3FB", 0, 0};
+    static constexpr row_style kLight{"#0D5DBC", "#1D1F23", "#5B616B", nullptr, "#E3EEFC", "#CFE2FA", "#E6E8EC", "#EFF0F3", nullptr, 4, 8};
+    static constexpr row_style kDark{"#8CC3FF", "#F1F2F4", "#AEB3BB", nullptr, "#1E3348", "#25425F", "#2F3238", "#25272B", nullptr, 4, 8};
+    static constexpr row_style kXp{"#0B4FCE", "#000000", "#4D4D4D", "#FFFFFF", "#DCE8FB", "#1E4FA0", "#316AC5", "#EFF3FB", nullptr, 0, 0};
+    static constexpr row_style kMac{"#1450A8", "#000000", "#4D4D4D", "#FFFFFF", "#CFE3FA", "#1C4F9E", "#2F6FCC", "#E3ECF7", "#F1F5FA", 0, 0};
     switch (current_theme())
     {
         case app_theme::dark: return kDark;
         case app_theme::xp: return kXp;
+        case app_theme::mac: return kMac;
         default: return kLight;
     }
 }
@@ -84,7 +88,8 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     const bool current = view != nullptr && view->hasFocus() && view->currentIndex().siblingAtColumn(index.column()) == index;
     // 选中的行已有底色，只在用键盘操作时再加焦点框。
     const bool focus_ring = current && (!selected || (option.state & QStyle::State_KeyboardFocusChange));
-    if (selected || playing || hovered || focus_ring)
+    const bool striped = song && style.striped != nullptr && index.row() % 2 != 0;
+    if (selected || playing || hovered || striped || focus_ring)
     {
         QColor fill(Qt::transparent);
         if (playing)
@@ -93,11 +98,22 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
             fill = QColor(style.selected);
         else if (hovered)
             fill = QColor(style.hovered);
-        painter->setRenderHint(QPainter::Antialiasing);
+        else if (striped)
+            fill = QColor(style.striped);
         painter->setClipRect(row);
         painter->setPen(focus_ring ? QPen(text_color(style.accent)) : QPen(Qt::NoPen));
-        painter->setBrush(fill);
-        painter->drawRoundedRect(QRectF(style.inset + 0.5, row.top() + 1.5, row_width - 2 * style.inset - 1, row.height() - 3), style.radius, style.radius);
+        if (style.radius == 0)
+        {
+            // 方形色块铺满整行，相邻的行之间不留缝。
+            painter->fillRect(row, fill);
+            if (focus_ring) painter->drawRect(0, row.top(), row_width - 1, row.height() - 1);
+        }
+        else
+        {
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setBrush(fill);
+            painter->drawRoundedRect(QRectF(style.inset + 0.5, row.top() + 1.5, row_width - 2 * style.inset - 1, row.height() - 3), style.radius, style.radius);
+        }
         painter->setClipping(false);
     }
 

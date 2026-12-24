@@ -37,7 +37,7 @@ constexpr int kCoverSize = 160;
 constexpr int kCompactCoverSize = 104;
 // 与各主题样式表中 #coverArtLabel 的圆角一致。
 constexpr int kCoverRadius = 12;
-constexpr int kXpCoverRadius = 0;
+constexpr int kClassicCoverRadius = 0;
 // 紧凑模式的尺寸保证窗口最窄（340 像素）时播放键仍能居中。
 constexpr int kControlSpacing = 6;
 constexpr int kCompactControlSpacing = 2;
@@ -544,7 +544,7 @@ void player_window::refresh_cover_art()
     QPainter painter(&result);
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath clip;
-    const int radius = current_theme() == app_theme::xp ? kXpCoverRadius : kCoverRadius;
+    const int radius = current_theme() == app_theme::xp || current_theme() == app_theme::mac ? kClassicCoverRadius : kCoverRadius;
     clip.addRoundedRect(QRectF(QPointF(), QSizeF(cover_art_label_->size())), radius, radius);
     painter.setClipPath(clip);
     const QPixmap scaled = cover_pixmap_.scaled(result.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);

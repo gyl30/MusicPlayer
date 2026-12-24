@@ -18,10 +18,11 @@ struct theme_entry
     const char* style_sheet;
 };
 
-constexpr std::array<theme_entry, 3> kThemes{{
+constexpr std::array<theme_entry, 4> kThemes{{
     {app_theme::light, "light", ":/style/stylesheet.qss"},
     {app_theme::dark, "dark", ":/style/stylesheet-dark.qss"},
     {app_theme::xp, "xp", ":/style/stylesheet-xp.qss"},
+    {app_theme::mac, "mac", ":/style/stylesheet-mac.qss"},
 }};
 }  // namespace
 
@@ -48,6 +49,7 @@ void apply_app_theme(app_theme theme)
     static const QFont default_font = QApplication::font();
     QFont font = default_font;
     if (theme == app_theme::xp) font.setFamilies({"Tahoma", "Noto Sans", "Noto Sans CJK SC", "Microsoft YaHei"});
+    if (theme == app_theme::mac) font.setFamilies({"Lucida Grande", "Helvetica Neue", "PingFang SC", "Noto Sans", "Noto Sans CJK SC", "Microsoft YaHei"});
     QApplication::setFont(font);
     qApp->setProperty(kThemeProperty, static_cast<int>(theme));
     qApp->setStyleSheet(QString::fromUtf8(style.readAll()));

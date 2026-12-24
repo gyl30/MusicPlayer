@@ -36,6 +36,7 @@
 #include "song_delegate.h"
 #include "song_text.h"
 #include "tag_text.h"
+#include "themed_icon.h"
 #include <cmath>
 #include <functional>
 #include <atomic>
@@ -89,7 +90,7 @@ private:
     // 设置下一个窗口启动时使用的主题。
     static void save_theme(app_theme theme)
     {
-        const char* name = theme == app_theme::dark ? "dark" : theme == app_theme::xp ? "xp" : "light";
+        const char* name = theme == app_theme::dark ? "dark" : theme == app_theme::xp ? "xp" : theme == app_theme::mac ? "mac" : "light";
         QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/theme", name);
     }
 
@@ -991,7 +992,7 @@ private slots:
         const QString previous_style = qApp->styleSheet();
         const QVariant previous_mode = qApp->property("theme");
         DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
-        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
             playlist_window window;
@@ -1009,7 +1010,7 @@ private slots:
                 option.state = state;
                 option.rect = QRect(0, 0, width, 40);
                 QImage image(option.rect.size(), QImage::Format_RGB32);
-                image.fill(theme == app_theme::dark ? QColor("#141518") : theme == app_theme::xp ? QColor("#FFFFFF") : QColor("#FBFBFC"));
+                image.fill(theme == app_theme::dark ? QColor("#141518") : theme == app_theme::light ? QColor("#FBFBFC") : QColor("#FFFFFF"));
                 QPainter painter(&image);
                 tree->itemDelegate()->paint(&painter, option, index);
                 return image;
@@ -1690,11 +1691,10 @@ private slots:
         // XP 主题作用于整个窗口：蓝色标题栏上的白色图标、米色面板、白色列表。
         button->click();
         QCOMPARE(current_theme(), app_theme::xp);
-        QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
+        QCOMPARE(button->toolTip(), QString("切换到 Mac 风格"));
         QCOMPARE(settings.value("appearance/theme").toString(), QString("xp"));
         QCOMPARE(window.size(), before);
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0B4FCE"));
-        QVERIFY(brightest(next->icon().pixmap(18, 18)) < 130);
         QCOMPARE(brightest(window.findChild<QPushButton*>("windowCloseButton")->icon().pixmap(18, 18)), 255);
         QCoreApplication::processEvents();
         const QImage classic = window.grab().toImage();
@@ -1704,15 +1704,36 @@ private slots:
         auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
         QCOMPARE(classic.pixelColor(tree->mapTo(&window, QPoint(tree->width() / 2, tree->height() - 10))), QColor(Qt::white));
         QCOMPARE(saved_theme(), app_theme::xp);
+        // 启动时直接使用该主题，与切换过来的画面相同。
+        const auto same_after_restart = [&window]
         {
-            // 启动时直接使用 XP 主题，与切换过来的画面相同。
             playlist_window restarted;
             restarted.show();
-            QVERIFY(QTest::qWaitForWindowExposed(&restarted));
-            QTRY_COMPARE(restarted.grab().toImage(), window.grab().toImage());
-        }
+            return QTest::qWaitFor([&] { return restarted.grab().toImage() == window.grab().toImage(); }, 2000);
+        };
+        QVERIFY(same_after_restart());
+
+        // Mac 主题的窗口按钮在左侧，依次为关闭、最小化、最大化，标题居中。
+        button->click();
+        QCOMPARE(current_theme(), app_theme::mac);
+        QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
+        QCOMPARE(window.size(), before);
+        QCoreApplication::processEvents();
+        const auto rect_of = [&window](const char* name)
+        {
+            auto* widget = window.findChild<QWidget*>(name);
+            return QRect(widget->mapTo(&window, QPoint()), widget->size());
+        };
+        QVERIFY(rect_of("windowCloseButton").left() < 20);
+        QVERIFY(rect_of("windowCloseButton").right() < rect_of("windowMinButton").left());
+        QVERIFY(rect_of("windowMinButton").right() < rect_of("windowMaxButton").left());
+        QVERIFY(rect_of("windowMaxButton").right() < rect_of("appLogo").left());
+        const int title_center = (rect_of("appLogo").left() + rect_of("appTitleText").right()) / 2;
+        QVERIFY2(qAbs(title_center - window.width() / 2) <= 6, qPrintable(QString::number(title_center)));
+        QVERIFY(same_after_restart());
 
         button->click();
+        QTRY_VERIFY(rect_of("appLogo").left() < 20);
         QCOMPARE(current_theme(), app_theme::light);
         QCOMPARE(window.size(), before);
         QCOMPARE(settings.value("appearance/theme").toString(), QString("light"));
@@ -1734,16 +1755,74 @@ private slots:
         QCOMPARE(saved_theme(), app_theme::light);
     }
 
+    // 各主题绘制窗口时 Qt 都不报告绘图错误。
+    void theme_paint_warnings()
+    {
+        static QStringList warnings;
+        warnings.clear();
+        for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
+        {
+            save_theme(theme);
+            const QtMessageHandler previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& message)
+            {
+                if (message.startsWith("QPainter")) warnings.append(message);
+            });
+            DEFER(qInstallMessageHandler(previous));
+            playlist_window window;
+            window.show();
+            QTest::qWait(100);
+            window.grab();
+        }
+        QVERIFY2(warnings.isEmpty(), qPrintable(QString("%1 条，例如 %2").arg(warnings.size()).arg(warnings.value(0))));
+    }
+
+    // XP 和 Mac 主题的图标有各自的画法，不只是换颜色；在各自的背景上都看得清。
+    void theme_icon_shapes()
+    {
+        const QStringList names{"add",  "chevron-down", "chevron-right", "clear",  "lyrics",     "lyrics-active", "lyrics-unavailable", "next",   "pause",
+                                "play", "previous",     "repeat",        "repeat-one", "search", "sequential",    "shuffle",            "stop",   "volume",
+                                "volume-muted"};
+        const auto alpha_of = [](const QString& name) { return themed_icon(":/icons/" + name + ".svg").pixmap(24, 24).toImage().convertToFormat(QImage::Format_Alpha8); };
+        playlist_window window;
+        for (const QString& name : names)
+        {
+            apply_app_theme(app_theme::light);
+            const QImage common = alpha_of(name);
+            apply_app_theme(app_theme::dark);
+            QCOMPARE(alpha_of(name), common);
+            apply_app_theme(app_theme::xp);
+            QVERIFY2(alpha_of(name) != common, qPrintable(name));
+            apply_app_theme(app_theme::mac);
+            QVERIFY2(alpha_of(name) != common, qPrintable(name));
+        }
+        for (const app_theme theme : {app_theme::xp, app_theme::mac})
+        {
+            apply_app_theme(theme);
+            const QColor background(theme == app_theme::xp ? "#ECE9D8" : "#E8E8E8");
+            for (const QString& name : names)
+            {
+                // 不可用状态的图标有意画得较淡。
+                if (name == "lyrics-unavailable") continue;
+                QImage image(24, 24, QImage::Format_RGB32);
+                image.fill(background);
+                QPainter painter(&image);
+                themed_icon(":/icons/" + name + ".svg").paint(&painter, image.rect());
+                painter.end();
+                QVERIFY2(text_contrast(image, background) >= 3, qPrintable(name));
+            }
+        }
+    }
+
     void popup_theme_contrast()
     {
         const QString previous_style = qApp->styleSheet();
         const QVariant previous_mode = qApp->property("theme");
         DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
-        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
             playlist_window window;
-            const QColor expected(theme == app_theme::dark ? "#141518" : theme == app_theme::xp ? "#ECE9D8" : "#FBFBFC");
+            const QColor expected(theme == app_theme::dark ? "#141518" : theme == app_theme::xp ? "#ECE9D8" : theme == app_theme::mac ? "#E8E8E8" : "#FBFBFC");
 
             QMessageBox box(QMessageBox::Question, "删除歌单", "确定删除歌单吗？", QMessageBox::Yes | QMessageBox::Cancel, &window);
             box.show();
@@ -1769,7 +1848,7 @@ private slots:
         const QString previous_style = qApp->styleSheet();
         const QVariant previous_mode = qApp->property("theme");
         DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
-        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
             playlist_window window;
@@ -1873,7 +1952,9 @@ private slots:
         window.findChild<QPushButton*>("themeButton")->click();
         QVERIFY(close_to(top(), app_frame::tinted(frame->base_color(), Qt::red)));
         QVERIFY(!close_to(top(), expected));
-        // XP 主题的背景不随封面变色。
+        // XP 和 Mac 主题的背景不随封面变色。
+        window.findChild<QPushButton*>("themeButton")->click();
+        QCOMPARE(window.grab().toImage().pixelColor(5, 60), frame->base_color());
         window.findChild<QPushButton*>("themeButton")->click();
         QCOMPARE(window.grab().toImage().pixelColor(5, 60), frame->base_color());
         window.findChild<QPushButton*>("themeButton")->click();
@@ -1947,6 +2028,8 @@ private slots:
             theme->click();
             QCOMPARE(icon_color(), QColor("#C25700"));
             theme->click();
+            QCOMPARE(icon_color(), QColor("#1F63C6"));
+            theme->click();
             QCOMPARE(icon_color(), QColor("#1478E8"));
         }
     }
@@ -1997,7 +2080,7 @@ private slots:
         const QString previous_style = qApp->styleSheet();
         const QVariant previous_mode = qApp->property("theme");
         DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
-        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp})
+        for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
             playlist_window window;

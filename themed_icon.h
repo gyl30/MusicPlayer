@@ -11,7 +11,7 @@ enum class icon_place
     title_bar
 };
 
-// 随主题变色的 SVG 图标：每次绘制时按当前主题替换为亮色背景设计的颜色，切换主题后控件重绘即生效。
+// 随主题变化的 SVG 图标：每次绘制时选用当前主题的画法和颜色，切换主题后控件重绘即生效。
 QIcon themed_icon(const QString& resource, icon_place place = icon_place::content);
 
 #endif

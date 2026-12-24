@@ -1,0 +1,95 @@
+QWidget { color: #000000; font-size: 10pt; }
+QMainWindow, QDialog { background: #E8E8E8; }
+quick_editor { background: #E8E8E8; border: 1px solid #8A8A8A; }
+QDialog QAbstractItemView, QDialog QComboBox { background: #FFFFFF; border: 1px solid #B0B0B0; }
+QDialog QHeaderView::section { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F1F1F1, stop: 0.51 #E6E6E6, stop: 1 #FAFAFA); border: 1px solid #B0B0B0; }
+QDialog QAbstractItemView::item:selected { background: #2F6FCC; color: #FFFFFF; }
+#appFrame { qproperty-baseColor: #E8E8E8; qproperty-borderColor: #7A7A7A; qproperty-borderWidth: 1; qproperty-coverTint: false; }
+#appTitleBar { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #E4E4E4, stop: 0.05 #CFCFCF, stop: 1 #A7A7A7); border-bottom: 1px solid #515151; min-height: 29px; max-height: 29px; }
+QLabel, QStackedWidget { background: transparent; }
+#appTitleText { color: #1E1E1E; font-size: 10pt; font-weight: 400; }
+
+QPushButton { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F1F1F1, stop: 0.51 #E6E6E6, stop: 1 #FAFAFA); border: 1px solid #8E8E8E; border-radius: 11px; padding: 2px 14px; min-height: 18px; qproperty-iconSize: 18px 18px; }
+QPushButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F8F8F8, stop: 0.51 #EEEEEE, stop: 1 #FFFFFF); border-color: #6E6E6E; }
+QPushButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); }
+QPushButton:focus, QPushButton:default { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #D5E9FC, stop: 0.5 #9CCBF7, stop: 0.51 #7DB8F3, stop: 1 #C3E6FE); border: 1px solid #2A5DA8; }
+QPushButton:disabled { color: #8A8A8A; background: #EFEFEF; border-color: #C4C4C4; }
+
+#windowMinButton, #windowMaxButton, #windowCloseButton { min-width: 12px; max-width: 12px; min-height: 12px; max-height: 12px; margin: 5px 2px; padding: 0; border-radius: 7px; qproperty-iconSize: 0px 0px; }
+#windowCloseButton { background: qradialgradient(cx: 0.5, cy: 0.75, radius: 0.75, fx: 0.5, fy: 0.85, stop: 0 #FFB3A6, stop: 0.55 #EE5B4E, stop: 1 #C2281E); border: 1px solid #8C2A22; }
+#windowMinButton { background: qradialgradient(cx: 0.5, cy: 0.75, radius: 0.75, fx: 0.5, fy: 0.85, stop: 0 #FFE9A3, stop: 0.55 #F7B93C, stop: 1 #D08A12); border: 1px solid #94661A; }
+#windowMaxButton { background: qradialgradient(cx: 0.5, cy: 0.75, radius: 0.75, fx: 0.5, fy: 0.85, stop: 0 #CDF5B0, stop: 0.55 #7CC853, stop: 1 #47962B); border: 1px solid #3E7429; }
+#windowCloseButton:hover { image: url(:/icons/mac/window-close.svg); }
+#windowMinButton:hover { image: url(:/icons/mac/window-minimize.svg); }
+#windowMaxButton:hover { image: url(:/icons/mac/window-zoom.svg); }
+#windowCloseButton:pressed { background: #A8261C; }
+#windowMinButton:pressed { background: #B87A10; }
+#windowMaxButton:pressed { background: #3C8023; }
+#themeButton { min-width: 24px; max-width: 24px; min-height: 20px; max-height: 20px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 4px; qproperty-iconSize: 18px 18px; }
+#themeButton:hover { background: rgba(255,255,255,90); border-color: #8E8E8E; }
+#themeButton:pressed { background: rgba(0,0,0,40); }
+
+#searchButton, #addMusicButton, #lyricsButton { min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; border-radius: 4px; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
+#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F8F8F8, stop: 0.51 #EEEEEE, stop: 1 #FFFFFF); border-color: #A0A0A0; }
+#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); border-color: #8E8E8E; }
+#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus { border-color: #1F63C6; }
+#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled { background: transparent; }
+
+#coverArtLabel { background: #FFFFFF; border: none; border-radius: 0; }
+#trackTitleLabel { font-size: 14pt; font-weight: 700; color: #000000; }
+#timeLabel { color: #4D4D4D; font-size: 10pt; }
+#durationLabel, #artistLabel, #listEmptyHintText { color: #4D4D4D; }
+#artistLabel[error="true"] { color: #A8201A; }
+#albumLabel { color: #4D4D4D; font-size: 9pt; }
+#playerView[compact="false"] #trackTitleLabel { font-size: 18pt; }
+#playerView[compact="false"] #artistLabel { font-size: 12pt; }
+#playerView[compact="false"] #albumLabel { font-size: 10pt; }
+
+#controlsContainer { background: transparent; }
+#controlsContainer QPushButton { min-width: 26px; max-width: 26px; min-height: 34px; max-height: 34px; padding: 0; border-radius: 5px; background: transparent; border-color: transparent; }
+#controlsContainer QPushButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F8F8F8, stop: 0.51 #EEEEEE, stop: 1 #FFFFFF); border-color: #A0A0A0; }
+#controlsContainer QPushButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); border-color: #8E8E8E; }
+#controlsContainer QPushButton:focus { border-color: #1F63C6; }
+#controlsContainer #playPauseButton { min-width: 38px; max-width: 38px; min-height: 38px; max-height: 38px; border-radius: 20px; qproperty-iconSize: 26px 26px; }
+#playerView[compact="false"] #controlsContainer #playPauseButton { min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; border-radius: 22px; qproperty-iconSize: 30px 30px; }
+#playerView[compact="false"] #controlsContainer QPushButton { min-width: 30px; max-width: 30px; qproperty-iconSize: 22px 22px; }
+
+#volumeMeter { qproperty-barColor: #3B78BE; qproperty-trackColor: #B9B9B9; }
+QSlider#progressSlider { background: transparent; }
+QSlider#progressSlider::groove:horizontal { background: transparent; height: 6px; border: none; }
+QSlider#progressSlider::add-page:horizontal { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.4 #D2D2D2, stop: 1 #E2E2E2); height: 4px; border: 1px solid #9A9A9A; border-radius: 3px; }
+QSlider#progressSlider::sub-page:horizontal { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #A9CFF5, stop: 0.5 #5C9AE0, stop: 1 #3B78BE); height: 4px; border: 1px solid #2E61A0; border-radius: 3px; }
+QSlider#progressSlider::handle:horizontal { background: qradialgradient(cx: 0.5, cy: 0.75, radius: 0.75, fx: 0.5, fy: 0.85, stop: 0 #E4F3FF, stop: 0.55 #7DB5F0, stop: 1 #3E7FD0); border: 1px solid #2A5890; border-radius: 7px; width: 12px; height: 12px; margin: -4px 0; }
+QSlider#progressSlider::handle:horizontal:hover, QSlider#progressSlider::handle:horizontal:pressed { border-color: #123A6E; }
+
+#libraryTabButton, #playlistTabButton { color: #000000; font-weight: 400; background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FDFDFD, stop: 1 #D3D3D3); border: 1px solid #8E8E8E; border-radius: 4px; padding: 3px 14px; min-height: 18px; }
+#libraryTabButton:hover, #playlistTabButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 1 #E0E0E0); }
+#libraryTabButton:checked, #playlistTabButton:checked { color: #FFFFFF; background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #5E6670, stop: 0.15 #6B747F, stop: 1 #727C88); border-color: #4A5058; }
+#libraryTabButton:focus, #playlistTabButton:focus { border-color: #0C3A86; }
+#libraryTabButton:checked:focus, #playlistTabButton:checked:focus { border-color: #BBD9FB; }
+
+QTreeWidget { background: #FFFFFF; border: 1px solid #A5A5A5; selection-background-color: transparent; }
+QTreeWidget::branch { background: transparent; }
+#playerBody, #playbackPage { background: transparent; }
+#lyricsPanel { background: #FFFFFF; border: 1px solid #A5A5A5; }
+#lyricsView { background: transparent; qproperty-normalColor: #4D4D4D; qproperty-activeColor: #1450A8; }
+
+QLineEdit { background: #FFFFFF; color: #000000; border: 1px solid #8E8E8E; border-radius: 13px; padding: 4px 10px; selection-background-color: #A9CDF7; selection-color: #000000; }
+QLineEdit:focus { border-color: #1F63C6; }
+
+QToolTip { color: #000000; background: #FFFFC7; border: 1px solid #A8A88A; padding: 2px 4px; }
+QMenu { color: #000000; background: #FAFAFA; border: 1px solid #9A9A9A; padding: 4px 0; }
+QMenu::item { padding: 5px 24px 5px 20px; }
+QMenu::item:selected { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #4F86DC, stop: 1 #1F5BC6); color: #FFFFFF; }
+QMenu::item:disabled { color: #8A8A8A; background: transparent; }
+QMenu::separator { height: 1px; margin: 5px 0; background: #D4D4D4; }
+
+QScrollBar:vertical { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #D6D6D6, stop: 0.3 #F6F6F6, stop: 1 #FFFFFF); width: 15px; margin: 0 0 34px 0; border: none; }
+QScrollBar::handle:vertical { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #6BA5E8, stop: 0.3 #B9D8F8, stop: 0.55 #6FAAEC, stop: 1 #3E7FD0); border: 1px solid #3767A8; border-radius: 6px; min-height: 28px; margin: 1px; }
+QScrollBar::handle:vertical:hover { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #7DB3F0, stop: 0.3 #CBE3FB, stop: 0.55 #82B7F1, stop: 1 #4C8CDB); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0, stop: 0 #FFFFFF, stop: 1 #D9D9D9); border: 1px solid #B0B0B0; width: 13px; height: 15px; subcontrol-origin: margin; subcontrol-position: bottom; }
+QScrollBar::sub-line:vertical { position: absolute; bottom: 17px; }
+QScrollBar::add-line:vertical:pressed, QScrollBar::sub-line:vertical:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); }
+QScrollBar::up-arrow:vertical { image: url(:/icons/scroll-up.svg); width: 9px; height: 9px; }
+QScrollBar::down-arrow:vertical { image: url(:/icons/scroll-down.svg); width: 9px; height: 9px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }

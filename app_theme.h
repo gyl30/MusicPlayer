@@ -5,7 +5,8 @@ enum class app_theme
 {
     light,
     dark,
-    xp
+    xp,
+    mac
 };
 
 // 当前生效的主题，尚未设置时为亮色。

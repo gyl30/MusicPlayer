@@ -15,6 +15,7 @@
 class QTreeWidget;
 class QTreeWidgetItem;
 class QCloseEvent;
+class QHBoxLayout;
 class QPushButton;
 class QLineEdit;
 class QStackedWidget;
@@ -91,6 +92,8 @@ class playlist_window : public QMainWindow
     void uncover_list();
     void update_resize_handles();
     void update_theme_button();
+    // Mac 主题的窗口按钮在左侧、标题居中，其他主题的窗口按钮在右侧。
+    void arrange_title_bar();
     void clear_playing_indicator();
     void populate_playlists_on_startup();
     void show_load_error();
@@ -161,6 +164,10 @@ class playlist_window : public QMainWindow
     QPushButton* lyrics_button_ = nullptr;
     bool lyrics_open_ = false;
     QPushButton* theme_button_ = nullptr;
+    QHBoxLayout* title_layout_ = nullptr;
+    QList<QWidget*> title_labels_;
+    // 依次为最小化、最大化、关闭。
+    QList<QPushButton*> window_buttons_;
     QList<QWidget*> resize_handles_;
     tray_icon* tray_icon_ = nullptr;
 
