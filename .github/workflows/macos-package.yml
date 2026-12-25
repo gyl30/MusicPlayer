@@ -13,7 +13,7 @@ jobs:
   dmg:
     name: ${{ matrix.arch }} DMG
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +22,9 @@ jobs:
             arch: x86_64
           - runner: macos-15
             arch: arm64
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-archives
+      VCPKG_TRIPLET: x64-osx-dynamic-release
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -31,9 +34,44 @@ jobs:
         with:
           version: 6.9.3
           arch: clang_64
-          modules: qtmultimedia
-      - name: 安装 SDL2、Boost 和 FFmpeg
+          modules: qtmultimedia qt5compat
+      - name: 安装 SDL2、Boost 和 FFmpeg（arm64）
+        if: matrix.arch == 'arm64'
         run: brew install sdl2 boost ffmpeg pkg-config
+      # Homebrew 不再为 Intel 提供预编译包，现场编译全部依赖会超时，改用 vcpkg 只编译所需部分并缓存。
+      - name: 记录 vcpkg 和 Xcode 版本（x86_64）
+        if: matrix.arch == 'x86_64'
+        id: toolchain
+        run: |
+          root="${VCPKG_INSTALLATION_ROOT:-/usr/local/share/vcpkg}"
+          test -x "$root/vcpkg" || { echo "vcpkg is not installed on this runner" >&2; exit 1; }
+          echo "VCPKG_INSTALLATION_ROOT=$root" >> "$GITHUB_ENV"
+          echo "vcpkg=$(git -C "$root" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "xcode=$(xcodebuild -version | tr -d '\n' | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - name: 恢复 vcpkg 二进制缓存（x86_64）
+        if: matrix.arch == 'x86_64'
+        id: vcpkg-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .vcpkg-archives
+          key: macos-15-intel-vcpkg-${{ steps.toolchain.outputs.vcpkg }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('vcpkg.json', 'packaging/triplets/*.cmake') }}
+      - name: 安装 SDL2、Boost 和 FFmpeg（x86_64）
+        if: matrix.arch == 'x86_64'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          brew install autoconf automake libtool nasm pkgconf
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install --triplet "$VCPKG_TRIPLET" --host-triplet "$VCPKG_TRIPLET" \
+            --overlay-triplets="$PWD/packaging/triplets" --x-install-root="$RUNNER_TEMP/vcpkg_installed"
+          echo "$RUNNER_TEMP/vcpkg_installed/$VCPKG_TRIPLET/tools/ffmpeg" >> "$GITHUB_PATH"
+      - name: 保存 vcpkg 二进制缓存（x86_64）
+        if: matrix.arch == 'x86_64' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .vcpkg-archives
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: 检查原生 runner 架构
         run: |
           actual=$(uname -m)
@@ -43,8 +81,18 @@ jobs:
           }
       - name: 配置、构建并运行 Qt 测试
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$(brew --prefix sdl2);$(brew --prefix boost)"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+            installed="$RUNNER_TEMP/vcpkg_installed"
+            export PKG_CONFIG_PATH="$installed/$VCPKG_TRIPLET/lib/pkgconfig"
+            options=(-DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+                     -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_INSTALLED_DIR="$installed"
+                     -DVCPKG_OVERLAY_TRIPLETS="$PWD/packaging/triplets"
+                     -DVCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET" -DVCPKG_HOST_TRIPLET="$VCPKG_TRIPLET"
+                     -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR")
+          else
+            options=(-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$(brew --prefix sdl2);$(brew --prefix boost)")
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "${options[@]}"
           cmake --build build --parallel 3
           ctest --test-dir build --output-on-failure -j2
       - name: 生成并检查 DMG
@@ -55,6 +103,29 @@ jobs:
           hdiutil verify "$package"
           mv "$package" "dist/MusicPlayer-${{ matrix.arch }}.dmg"
           ls -lh "dist/MusicPlayer-${{ matrix.arch }}.dmg"
+      - name: 从 DMG 启动并检查依赖
+        run: |
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach "dist/MusicPlayer-${{ matrix.arch }}.dmg" -nobrowse -readonly -mountpoint "$mount"
+          app="$mount/MusicPlayer.app/Contents"
+          test -f "$app/Resources/app_icon.icns"
+          lipo -archs "$app/MacOS/MusicPlayer" | grep -qw "${{ matrix.arch }}"
+          # 只允许依赖系统库和安装包内的库；程序只用 SQLite，不检查 Qt 自带的其他数据库驱动。
+          find "$app/MacOS" "$app/Frameworks" "$app/PlugIns" -type f ! \( -path '*/sqldrivers/*' ! -name 'libqsqlite*' \) | while read -r file; do
+            if file -b "$file" | grep -q Mach-O; then otool -L "$file" | tail -n +2 | awk '{print $1}'; fi
+          done | sort -u > dependencies.txt
+          if grep -Ev '^(@|/System/|/usr/lib/)' dependencies.txt; then
+            echo "Bundle depends on files outside the package" >&2
+            exit 1
+          fi
+          env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FRAMEWORK_PATH SDL_AUDIODRIVER=dummy \
+            "$app/MacOS/MusicPlayer" > launch.log 2>&1 &
+          pid=$!
+          sleep 5
+          kill -0 "$pid" 2>/dev/null || { cat launch.log; echo "MusicPlayer exited early" >&2; exit 1; }
+          kill "$pid"
+          wait "$pid" || true
+          hdiutil detach "$mount" -force
       - name: 上传 macOS 安装包
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

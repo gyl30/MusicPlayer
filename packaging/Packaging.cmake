@@ -31,9 +31,15 @@ if(WIN32)
     set(CPACK_NSIS_DISPLAY_NAME MusicPlayer)
     set(CPACK_PACKAGE_EXECUTABLES MusicPlayer MusicPlayer)
     set(CPACK_NSIS_EXECUTABLES_DIRECTORY "${CMAKE_INSTALL_BINDIR}")
+    # 安装程序、卸载程序和系统“应用”列表中的图标。
+    set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/packaging/app_icon.ico")
+    set(CPACK_NSIS_MUI_UNIICON "${CPACK_NSIS_MUI_ICON}")
+    set(CPACK_NSIS_INSTALLED_ICON_NAME "${CMAKE_INSTALL_BINDIR}\\\\MusicPlayer.exe")
     set(notice_dir "${CMAKE_INSTALL_DATADIR}/MusicPlayer/licenses")
 elseif(APPLE)
     find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${qt_bin_dir}" NO_DEFAULT_PATH REQUIRED)
+    # macdeployqt 按安装后程序中的库路径查找要打包的库，并在打包后移除这些路径。
+    set_target_properties(MusicPlayer PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
     install(TARGETS MusicPlayer BUNDLE DESTINATION .)
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/packaging/DeployMac.cmake.in"
                    "${CMAKE_CURRENT_BINARY_DIR}/DeployMac.cmake" @ONLY)

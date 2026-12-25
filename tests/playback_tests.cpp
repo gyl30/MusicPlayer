@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <QtEndian>
 #include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
@@ -156,6 +157,25 @@ private:
         return menus;
     }
 
+    // 在主题按钮的菜单中选择名为 name 的主题，返回打开菜单时已勾选的项目。
+    static QStringList choose_theme(playlist_window& window, const QString& name)
+    {
+        QStringList checked;
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (menu == nullptr) return;
+            for (auto* action : menu->actions())
+            {
+                if (action->isChecked()) checked.append(action->text());
+                if (action->text() == name) menu->setActiveAction(action);
+            }
+            QTest::keyClick(menu, name.isEmpty() ? Qt::Key_Escape : Qt::Key_Return);
+        });
+        window.findChild<QPushButton*>("themeButton")->click();
+        return checked;
+    }
+
     int pending_durations()
     {
         QSqlQuery query("SELECT COUNT(DISTINCT s.song_id) FROM PlaylistSongs ps JOIN Songs s ON s.song_id = ps.song_id "
@@ -276,19 +296,22 @@ private:
         QCOMPARE(output.write(joined), joined.size());
     }
 
-    // 两段参数不同的 Ogg 拼接，前一段 seconds 秒可以正常解码，读到后一段时出错。前一段另存为 broken-part.ogg。
-    void encode_broken_ogg(const QString& path, int seconds)
+    // 生成 WavPack 文件，前 seconds 秒可以正常解码，之后的块头被破坏，读到时出错。
+    void encode_broken_file(const QString& path, int seconds)
     {
-        const QString part = temp_.filePath("broken-part.ogg");
-        const QString tail = temp_.filePath("broken-tail.ogg");
-        encode({"-f", "lavfi", "-i", QString("sine=frequency=440:sample_rate=44100:duration=%1").arg(seconds), part});
-        encode({"-i", tone_, "-t", "1", "-ac", "2", tail});
-        QVERIFY(QFile::remove(path) || !QFile::exists(path));
-        QVERIFY(QFile::copy(part, path));
-        QFile output(path);
-        QFile input(tail);
-        QVERIFY(output.open(QFile::Append) && input.open(QFile::ReadOnly));
-        QCOMPARE(output.write(input.readAll()), input.size());
+        constexpr int kSampleRate = 44100;
+        encode({"-f", "lavfi", "-i", QString("sine=frequency=440:sample_rate=%1:duration=%2").arg(kSampleRate).arg(seconds + 1), path});
+        QFile file(path);
+        QVERIFY(file.open(QFile::ReadWrite));
+        const QByteArray content = file.readAll();
+        // 块头第 16 字节起是该块第一个采样的序号。
+        qsizetype header = content.indexOf("wvpk");
+        while (header >= 0 && qFromLittleEndian<quint32>(content.constData() + header + 16) < quint32(seconds * kSampleRate))
+        {
+            header = content.indexOf("wvpk", header + 4);
+        }
+        QVERIFY(header > 0);
+        QVERIFY(file.seek(header) && file.write("xxxx") == 4);
     }
 
     // 生成带标签的歌曲：每项为文件名、标题、歌手，返回路径。
@@ -1644,13 +1667,15 @@ private slots:
         auto* button = window.findChild<QPushButton*>("themeButton");
         QVERIFY(button != nullptr);
         QCOMPARE(current_theme(), app_theme::light);
-        QCOMPARE(button->toolTip(), QString("切换到暗色模式"));
+        QCOMPARE(button->toolTip(), QString("切换主题"));
+        // 关闭菜单而不选择时保持原来的主题。
+        QCOMPARE(choose_theme(window, {}), QStringList{"亮色模式"});
+        QCOMPARE(current_theme(), app_theme::light);
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         QTest::qWait(50);
         const QImage original = window.grab().toImage();
-        button->click();
+        QCOMPARE(choose_theme(window, "暗色模式"), QStringList{"亮色模式"});
         QCOMPARE(current_theme(), app_theme::dark);
-        QCOMPARE(button->toolTip(), QString("切换到 XP 风格"));
         QVERIFY(qApp->styleSheet().contains("#141518"));
         QCOMPARE(settings.value("appearance/theme").toString(), QString("dark"));
         auto* volume = window.findChild<volume_meter*>();
@@ -1689,9 +1714,8 @@ private slots:
         const QSize before = window.size();
 
         // XP 主题作用于整个窗口：蓝色标题栏上的白色图标、米色面板、白色列表。
-        button->click();
+        QCOMPARE(choose_theme(window, "XP 风格"), QStringList{"暗色模式"});
         QCOMPARE(current_theme(), app_theme::xp);
-        QCOMPARE(button->toolTip(), QString("切换到 Mac 风格"));
         QCOMPARE(settings.value("appearance/theme").toString(), QString("xp"));
         QCOMPARE(window.size(), before);
         QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#0B4FCE"));
@@ -1714,9 +1738,8 @@ private slots:
         QVERIFY(same_after_restart());
 
         // Mac 主题的窗口按钮在左侧，依次为关闭、最小化、最大化，标题居中。
-        button->click();
+        QCOMPARE(choose_theme(window, "Mac 风格"), QStringList{"XP 风格"});
         QCOMPARE(current_theme(), app_theme::mac);
-        QCOMPARE(button->toolTip(), QString("切换到亮色模式"));
         QCOMPARE(window.size(), before);
         QCoreApplication::processEvents();
         const auto rect_of = [&window](const char* name)
@@ -1732,7 +1755,7 @@ private slots:
         QVERIFY2(qAbs(title_center - window.width() / 2) <= 6, qPrintable(QString::number(title_center)));
         QVERIFY(same_after_restart());
 
-        button->click();
+        QCOMPARE(choose_theme(window, "亮色模式"), QStringList{"Mac 风格"});
         QTRY_VERIFY(rect_of("appLogo").left() < 20);
         QCOMPARE(current_theme(), app_theme::light);
         QCOMPARE(window.size(), before);
@@ -1949,15 +1972,15 @@ private slots:
         lyrics_button->click();
 
         // 切换主题后立即按新的底色重新计算。
-        window.findChild<QPushButton*>("themeButton")->click();
+        choose_theme(window, "暗色模式");
         QVERIFY(close_to(top(), app_frame::tinted(frame->base_color(), Qt::red)));
         QVERIFY(!close_to(top(), expected));
         // XP 和 Mac 主题的背景不随封面变色。
-        window.findChild<QPushButton*>("themeButton")->click();
+        choose_theme(window, "XP 风格");
         QCOMPARE(window.grab().toImage().pixelColor(5, 60), frame->base_color());
-        window.findChild<QPushButton*>("themeButton")->click();
+        choose_theme(window, "Mac 风格");
         QCOMPARE(window.grab().toImage().pixelColor(5, 60), frame->base_color());
-        window.findChild<QPushButton*>("themeButton")->click();
+        choose_theme(window, "亮色模式");
         QVERIFY(close_to(top(), expected));
 
         QVERIFY(QMetaObject::invokeMethod(player, "on_playback_stopped"));
@@ -1982,7 +2005,8 @@ private slots:
         group->setExpanded(true);
         const QImage expanded = arrow();
         const QColor background = empty.pixelColor(0, 0);
-        QCOMPARE(text_contrast(empty, background), 1.0);
+        // 背景渐变在行内可能差一级颜色。
+        QVERIFY(text_contrast(empty, background) < 1.01);
         QVERIFY(text_contrast(collapsed, background) >= 3);
         QVERIFY(text_contrast(expanded, background) >= 3);
         QVERIFY(collapsed != expanded);
@@ -1997,7 +2021,6 @@ private slots:
         playlist_window window;
         window.show();
         auto* cover = window.findChild<QLabel*>("coverArtLabel");
-        auto* theme = window.findChild<QPushButton*>("themeButton");
         // 图标里最多的不透明颜色。
         const auto icon_color = [cover]
         {
@@ -2023,13 +2046,13 @@ private slots:
             QTRY_COMPARE(cover->width(), size.width() == 540 ? 160 : 104);
             QCOMPARE(qRound(cover->pixmap().deviceIndependentSize().width()), cover->width() * 2 / 5);
             QCOMPARE(icon_color(), QColor("#1478E8"));
-            theme->click();
+            choose_theme(window, "暗色模式");
             QCOMPARE(icon_color(), QColor("#61ACFA"));
-            theme->click();
+            choose_theme(window, "XP 风格");
             QCOMPARE(icon_color(), QColor("#C25700"));
-            theme->click();
+            choose_theme(window, "Mac 风格");
             QCOMPARE(icon_color(), QColor("#1F63C6"));
-            theme->click();
+            choose_theme(window, "亮色模式");
             QCOMPARE(icon_color(), QColor("#1478E8"));
         }
     }
@@ -2265,6 +2288,7 @@ private slots:
         QTest::keyClick(tree, Qt::Key_Return);
         QCOMPARE(playlist->isExpanded(), !expanded);
 
+        playlist->setExpanded(true);
         tree->clearSelection();
         playlist->child(0)->setSelected(true);
         QTest::keyClick(tree, Qt::Key_Delete);
@@ -2912,6 +2936,58 @@ private slots:
     }
 
     // 打开歌词后把窗口缩窄，歌词只盖住列表区域，播放控制和歌词按钮仍可用。
+    void window_size_restored()
+    {
+        const auto reopened = []
+        {
+            playlist_window window;
+            window.show();
+            return std::pair(window.size(), window.isMaximized());
+        };
+        const QSize screen = QGuiApplication::primaryScreen()->availableGeometry().size();
+        QCOMPARE(reopened(), std::pair(QSize(540, 740).boundedTo(screen), false));
+        {
+            playlist_window window;
+            window.show();
+            window.resize(400, 520);
+        }
+        QCOMPARE(reopened(), std::pair(QSize(400, 520), false));
+
+        // 为歌词加宽的部分不保留，因为启动时歌词是关闭的。
+        {
+            playlist_window window;
+            window.show();
+            window.findChild<QPushButton*>("lyricsButton")->click();
+            QTRY_VERIFY(window.width() > 700);
+        }
+        QCOMPARE(reopened(), std::pair(QSize(400, 520), false));
+
+        // 最大化时退出，下次仍最大化，还原后回到原来的大小。
+        {
+            playlist_window window;
+            window.show();
+            window.showMaximized();
+            QTRY_VERIFY(window.width() > 700);
+        }
+        {
+            playlist_window window;
+            window.show();
+            QVERIFY(window.isMaximized());
+            window.showNormal();
+            QTRY_COMPARE(window.size(), QSize(400, 520));
+        }
+
+        // 保存的大小超出屏幕、过小或无效时调整到可用范围。
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        for (const auto& [saved, expected] : {std::pair(QVariant(QSize(5000, 5000)), screen),
+                                              std::pair(QVariant(QSize(10, 10)), QSize(340, 400)),
+                                              std::pair(QVariant("损坏"), QSize(340, 400))})
+        {
+            settings.setValue("window/size", saved);
+            QCOMPARE(reopened().first, expected);
+        }
+    }
+
     void lyrics_narrow_window()
     {
         playlist_window window;
@@ -3890,8 +3966,8 @@ private slots:
 
     void read_error_after_buffered_audio()
     {
-        const QString file = temp_.filePath("broken.ogg");
-        encode_broken_ogg(file, 2);
+        const QString file = temp_.filePath("broken.wv");
+        encode_broken_file(file, 2);
         playback_controller controller;
         QSignalSpy errors(&controller, &playback_controller::playback_error);
         QSignalSpy finished(&controller, &playback_controller::playback_finished);
@@ -3919,8 +3995,8 @@ private slots:
 
     void read_error_while_paused()
     {
-        const QString file = temp_.filePath("broken-paused.ogg");
-        encode_broken_ogg(file, 1);
+        const QString file = temp_.filePath("broken-paused.wv");
+        encode_broken_file(file, 1);
         playback_controller controller;
         QSignalSpy errors(&controller, &playback_controller::playback_error);
         QSignalSpy finished(&controller, &playback_controller::playback_finished);
@@ -4807,6 +4883,7 @@ private slots:
         QVERIFY(manager->add_songs_to_playlist(lists.last().id, {"/missing/b.mp3"}));
         QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 2, 3000);
         auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        tree->topLevelItem(0)->setExpanded(true);
         tree->topLevelItem(0)->child(0)->setSelected(true);
         const auto before = database_snapshot();
 
@@ -5317,6 +5394,67 @@ private slots:
         QCOMPARE(failures(), expected_errors);
     }
 
+    // 播放失败后等待跳歌期间改放别的歌或停止，不再自动跳歌。
+    void manual_choice_cancels_skip()
+    {
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* controller = window.findChild<playback_controller*>();
+        const QString other = temp_.filePath("skip-other.wav");
+        QVERIFY(QFile::copy(tone_, other));
+        QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {temp_.filePath("skip-missing.wav"), tone_, other}));
+        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        const auto play = [&](int index)
+        {
+            return QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(index)), Q_ARG(int, 0));
+        };
+        QSignalSpy started(controller, &playback_controller::playback_started);
+        QVERIFY(play(0));
+        QVERIFY(play(1));
+        QTest::qWait(400);
+        QCOMPARE(started.count(), 1);
+        QCOMPARE(started.first().first().toString(), tone_);
+
+        QVERIFY(play(0));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+        QTest::qWait(400);
+        QCOMPARE(started.count(), 1);
+
+        // 没有别的操作时仍会跳到下一首。
+        QVERIFY(play(0));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 1000);
+    }
+
+    // 连续失败的提示打开期间不再跳歌，也不再弹出第二个提示。
+    void failure_limit_single_dialog()
+    {
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        QStringList paths;
+        for (int i = 0; i < 5; ++i) paths.append(temp_.filePath(QString("single-dialog-%1.wav").arg(i)));
+        QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, paths));
+        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        const auto dialogs = [&window]
+        {
+            int count = 0;
+            for (auto* box : window.findChildren<QMessageBox*>()) count += box->text().contains("首歌曲播放失败");
+            return count;
+        };
+        int shown = 0;
+        QTimer::singleShot(500, &window, [&]
+        {
+            shown = dialogs();
+            for (auto* box : window.findChildren<QMessageBox*>()) box->close();
+        });
+        for (int i = 0; i < 5; ++i)
+        {
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(i)), Q_ARG(int, 0)));
+        }
+        QCOMPARE(shown, 1);
+        QTest::qWait(300);
+        QCOMPARE(dialogs(), 0);
+    }
+
     void shuffle_manual_selection()
     {
         playlist_window window;
@@ -5624,6 +5762,45 @@ private slots:
         QCOMPARE(started.count(), 1);
         QCOMPARE(started.first().first().toString(), second);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    // Delete 只移除看得见的选中歌曲。
+    void delete_ignores_hidden_songs()
+    {
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        const qint64 id = manager->get_all_playlists().first().id;
+        const QString other = temp_.filePath("delete-hidden-other.wav");
+        QVERIFY(QFile::copy(tone_, other));
+        QVERIFY(manager->add_songs_to_playlist(id, {tone_, other}));
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const auto count = [&] { return manager->get_playlist_by_id(id).songs.size(); };
+        const auto press_delete = [&](bool expanded)
+        {
+            tree->topLevelItem(0)->setExpanded(true);
+            tree->setCurrentItem(tree->topLevelItem(0)->child(0));
+            tree->topLevelItem(0)->setExpanded(expanded);
+            tree->setFocus();
+            QTest::keyClick(tree, Qt::Key_Delete);
+        };
+        press_delete(false);
+        QCOMPARE(count(), 2);
+
+        // 被搜索过滤掉的歌曲也不移除。
+        tree->topLevelItem(0)->setExpanded(true);
+        auto* search = window.findChild<QLineEdit*>("songSearchEdit");
+        search->setText("delete-hidden-other");
+        QVERIFY(tree->topLevelItem(0)->child(0)->isHidden());
+        press_delete(true);
+        QCOMPARE(count(), 2);
+        search->clear();
+
+        press_delete(true);
+        QCOMPARE(count(), 1);
+        QCOMPARE(manager->get_playlist_by_id(id).songs.first().file_path, other);
     }
 
     void move_playing_song()

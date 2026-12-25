@@ -8,7 +8,7 @@
 
 ## 构建
 
-需要 CMake 3.21+、C++17、Qt6 Widgets/Multimedia/Svg/Sql、SDL2、Boost，
+需要 CMake 3.21+、C++17、Qt6 Widgets/Multimedia/Svg/Sql/Core5Compat、SDL2、Boost，
 以及 FFmpeg 5.1 或更新版本。使用与目标编译器、架构一致的依赖。
 Qt 和 FFmpeg 的库/插件部署不由源码目录中的绝对路径保证。
 
@@ -16,7 +16,7 @@ Debian 12 的系统依赖：
 
 ```sh
 sudo apt-get install build-essential cmake pkg-config qt6-base-dev \
-  qt6-multimedia-dev qt6-svg-dev libsdl2-dev libboost-dev \
+  qt6-multimedia-dev qt6-svg-dev qt6-5compat-dev libsdl2-dev libboost-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
   libqt6sql6-sqlite ffmpeg dpkg-dev file
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -86,6 +86,9 @@ cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-macos --parallel 2
 cpack --config build-macos/CPackConfig.cmake -G DragNDrop -B dist
 ```
+
+Homebrew 不再为 Intel Mac 提供预编译包，Intel 版依赖改由 vcpkg 编译，
+配置见 `packaging/triplets`，最低支持 macOS 12；步骤见 `.github/workflows/macos-package.yml`。
 
 安装阶段调用 `macdeployqt` 部署 `.app`，CPack DragNDrop 生成 DMG。
 在真实目标机检查 `otool -L`、插件、架构、图标及启动，确保不残留开发路径。

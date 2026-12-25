@@ -19,6 +19,7 @@ class QHBoxLayout;
 class QPushButton;
 class QLineEdit;
 class QStackedWidget;
+class QTimer;
 class music_library_view;
 class list_empty_hint;
 
@@ -92,6 +93,9 @@ class playlist_window : public QMainWindow
     void uncover_list();
     void update_resize_handles();
     void update_theme_button();
+    void show_theme_menu();
+    void restore_window_size();
+    void save_window_size() const;
     // Mac 主题的窗口按钮在左侧、标题居中，其他主题的窗口按钮在右侧。
     void arrange_title_bar();
     void clear_playing_indicator();
@@ -204,6 +208,8 @@ class playlist_window : public QMainWindow
     QList<int> shuffled_indices_;
     int current_shuffle_index_ = -1;
 
+    // 播放失败后稍等再跳到下一首，期间开始播放或停止则取消。
+    QTimer* skip_timer_ = nullptr;
     int consecutive_failures_ = 0;
     const int MAX_CONSECUTIVE_FAILURES = 5;
 };

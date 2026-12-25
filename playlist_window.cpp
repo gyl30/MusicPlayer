@@ -167,26 +167,14 @@ static const theme_text& theme_label(app_theme theme)
 {
     static constexpr theme_text kLight{":/icons/sun.svg", "亮色模式"};
     static constexpr theme_text kDark{":/icons/moon.svg", "暗色模式"};
-    static constexpr theme_text kXp{":/icons/classic.svg", " XP 风格"};
-    static constexpr theme_text kMac{":/icons/classic-mac.svg", " Mac 风格"};
+    static constexpr theme_text kXp{":/icons/classic.svg", "XP 风格"};
+    static constexpr theme_text kMac{":/icons/classic-mac.svg", "Mac 风格"};
     switch (theme)
     {
         case app_theme::dark: return kDark;
         case app_theme::xp: return kXp;
         case app_theme::mac: return kMac;
         default: return kLight;
-    }
-}
-
-// 主题按钮按亮色、暗色、XP、Mac 的顺序循环切换。
-static app_theme next_theme(app_theme theme)
-{
-    switch (theme)
-    {
-        case app_theme::light: return app_theme::dark;
-        case app_theme::dark: return app_theme::xp;
-        case app_theme::xp: return app_theme::mac;
-        default: return app_theme::light;
     }
 }
 
@@ -346,6 +334,10 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     apply_app_theme(saved_theme());
 
     controller_ = new playback_controller(this);
+    skip_timer_ = new QTimer(this);
+    skip_timer_->setSingleShot(true);
+    skip_timer_->setInterval(200);
+    connect(skip_timer_, &QTimer::timeout, this, [this] { step_song(1); });
     playlist_manager_ = new playlist_manager(this);
     player_window_ = new player_window(controller_, this);
 
@@ -375,7 +367,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     setWindowTitle("音乐播放器");
     layout()->setSizeConstraint(QLayout::SetNoConstraint);
     setMinimumSize(kMinWindowSize);
-    resize(540, 740);
+    restore_window_size();
     // 避免启动后焦点框落在第一个控制按钮上，按 Tab 再进入控件。
     centralWidget()->setFocus();
 }
@@ -383,7 +375,27 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
 playlist_window::~playlist_window()
 {
     save_playback_state();
+    save_window_size();
     player_window_->close();
+}
+
+void playlist_window::restore_window_size()
+{
+    const QSettings settings("MusicPlayer", "MusicPlayer");
+    const QSize saved = settings.value("window/size", QSize(540, 740)).toSize();
+    resize(saved.boundedTo(screen()->availableGeometry().size()).expandedTo(kMinWindowSize));
+    if (settings.value("window/maximized", false).toBool()) setWindowState(Qt::WindowMaximized);
+}
+
+void playlist_window::save_window_size() const
+{
+    const bool enlarged = isMaximized() || isFullScreen();
+    QSize normal = enlarged ? normalGeometry().size() : size();
+    // 启动时歌词是关闭的，不计入为歌词加宽的部分。
+    if (lyrics_widened_window_ && normal.width() >= kMinWindowSize.width() + kLyricsPanelWidth) normal.rwidth() -= lyrics_window_growth_;
+    QSettings settings("MusicPlayer", "MusicPlayer");
+    settings.setValue("window/size", normal);
+    settings.setValue("window/maximized", isMaximized());
 }
 
 void playlist_window::show_load_error()
@@ -405,6 +417,8 @@ void playlist_window::closeEvent(QCloseEvent* event)
 {
     if (tray_icon_->isVisible())
     {
+        // 隐藏到托盘后可能随系统关机被直接结束，不等退出时再保存。
+        save_window_size();
         hide();
         event->ignore();
         QSettings settings("MusicPlayer", "MusicPlayer");
@@ -490,12 +504,9 @@ void playlist_window::setup_ui()
     theme_button_ = new QPushButton(title_bar);
     theme_button_->setObjectName("themeButton");
     theme_button_->setFocusPolicy(Qt::NoFocus);
-    connect(theme_button_, &QPushButton::clicked, this, [this]
-    {
-        apply_app_theme(next_theme(current_theme()));
-        arrange_title_bar();
-        update_theme_button();
-    });
+    theme_button_->setToolTip("切换主题");
+    theme_button_->setAccessibleName(theme_button_->toolTip());
+    connect(theme_button_, &QPushButton::clicked, this, &playlist_window::show_theme_menu);
     auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
     minimize_button->setAccessibleName("最小化");
@@ -700,11 +711,28 @@ void playlist_window::arrange_title_bar()
 
 void playlist_window::update_theme_button()
 {
-    const app_theme theme = current_theme();
-    // 图标表示当前主题，提示说明点击后的主题。
-    theme_button_->setIcon(themed_icon(theme_label(theme).icon));
-    theme_button_->setToolTip(QString("切换到%1").arg(theme_label(next_theme(theme)).name));
-    theme_button_->setAccessibleName(theme_button_->toolTip());
+    // 图标表示当前主题。
+    theme_button_->setIcon(themed_icon(theme_label(current_theme()).icon));
+}
+
+void playlist_window::show_theme_menu()
+{
+    QMenu menu(this);
+    for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
+    {
+        QAction* action = menu.addAction(theme_label(theme).name);
+        action->setData(static_cast<int>(theme));
+        action->setCheckable(true);
+        action->setChecked(theme == current_theme());
+    }
+    const QAction* chosen = menu.exec(theme_button_->mapToGlobal(QPoint(theme_button_->width() - menu.sizeHint().width(), theme_button_->height())));
+    if (chosen == nullptr)
+    {
+        return;
+    }
+    apply_app_theme(static_cast<app_theme>(chosen->data().toInt()));
+    arrange_title_bar();
+    update_theme_button();
 }
 
 void playlist_window::update_resize_handles()
@@ -1037,6 +1065,7 @@ void playlist_window::on_playback_mode_changed(playback_mode new_mode)
 
 void playlist_window::on_stop_requested()
 {
+    skip_timer_->stop();
     controller_->stop();
     clear_playing_indicator();
     restored_song_item_ = nullptr;
@@ -1175,17 +1204,16 @@ void playlist_window::handle_playback_error_strategy(const QString& error_messag
     {
         LOG_ERROR("连续失败达到上限 停止播放 consecutive {}", MAX_CONSECUTIVE_FAILURES);
         on_stop_requested();
+        consecutive_failures_ = 0;
 
         QMessageBox::warning(
             this, "播放停止", QString("连续 %1 首歌曲播放失败，已停止播放。\n最后错误: %2").arg(MAX_CONSECUTIVE_FAILURES).arg(error_message));
-
-        consecutive_failures_ = 0;
         return;
     }
 
     LOG_INFO("播放出错 自动跳到下一首");
 
-    QTimer::singleShot(200, this, [this]() { step_song(1); });
+    skip_timer_->start();
 }
 
 void playlist_window::generate_shuffled_list(QTreeWidgetItem* playlist_item, int start_song_index)
@@ -1354,6 +1382,7 @@ void playlist_window::play_song_item(QTreeWidgetItem* item, bool increment_play_
         return;
     }
 
+    skip_timer_->stop();
     current_playing_file_path_ = item->data(0, Qt::UserRole).toString();
     current_playing_playlist_id_ = item->parent()->data(0, Qt::UserRole).toLongLong();
     library_queue_.clear();
@@ -1893,6 +1922,7 @@ void playlist_window::build_library_queue(const QString& file_path)
 
 void playlist_window::play_library_entry(int index, qint64 restore_position_ms)
 {
+    skip_timer_->stop();
     clear_playing_indicator();
     library_queue_index_ = index;
     restored_library_song_ = false;
@@ -1994,7 +2024,8 @@ playlist_window::song_selection playlist_window::selected_songs() const
     song_selection songs;
     for (QTreeWidgetItem* item : song_tree_widget_->selectedItems())
     {
-        if (item->parent() == nullptr)
+        // 折叠或搜索时看不到的歌曲仍保持选中，不对它们操作。
+        if (item->parent() == nullptr || !item->parent()->isExpanded() || item->isHidden() || item->parent()->isHidden())
         {
             continue;
         }
