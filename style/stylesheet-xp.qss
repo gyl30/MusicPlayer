@@ -63,7 +63,7 @@ QSlider#progressSlider::handle:horizontal:hover, QSlider#progressSlider::handle:
 QTreeWidget { background: #FFFFFF; border: 1px solid #7F9DB9; selection-background-color: transparent; }
 QTreeWidget::branch { background: transparent; }
 #playerBody, #playbackPage { background: transparent; }
-#lyricsView { background: #FFFFFF; border: 1px solid #7F9DB9; qproperty-normalColor: #4D4D4D; qproperty-activeColor: #0B4FCE; qproperty-activeBackground: #DCE8FB; }
+#lyricsView { background: #FFFFFF; border: 1px solid #7F9DB9; qproperty-normalColor: #4D4D4D; qproperty-activeColor: #0B4FCE; qproperty-activeBackground: #DCE8FB; qproperty-hoverBackground: #EFF3FB; qproperty-rowRadius: 0; }
 
 QLineEdit { background: #FFFFFF; color: #000000; border: 1px solid #7F9DB9; border-radius: 0; padding: 5px 6px; selection-background-color: #316AC5; selection-color: #FFFFFF; }
 QLineEdit:focus { border-color: #316AC5; }

@@ -36,7 +36,7 @@ QSlider#progressSlider::handle:horizontal:hover { background: #7DBBFB; }
 QSlider#progressSlider::handle:horizontal:pressed { background: #4A97E6; }
 QTreeWidget { background: transparent; border: none; selection-background-color: transparent; }
 QTreeWidget::branch { background: transparent; }
-#lyricsView { background: transparent; qproperty-normalColor: #9499A2; qproperty-activeColor: #61ACFA; qproperty-activeBackground: transparent; }
+#lyricsView { background: transparent; qproperty-normalColor: #9499A2; qproperty-activeColor: #8CC3FF; qproperty-activeBackground: #1E3348; qproperty-hoverBackground: #25272B; qproperty-rowRadius: 8; }
 QToolTip, QMenu { color: #F1F2F4; background: #212327; border: 1px solid #303339; padding: 4px; }
 QMenu::item { padding: 7px 20px; border-radius: 6px; }
 QMenu::item:selected { background: #2F3742; }

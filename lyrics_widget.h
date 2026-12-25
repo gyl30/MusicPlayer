@@ -15,6 +15,8 @@ class lyrics_widget : public QWidget
     Q_PROPERTY(QColor normalColor READ normal_color WRITE set_normal_color)
     Q_PROPERTY(QColor activeColor READ active_color WRITE set_active_color)
     Q_PROPERTY(QColor activeBackground READ active_background WRITE set_active_background)
+    Q_PROPERTY(QColor hoverBackground READ hover_background WRITE set_hover_background)
+    Q_PROPERTY(int rowRadius READ row_radius WRITE set_row_radius)
 
    public:
     explicit lyrics_widget(QWidget* parent = nullptr);
@@ -36,11 +38,24 @@ class lyrics_widget : public QWidget
         color_active_ = color;
         update();
     }
-    // 当前行整行的底色，透明时不画。
+    // 当前行和鼠标所在行的底色。
     [[nodiscard]] QColor active_background() const { return active_background_; }
     void set_active_background(const QColor& color)
     {
         active_background_ = color;
+        update();
+    }
+    [[nodiscard]] QColor hover_background() const { return hover_background_; }
+    void set_hover_background(const QColor& color)
+    {
+        hover_background_ = color;
+        update();
+    }
+    // 底色的圆角；为 0 时铺满整行。
+    [[nodiscard]] int row_radius() const { return row_radius_; }
+    void set_row_radius(int radius)
+    {
+        row_radius_ = radius;
         update();
     }
 
@@ -49,6 +64,7 @@ class lyrics_widget : public QWidget
 
    protected:
     void changeEvent(QEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -83,6 +99,8 @@ class lyrics_widget : public QWidget
     QColor color_normal_;
     QColor color_active_;
     QColor active_background_{Qt::transparent};
+    QColor hover_background_{Qt::transparent};
+    int row_radius_ = 0;
     int line_spacing_ = 15;
     int vertical_padding_ = 50;
 

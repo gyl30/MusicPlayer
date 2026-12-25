@@ -1682,7 +1682,7 @@ private slots:
         auto* lyrics = window.findChild<lyrics_widget*>();
         QCOMPARE(volume->property("trackColor").value<QColor>(), QColor("#4A4E55"));
         QCOMPARE(lyrics->property("normalColor").value<QColor>(), QColor("#9499A2"));
-        QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#61ACFA"));
+        QCOMPARE(lyrics->property("activeColor").value<QColor>(), QColor("#8CC3FF"));
         // 为亮色背景设计的深色图标在暗色主题下要换成浅色，否则几乎看不见。
         const auto brightest = [](const QPixmap& pixmap)
         {
@@ -2415,8 +2415,14 @@ private slots:
             QTRY_COMPARE(rect_of(lyrics), rect_of(tree));
             window.resize(900, 740);
         }
-        choose_theme(window, "亮色模式");
-        QCOMPARE(lyrics->active_background().alpha(), 0);
+        // 亮色和暗色主题的当前行是圆角色块，不铺到边缘。
+        for (const auto& [name, current_line] : {std::pair{"暗色模式", "#1E3348"}, std::pair{"亮色模式", "#E3EEFC"}})
+        {
+            choose_theme(window, name);
+            const auto pixel = [&](int x) { return window.grab().toImage().pixelColor(rect_of(lyrics).left() + x, rect_of(lyrics).center().y()); };
+            QTRY_COMPARE(pixel(14), QColor(current_line));
+            QVERIFY(pixel(4) != QColor(current_line));
+        }
         QCOMPARE(lyrics->font().families(), QApplication::font().families());
     }
 

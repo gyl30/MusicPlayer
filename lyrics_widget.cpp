@@ -20,6 +20,8 @@ constexpr int kManualScrollHoldMs = 3000;
 
 constexpr int kLineHorizontalPadding = 20;
 
+constexpr int kRoundedRowInset = 10;
+
 lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
 {
     update_fonts();
@@ -168,7 +170,8 @@ int lyrics_widget::line_at(const QPointF& position) const
     const QPointF content = position - QPointF(kLineHorizontalPadding, current_scroll_y_);
     for (int i = 0; i < line_rects_.size(); ++i)
     {
-        if (line_rects_[i].contains(content))
+        // 行间空隙归相邻的行，与整行底色的范围一致。
+        if (line_rects_[i].adjusted(0, -line_spacing_ / 2.0, 0, line_spacing_ / 2.0).contains(content))
         {
             return i;
         }
@@ -179,7 +182,14 @@ int lyrics_widget::line_at(const QPointF& position) const
 void lyrics_widget::mouseMoveEvent(QMouseEvent* event)
 {
     setCursor(line_at(event->position()) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    update();
     QWidget::mouseMoveEvent(event);
+}
+
+void lyrics_widget::leaveEvent(QEvent* event)
+{
+    update();
+    QWidget::leaveEvent(event);
 }
 
 void lyrics_widget::mouseReleaseEvent(QMouseEvent* event)
@@ -278,6 +288,9 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
         update_layout();
     }
 
+    // 歌词会自己滚动，每次绘制时按鼠标的实际位置确定所在行。
+    const int hovered = underMouse() ? line_at(mapFromGlobal(QCursor::pos())) : -1;
+    const int inset = row_radius_ > 0 ? kRoundedRowInset : 0;
     painter.translate(kLineHorizontalPadding, current_scroll_y_);
 
     for (int i = 0; i < lyrics_.size(); ++i)
@@ -292,10 +305,17 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
 
         bool is_active = (i == current_index_);
 
-        if (is_active)
+        if (is_active || i == hovered)
         {
             const double margin = line_spacing_ / 2.0;
-            painter.fillRect(QRectF(-kLineHorizontalPadding, line_rect.y() - margin, width(), line_rect.height() + line_spacing_), active_background_);
+            const QRectF row(inset - kLineHorizontalPadding, line_rect.y() - margin, width() - 2 * inset, line_rect.height() + line_spacing_);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(is_active ? active_background_ : hover_background_);
+            painter.drawRoundedRect(row, row_radius_, row_radius_);
+        }
+
+        if (is_active)
+        {
             painter.setFont(font_active_);
             painter.setPen(color_active_);
         }
