@@ -6,6 +6,8 @@
 #include <QHideEvent>
 #include <QWheelEvent>
 #include <QMouseEvent>
+#include <QStyle>
+#include <QStyleOption>
 #include "lyrics_widget.h"
 
 constexpr qint64 kLyricPredictionOffsetMs = 250;
@@ -20,12 +22,7 @@ constexpr int kLineHorizontalPadding = 20;
 
 lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
 {
-    font_normal_ = font();
-    font_normal_.setPointSize(10);
-
-    font_active_ = font();
-    font_active_.setPointSize(14);
-    font_active_.setBold(true);
+    update_fonts();
 
     color_normal_ = QColor("#5B616B");
     color_active_ = QColor("#1478E8");
@@ -107,14 +104,32 @@ int lyrics_widget::get_line_at_time(qint64 time_ms) const
     return -1;
 }
 
+void lyrics_widget::update_fonts()
+{
+    const bool reading = height() > 180;
+    font_normal_ = font();
+    font_normal_.setPointSize(reading ? 12 : 10);
+    font_active_ = font();
+    font_active_.setPointSize(reading ? 15 : 12);
+    font_active_.setBold(true);
+    line_spacing_ = reading ? 16 : 8;
+    layout_dirty_ = true;
+}
+
+// 切换主题会更换字体。
+void lyrics_widget::changeEvent(QEvent* event)
+{
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::FontChange) return;
+    update_fonts();
+    if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
+    update();
+}
+
 void lyrics_widget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    const bool reading = height() > 180;
-    font_normal_.setPointSize(reading ? 12 : 10);
-    font_active_.setPointSize(reading ? 15 : 12);
-    line_spacing_ = reading ? 16 : 8;
-    layout_dirty_ = true;
+    update_fonts();
     // 当前行以垂直中心为准，高度变化时先随中心平移，避免歌词短暂移出可见区域。
     if (event->oldSize().isValid()) current_scroll_y_ += (height() - event->oldSize().height()) / 2.0;
     if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
@@ -243,8 +258,12 @@ void lyrics_widget::on_animation_timer()
 void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
 {
     QPainter painter(this);
+    QStyleOption option;
+    option.initFrom(this);
+    style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setClipRect(rect());
+    // 滚动的歌词不压住样式表画的边框。
+    painter.setClipRect(rect().adjusted(1, 1, -1, -1));
 
     if (lyrics_.isEmpty())
     {
@@ -275,6 +294,8 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
 
         if (is_active)
         {
+            const double margin = line_spacing_ / 2.0;
+            painter.fillRect(QRectF(-kLineHorizontalPadding, line_rect.y() - margin, width(), line_rect.height() + line_spacing_), active_background_);
             painter.setFont(font_active_);
             painter.setPen(color_active_);
         }

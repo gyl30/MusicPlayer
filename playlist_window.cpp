@@ -643,7 +643,6 @@ void playlist_window::setup_ui()
     lyrics_panel_ = new app_frame_panel(central_widget, body);
     lyrics_panel_->setObjectName("lyricsPanel");
     auto* lyric_layout = new QVBoxLayout(lyrics_panel_);
-    lyric_layout->setContentsMargins(12, 8, 12, 8);
     lyrics_view_ = new lyrics_widget(lyrics_panel_);
     lyrics_view_->setObjectName("lyricsView");
     connect(lyrics_view_, &lyrics_widget::line_clicked, this, [this](qint64 timestamp_ms)
@@ -810,6 +809,8 @@ void playlist_window::place_lyrics_panel()
         lyrics_panel_->style()->unpolish(lyrics_panel_);
         lyrics_panel_->style()->polish(lyrics_panel_);
     }
+    // 并排时上边与封面对齐，下边与列表对齐；盖住列表时与列表完全重合。
+    lyrics_panel_->layout()->setContentsMargins(beside ? QMargins(0, 14, 10, 10) : QMargins());
     lyrics_panel_->setGeometry(beside ? QRect(body->width() - kLyricsPanelWidth, 0, kLyricsPanelWidth, body->height())
                                       : QRect(list_stack_->mapTo(body, QPoint()), list_stack_->size()));
 }

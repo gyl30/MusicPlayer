@@ -2364,6 +2364,62 @@ private slots:
         controller->stop();
     }
 
+    // 歌词区的底色、边框、当前行和字体都随主题变化。
+    void lyrics_follow_theme()
+    {
+        const QString previous_style = qApp->styleSheet();
+        const QVariant previous_mode = qApp->property("theme");
+        const QFont previous_font = QApplication::font();
+        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        save_theme(app_theme::light);
+        const QList<LyricLine> lines{{0, "First line"}, {1000, "Second line"}, {2000, "Third line"}};
+        const auto prepare = [&lines](playlist_window& window)
+        {
+            window.show();
+            window.findChild<QPushButton*>("lyricsButton")->click();
+            window.resize(900, 740);
+            auto* lyrics = window.findChild<lyrics_widget*>();
+            lyrics->set_lyrics(lines);
+            lyrics->set_current_time(1000);
+        };
+        playlist_window window;
+        prepare(window);
+        auto* lyrics = window.findChild<lyrics_widget*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const auto rect_of = [&window](QWidget* widget) { return QRect(widget->mapTo(&window, QPoint()), widget->size()); };
+        struct expectation
+        {
+            const char* name;
+            const char* frame;
+            const char* border;
+            const char* current_line;
+        };
+        for (const auto& expected : {expectation{"XP 风格", "#ECE9D8", "#7F9DB9", "#DCE8FB"}, expectation{"Mac 风格", "#E8E8E8", "#A5A5A5", "#CFE3FA"}})
+        {
+            choose_theme(window, expected.name);
+            // 与左侧列表同样是四周留白、带边框的白色区域，当前行整行着色并停在中间。
+            QTRY_COMPARE(window.grab().toImage().pixelColor(rect_of(lyrics).left() + 3, rect_of(lyrics).center().y()), QColor(expected.current_line));
+            QTRY_COMPARE(rect_of(lyrics).bottom(), rect_of(tree).bottom());
+            const QRect view = rect_of(lyrics);
+            const QImage image = window.grab().toImage();
+            QCOMPARE(image.pixelColor(view.left() - 3, view.top() + 40), QColor(expected.frame));
+            QCOMPARE(image.pixelColor(view.right() + 4, view.top() + 40), QColor(expected.frame));
+            QCOMPARE(image.pixelColor(view.left(), view.top() + 40), QColor(expected.border));
+            QCOMPARE(image.pixelColor(view.left() + 3, view.top() + 40), QColor(Qt::white));
+            // 切换过来的画面与直接用该主题启动时相同，包括字体。
+            playlist_window restarted;
+            prepare(restarted);
+            QTRY_COMPARE(restarted.findChild<lyrics_widget*>()->grab().toImage(), lyrics->grab().toImage());
+            // 盖住列表时与列表完全重合，不露出另一层边框。
+            window.resize(540, 740);
+            QTRY_COMPARE(rect_of(lyrics), rect_of(tree));
+            window.resize(900, 740);
+        }
+        choose_theme(window, "亮色模式");
+        QCOMPARE(lyrics->active_background().alpha(), 0);
+        QCOMPARE(lyrics->font().families(), QApplication::font().families());
+    }
+
     void lyrics_manual_scroll()
     {
         lyrics_widget lyrics;

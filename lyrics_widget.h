@@ -14,6 +14,7 @@ class lyrics_widget : public QWidget
     Q_OBJECT
     Q_PROPERTY(QColor normalColor READ normal_color WRITE set_normal_color)
     Q_PROPERTY(QColor activeColor READ active_color WRITE set_active_color)
+    Q_PROPERTY(QColor activeBackground READ active_background WRITE set_active_background)
 
    public:
     explicit lyrics_widget(QWidget* parent = nullptr);
@@ -35,11 +36,19 @@ class lyrics_widget : public QWidget
         color_active_ = color;
         update();
     }
+    // 当前行整行的底色，透明时不画。
+    [[nodiscard]] QColor active_background() const { return active_background_; }
+    void set_active_background(const QColor& color)
+    {
+        active_background_ = color;
+        update();
+    }
 
    signals:
     void line_clicked(qint64 timestamp_ms);
 
    protected:
+    void changeEvent(QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -52,6 +61,7 @@ class lyrics_widget : public QWidget
     void on_animation_timer();
 
    private:
+    void update_fonts();
     void update_layout();
     [[nodiscard]] int get_line_at_time(qint64 time_ms) const;
     [[nodiscard]] int line_at(const QPointF& position) const;
@@ -72,6 +82,7 @@ class lyrics_widget : public QWidget
     QFont font_active_;
     QColor color_normal_;
     QColor color_active_;
+    QColor active_background_{Qt::transparent};
     int line_spacing_ = 15;
     int vertical_padding_ = 50;
 
