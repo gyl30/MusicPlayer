@@ -5214,6 +5214,32 @@ private slots:
         QCOMPARE(manager.get_playlist_by_id(id).songs.size(), 4);
     }
 
+    // 读不出信息的文件只读一次，文件变化后才重新读取。
+    void failed_scan_not_repeated()
+    {
+        playlist_manager manager;
+        manager.initialize_and_load();
+        const qint64 id = manager.get_all_playlists().first().id;
+        const QString broken = temp_.filePath("scan-broken.wav");
+        const QString other = temp_.filePath("scan-other.wav");
+        QFile file(broken);
+        QVERIFY(file.open(QFile::WriteOnly) && file.write("not audio") > 0);
+        file.close();
+        QVERIFY(QFile::copy(tone_, other));
+        QStringList scanned;
+        connect(manager.findChild<song_scanner*>(), &song_scanner::songs_scanned, &manager,
+                [&](const QMap<QString, scanned_song>& values) { scanned.append(values.keys()); }, Qt::QueuedConnection);
+        QVERIFY(manager.add_songs_to_playlist(id, {broken}));
+        QTRY_COMPARE_WITH_TIMEOUT(scanned, QStringList{broken}, 3000);
+        QVERIFY(manager.add_songs_to_playlist(id, {other}));
+        QTRY_COMPARE_WITH_TIMEOUT(scanned, (QStringList{broken, other}), 3000);
+
+        QVERIFY(QFile::remove(broken) && QFile::copy(tone_, broken));
+        QVERIFY(manager.add_songs_to_playlist(id, {broken}));
+        QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 0, 3000);
+        QCOMPARE(scanned.size(), 3);
+    }
+
     void metadata_scan_shutdown()
     {
         const auto level = spdlog::get_level();

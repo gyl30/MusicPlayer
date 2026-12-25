@@ -39,6 +39,10 @@ UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 ctest --test-dir build-sanitize --output-on-failure
 ```
 
+## 线上打包
+
+三个平台的打包流程不随推送自动运行，需要安装包时在 GitHub 的 Actions 页面手动触发。
+
 ## Linux 安装包
 
 Linux 采用 CPack DEB，依赖发行版共享库，不捆绑开发机运行库。

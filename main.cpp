@@ -3,6 +3,7 @@
 #include <QIcon>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QTranslator>
 #include "log.h"
 #include "scoped_exit.h"
 #include "playlist_window.h"
@@ -28,6 +29,10 @@ int main(int argc, char* argv[])
              av_version_info(),
              QSysInfo::prettyProductName().toStdString(),
              log_path.toStdString());
+
+    // Qt 自带的按钮和右键菜单（确定、复制、粘贴等）显示中文。
+    QTranslator translator;
+    if (translator.load(":/translations/qtbase_zh_CN.qm")) QApplication::installTranslator(&translator);
 
     QApplication::setWindowIcon(QIcon(":/icons/app_icon.svg"));
     playlist_window main_window;

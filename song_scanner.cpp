@@ -1,3 +1,5 @@
+#include <QFileInfo>
+
 #include "song_scanner.h"
 #include "log.h"
 #include "scoped_exit.h"
@@ -32,6 +34,13 @@ void song_scanner::shutdown()
     }
 }
 
+song_scanner::file_state song_scanner::state_of(const QString& path)
+{
+    const QFileInfo info(path);
+    if (!info.exists()) return {};
+    return {info.size(), info.lastModified()};
+}
+
 void song_scanner::enqueue(const QStringList& paths)
 {
     {
@@ -41,6 +50,12 @@ void song_scanner::enqueue(const QStringList& paths)
             if (scheduled_.contains(path))
             {
                 continue;
+            }
+            const auto failed = failed_.constFind(path);
+            if (failed != failed_.constEnd())
+            {
+                if (*failed == state_of(path)) continue;
+                failed_.erase(failed);
             }
             scheduled_.insert(path);
             pending_.push_back(path);
@@ -137,7 +152,14 @@ void song_scanner::scan_loop()
             {
                 return;
             }
-            results.insert(path, scan(path));
+            const file_state before = state_of(path);
+            const scanned_song song = scan(path);
+            if (song.duration_ms == kSongScanFailed)
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                failed_.insert(path, before);
+            }
+            results.insert(path, song);
         }
         if (!stopped_)
         {

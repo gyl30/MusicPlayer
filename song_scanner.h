@@ -1,6 +1,8 @@
 #ifndef SONG_SCANNER_H
 #define SONG_SCANNER_H
 
+#include <QDateTime>
+#include <QHash>
 #include <QObject>
 #include <QMap>
 #include <QSet>
@@ -36,6 +38,15 @@ private:
     std::condition_variable ready_;
     std::deque<QString> pending_;
     QSet<QString> scheduled_;
+    // 读取失败的文件当时的状态，文件没有变化时不再重复读取。
+    struct file_state
+    {
+        qint64 size = -1;
+        QDateTime modified;
+        bool operator==(const file_state& other) const { return size == other.size && modified == other.modified; }
+    };
+    static file_state state_of(const QString& path);
+    QHash<QString, file_state> failed_;
     std::thread worker_;
 };
 
