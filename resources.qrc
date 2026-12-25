@@ -21,10 +21,9 @@
     <file alias="icons/search.svg">icons/search.svg</file>
     <file alias="icons/clear.svg">icons/clear.svg</file>
     <file alias="icons/lyrics-unavailable.svg">icons/lyrics-unavailable.svg</file>
-    <file alias="icons/moon.svg">icons/moon.svg</file>
-    <file alias="icons/sun.svg">icons/sun.svg</file>
-    <file alias="icons/classic.svg">icons/classic.svg</file>
-    <file alias="icons/classic-mac.svg">icons/classic-mac.svg</file>
+    <file alias="icons/theme.svg">icons/theme.svg</file>
+    <file alias="icons/xp/theme.svg">icons/xp/theme.svg</file>
+    <file alias="icons/mac/theme.svg">icons/mac/theme.svg</file>
     <file alias="icons/mac/window-close.svg">icons/mac/window-close.svg</file>
     <file alias="icons/mac/window-minimize.svg">icons/mac/window-minimize.svg</file>
     <file alias="icons/mac/window-zoom.svg">icons/mac/window-zoom.svg</file>

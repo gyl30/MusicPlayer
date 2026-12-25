@@ -92,7 +92,6 @@ class playlist_window : public QMainWindow
     // 歌词盖住列表时关闭歌词，用于搜索和切换列表。
     void uncover_list();
     void update_resize_handles();
-    void update_theme_button();
     void show_theme_menu();
     void restore_window_size();
     void save_window_size() const;

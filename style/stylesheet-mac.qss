@@ -25,15 +25,12 @@ QPushButton:disabled { color: #8A8A8A; background: #EFEFEF; border-color: #C4C4C
 #windowCloseButton:pressed { background: #A8261C; }
 #windowMinButton:pressed { background: #B87A10; }
 #windowMaxButton:pressed { background: #3C8023; }
-#themeButton { min-width: 24px; max-width: 24px; min-height: 20px; max-height: 20px; padding: 0; background: transparent; border: 1px solid transparent; border-radius: 4px; qproperty-iconSize: 18px 18px; }
-#themeButton:hover { background: rgba(255,255,255,90); border-color: #8E8E8E; }
-#themeButton:pressed { background: rgba(0,0,0,40); }
 
-#searchButton, #addMusicButton, #lyricsButton { min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; border-radius: 4px; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
-#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F8F8F8, stop: 0.51 #EEEEEE, stop: 1 #FFFFFF); border-color: #A0A0A0; }
-#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); border-color: #8E8E8E; }
-#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus { border-color: #1F63C6; }
-#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled { background: transparent; }
+#searchButton, #addMusicButton, #lyricsButton, #themeButton { min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; border-radius: 4px; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
+#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover, #themeButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.5 #F8F8F8, stop: 0.51 #EEEEEE, stop: 1 #FFFFFF); border-color: #A0A0A0; }
+#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed, #themeButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #B4B4B4, stop: 0.5 #C2C2C2, stop: 1 #D0D0D0); border-color: #8E8E8E; }
+#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus, #themeButton:focus { border-color: #1F63C6; }
+#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled, #themeButton:disabled { background: transparent; }
 
 #coverArtLabel { background: #FFFFFF; border: none; border-radius: 0; }
 #trackTitleLabel { font-size: 14pt; font-weight: 700; color: #000000; }

@@ -1668,6 +1668,14 @@ private slots:
         QVERIFY(button != nullptr);
         QCOMPARE(current_theme(), app_theme::light);
         QCOMPARE(button->toolTip(), QString("切换主题"));
+        // 主题按钮在歌词按钮右侧，切换主题后仍在原处附近，可以接着切换。
+        const auto beside_lyrics = [&]
+        {
+            const auto* neighbor = window.findChild<QPushButton*>("lyricsButton");
+            const QPoint gap = button->mapTo(&window, QPoint()) - neighbor->mapTo(&window, QPoint(neighbor->width(), 0));
+            return gap.y() == 0 && gap.x() > 0 && gap.x() < 12;
+        };
+        QTRY_VERIFY(beside_lyrics());
         // 关闭菜单而不选择时保持原来的主题。
         QCOMPARE(choose_theme(window, {}), QStringList{"亮色模式"});
         QCOMPARE(current_theme(), app_theme::light);
@@ -1747,6 +1755,7 @@ private slots:
             auto* widget = window.findChild<QWidget*>(name);
             return QRect(widget->mapTo(&window, QPoint()), widget->size());
         };
+        QVERIFY(beside_lyrics());
         QVERIFY(rect_of("windowCloseButton").left() < 20);
         QVERIFY(rect_of("windowCloseButton").right() < rect_of("windowMinButton").left());
         QVERIFY(rect_of("windowMinButton").right() < rect_of("windowMaxButton").left());
@@ -1779,6 +1788,34 @@ private slots:
     }
 
     // 各主题绘制窗口时 Qt 都不报告绘图错误。
+    // 窗口最窄时，各主题下列表上方的按钮都完整显示、互不重叠。
+    void toolbar_fits_narrow_window()
+    {
+        const QString previous_style = qApp->styleSheet();
+        const QVariant previous_mode = qApp->property("theme");
+        const QFont previous_font = QApplication::font();
+        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
+        {
+            save_theme(theme);
+            playlist_window window;
+            window.resize(340, 480);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            QCOMPARE(window.width(), 340);
+            int right = 0;
+            for (const char* name : {"libraryTabButton", "playlistTabButton", "searchButton", "addMusicButton", "lyricsButton", "themeButton"})
+            {
+                auto* button = window.findChild<QPushButton*>(name);
+                const int left = button->mapTo(&window, QPoint()).x();
+                QVERIFY2(left > right, name);
+                QVERIFY2(button->width() >= button->minimumSizeHint().width(), name);
+                right = left + button->width() - 1;
+            }
+            QVERIFY2(right < window.width() - 5, qPrintable(QString::number(right)));
+        }
+    }
+
     void theme_paint_warnings()
     {
         static QStringList warnings;
@@ -1803,7 +1840,7 @@ private slots:
     void theme_icon_shapes()
     {
         const QStringList names{"add",  "chevron-down", "chevron-right", "clear",  "lyrics",     "lyrics-active", "lyrics-unavailable", "next",   "pause",
-                                "play", "previous",     "repeat",        "repeat-one", "search", "sequential",    "shuffle",            "stop",   "volume",
+                                "play", "previous",     "repeat",        "repeat-one", "search", "sequential",    "shuffle",            "stop",   "theme",  "volume",
                                 "volume-muted"};
         const auto alpha_of = [](const QString& name) { return themed_icon(":/icons/" + name + ".svg").pixmap(24, 24).toImage().convertToFormat(QImage::Format_Alpha8); };
         playlist_window window;

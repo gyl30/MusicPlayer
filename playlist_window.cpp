@@ -155,26 +155,16 @@ private:
 };
 
 // Mac 主题左侧三个窗口按钮比右侧主题按钮多占的宽度。
-constexpr int kMacTitleBalance = 36;
+constexpr int kMacTitleBalance = 60;
 
-struct theme_text
+static const char* theme_name(app_theme theme)
 {
-    const char* icon;
-    const char* name;
-};
-
-static const theme_text& theme_label(app_theme theme)
-{
-    static constexpr theme_text kLight{":/icons/sun.svg", "亮色模式"};
-    static constexpr theme_text kDark{":/icons/moon.svg", "暗色模式"};
-    static constexpr theme_text kXp{":/icons/classic.svg", "XP 风格"};
-    static constexpr theme_text kMac{":/icons/classic-mac.svg", "Mac 风格"};
     switch (theme)
     {
-        case app_theme::dark: return kDark;
-        case app_theme::xp: return kXp;
-        case app_theme::mac: return kMac;
-        default: return kLight;
+        case app_theme::dark: return "暗色模式";
+        case app_theme::xp: return "XP 风格";
+        case app_theme::mac: return "Mac 风格";
+        default: return "亮色模式";
     }
 }
 
@@ -363,7 +353,6 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
         // 等主窗口显示后再提示，不阻塞启动。
         QTimer::singleShot(0, this, &playlist_window::show_load_error);
     }
-    update_theme_button();
     setWindowTitle("音乐播放器");
     layout()->setSizeConstraint(QLayout::SetNoConstraint);
     setMinimumSize(kMinWindowSize);
@@ -501,12 +490,6 @@ void playlist_window::setup_ui()
     auto* title_label = new QLabel("MusicPlayer", title_bar);
     title_label->setObjectName("appTitleText");
     title_label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    theme_button_ = new QPushButton(title_bar);
-    theme_button_->setObjectName("themeButton");
-    theme_button_->setFocusPolicy(Qt::NoFocus);
-    theme_button_->setToolTip("切换主题");
-    theme_button_->setAccessibleName(theme_button_->toolTip());
-    connect(theme_button_, &QPushButton::clicked, this, &playlist_window::show_theme_menu);
     auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
     minimize_button->setAccessibleName("最小化");
@@ -609,6 +592,13 @@ void playlist_window::setup_ui()
     lyrics_button_->setFocusPolicy(Qt::TabFocus);
     library_layout->addWidget(lyrics_button_);
     connect(lyrics_button_, &QPushButton::clicked, this, [this] { set_lyrics_open(!lyrics_open_); });
+    theme_button_ = new QPushButton(themed_icon(":/icons/theme.svg"), "", playback_page);
+    theme_button_->setObjectName("themeButton");
+    theme_button_->setToolTip("切换主题");
+    theme_button_->setAccessibleName(theme_button_->toolTip());
+    theme_button_->setFocusPolicy(Qt::TabFocus);
+    library_layout->addWidget(theme_button_);
+    connect(theme_button_, &QPushButton::clicked, this, &playlist_window::show_theme_menu);
 
     library->addLayout(library_layout);
     search_edit_ = new QLineEdit(library_panel);
@@ -698,20 +688,12 @@ void playlist_window::arrange_title_bar()
         title_layout_->addStretch();
         // 与左侧按钮占用的宽度相抵，使标题居中。
         title_layout_->addSpacing(kMacTitleBalance);
-        title_layout_->addWidget(theme_button_);
         return;
     }
     title_layout_->setContentsMargins(12, 0, 6, 0);
     for (auto* label : title_labels_) title_layout_->addWidget(label);
     title_layout_->addStretch();
-    title_layout_->addWidget(theme_button_);
     for (auto* button : window_buttons_) title_layout_->addWidget(button);
-}
-
-void playlist_window::update_theme_button()
-{
-    // 图标表示当前主题。
-    theme_button_->setIcon(themed_icon(theme_label(current_theme()).icon));
 }
 
 void playlist_window::show_theme_menu()
@@ -719,7 +701,7 @@ void playlist_window::show_theme_menu()
     QMenu menu(this);
     for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
     {
-        QAction* action = menu.addAction(theme_label(theme).name);
+        QAction* action = menu.addAction(theme_name(theme));
         action->setData(static_cast<int>(theme));
         action->setCheckable(true);
         action->setChecked(theme == current_theme());
@@ -731,7 +713,6 @@ void playlist_window::show_theme_menu()
     }
     apply_app_theme(static_cast<app_theme>(chosen->data().toInt()));
     arrange_title_bar();
-    update_theme_button();
 }
 
 void playlist_window::update_resize_handles()

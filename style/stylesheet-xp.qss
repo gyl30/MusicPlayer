@@ -15,18 +15,18 @@ QPushButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, st
 QPushButton:focus { border: 1px solid #316AC5; }
 QPushButton:disabled { color: #8A877B; background: #F5F4EA; border-color: #C9C7BA; }
 
-#windowMinButton, #windowMaxButton, #windowCloseButton, #themeButton { min-width: 24px; max-width: 24px; min-height: 22px; max-height: 22px; padding: 0; border: 1px solid #FFFFFF; border-radius: 3px; background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #7DAAF8, stop: 0.45 #3A72E6, stop: 1 #1C4FC9); qproperty-iconSize: 16px 16px; }
-#windowMinButton:hover, #windowMaxButton:hover, #themeButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #A4C5FB, stop: 0.45 #5A8DF0, stop: 1 #2C5FD8); }
-#windowMinButton:pressed, #windowMaxButton:pressed, #themeButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #1C4FC9, stop: 1 #3A72E6); }
+#windowMinButton, #windowMaxButton, #windowCloseButton { min-width: 24px; max-width: 24px; min-height: 22px; max-height: 22px; padding: 0; border: 1px solid #FFFFFF; border-radius: 3px; background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #7DAAF8, stop: 0.45 #3A72E6, stop: 1 #1C4FC9); qproperty-iconSize: 16px 16px; }
+#windowMinButton:hover, #windowMaxButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #A4C5FB, stop: 0.45 #5A8DF0, stop: 1 #2C5FD8); }
+#windowMinButton:pressed, #windowMaxButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #1C4FC9, stop: 1 #3A72E6); }
 #windowCloseButton { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #EE9C80, stop: 0.45 #D9572F, stop: 1 #B53A13); }
 #windowCloseButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #F6BBA6, stop: 0.45 #E86F48, stop: 1 #C8461D); }
 #windowCloseButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 1, stop: 0 #B53A13, stop: 1 #D9572F); }
 
-#searchButton, #addMusicButton, #lyricsButton { min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
-#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.86 #F3F2EE, stop: 1 #E0DBD1); border-color: #ACA899; }
-#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #D6D0C5, stop: 0.14 #E5E3DB, stop: 1 #F2F1EC); border-color: #ACA899; }
-#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus { border-color: #316AC5; }
-#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled { background: transparent; }
+#searchButton, #addMusicButton, #lyricsButton, #themeButton { min-width: 30px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; background: transparent; border-color: transparent; qproperty-iconSize: 20px 20px; }
+#searchButton:hover, #addMusicButton:hover, #lyricsButton:hover, #themeButton:hover { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #FFFFFF, stop: 0.86 #F3F2EE, stop: 1 #E0DBD1); border-color: #ACA899; }
+#searchButton:pressed, #addMusicButton:pressed, #lyricsButton:pressed, #themeButton:pressed { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #D6D0C5, stop: 0.14 #E5E3DB, stop: 1 #F2F1EC); border-color: #ACA899; }
+#searchButton:focus, #addMusicButton:focus, #lyricsButton:focus, #themeButton:focus { border-color: #316AC5; }
+#searchButton:disabled, #addMusicButton:disabled, #lyricsButton:disabled, #themeButton:disabled { background: transparent; }
 
 #coverArtLabel { background: #FFFFFF; border: none; border-radius: 0; }
 #trackTitleLabel { font-size: 14pt; font-weight: 700; color: #0A246A; }
