@@ -7285,6 +7285,7 @@ name = "player-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "crossbeam-channel",
  "directories",
  "encoding_rs",
@@ -7293,6 +7294,7 @@ dependencies = [
  "image",
  "lofty",
  "md-5",
+ "memchr",
  "proptest",
  "rand 0.9.5",
  "regex",

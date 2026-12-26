@@ -25,11 +25,15 @@ struct Frame {
 
 // 每次只传当前页面需要且发生变化的集合，避免在歌单页重复传输活跃歌单。
 #[tauri::command]
-fn poll(
+async fn poll(
     player: State<'_, Weak<Player>>,
     previous: State<'_, Mutex<Option<Snapshot>>>,
     full: bool,
 ) -> Result<Frame, &'static str> {
+    if !full {
+        let updates = player.upgrade().ok_or("播放器已退出")?.updates();
+        updates.recv().await.map_err(|_| "播放器已退出")?;
+    }
     let mut state = player.upgrade().ok_or("播放器已退出")?.snapshot();
     let last = previous
         .lock()

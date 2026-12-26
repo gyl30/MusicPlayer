@@ -1,0 +1,139 @@
+# 播放器响应与回归验证
+
+2026-12-26 在 Ubuntu 22.04、Qt 6.9.3、FFmpeg 9.0.1 环境测量。比较基线为
+`9ba25b3`，工作区保留了此前的 egui 按钮调整。本文分开记录用户看到的变化、核心计算和模型证明。
+
+## 验证结果
+
+Linux Release 版 Qt 通过 158 项 CTest。Rust 工作区通过 34 项测试，包含需音频设备的用例和
+手动响应基准。额外长测覆盖 8 组属性，各 1,024 次随机输入。Qt 和六个 Rust 界面各完成
+36 步操作及重启核对，另通过 21 组布局和歌词检查。六个 Rust 界面均通过托盘和播放会话测试。
+首次播放验收中虚拟声卡输出过一次 ALSA I/O 警告，断言通过，完整复跑未再出现。
+本轮未验证实体声卡。版面、功能与线程行为仍可能有未覆盖的情况。
+
+## 按键到画面
+
+在 Xvfb 中使用 XTest 向应用窗口发送回车，切换播放模式。每次启动先校准四种图标，
+计时直到目标区域像素和对应模式吻合，退出时再读 SQLite 核对最终状态。
+每版每个界面 5 次启动，每次 21 个按键，取每次中位数再取中位数。新旧交替执行，
+四个界面并行，各用独立显示和数据目录。Cargo 调试构建，空曲库。
+
+| 界面 | 原耗时 ms | 现耗时 ms | 提速 |
+| --- | ---: | ---: | ---: |
+| iced | 65.19 | 2.70 | 24.1 倍 |
+| Tauri | 45.15 | 4.51 | 10.0 倍 |
+| GPUI | 78.29 | 14.75 | 5.3 倍 |
+| Slint | 74.00 | 18.21 | 4.1 倍 |
+
+以上覆盖一个可见操作。Xvfb 不包括物理显示器、桌面合成器和扬声器延迟。
+Qt、GTK4、egui 本轮未得出同条件加速比。不能据此声称所有日常操作提速 100 倍。
+
+## 大曲库操作
+
+Release 测试通过公开的 Player 接口发送命令，每步等待预期快照。SQLite 中两个歌单各一万首，
+顺序为切换歌单、搜索歌手、清空搜索、静音、取消静音、循环播放模式。查询逐轮变化，
+每次各命中 100 首。配对运行 7 次，先后顺序交替。每次单列首轮，随后算 40 轮平均值，
+再取 7 次中位数。计时不含启动、音频设备与绘制，未开始播放。
+
+| 路径 | 原耗时 | 现耗时 | 变化 |
+| --- | ---: | ---: | ---: |
+| 首轮六步 | 14.855 ms | 3.355 ms | 快 4.4 倍 |
+| 其中首次搜索 | 2.952 ms | 3.244 ms | 慢 9.9% |
+| 预热后六步 | 4,949 µs | 51.85 µs | 快 95.4 倍 |
+| 其中预热搜索 | 2,610 µs | 44.10 µs | 快 59.2 倍 |
+
+先前另一组仅统计预热操作的测试约为 120 倍。调度和系统负载会影响微秒级测量。
+首次搜索按需构造小写字段索引，额外内存随可搜索文本及歌单条目数增长。列表和搜索结果共享
+曲目信息。曲库更新使索引失效，分组切换使曲库索引失效。空闲时切换模式无需预建播放队列。
+Rust 的 Branch.tracks 与 Snapshot.tracks 现使用 TrackList，即 `Arc<[Arc<Track>]>`。
+仓库内六个界面已适配，直接构造这些类型的外部代码需要同步调整。
+核心发布快照后发出通知，单个界面最多积压一个刷新请求。进度仍由核心定期更新。
+
+## 源码范围
+
+| 物理行数 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| 内置第三方源码 | 32,051 | 0 |
+| 应用、构建与内联测试 | 23,516 | 23,513 |
+| 独立测试和验证脚本 | 7,867 | 8,199 |
+| 总计 | 63,434 | 31,712 |
+
+按改动前后工作区受版本管理的文件统计，计入新增待提交文件。范围为 CMakeLists.txt 及
+`.cpp .cc .cxx .c .h .hpp .rs .slint .js .html .css .qss .py .sh .cmake`，计换行符。
+独立测试包含 tests 目录及 properties.rs。图片、文档、许可证、锁文件、编译产物未计入。
+总量降约 50%，自研部分含测试净增 329 行。主要减量来自移出 spdlog 源码，
+依赖本身仍在使用。首次 CMake 配置需联网，离线方式见 README。已逐文件比较头文件、
+验证本地源码覆盖配置，并核对安装后的许可证。未验证 Windows、macOS 打包。
+
+## 不变量与反例
+
+`tests/prove_invariants.py` 对每组前提先检查可满足性，再用 Z3 检查结论的否定不可满足。
+九条性质涵盖音量与静音、进度限幅、队列分界、随机轮换、紧凑布局、宽高恢复两项、
+歌词时间算术和偏移顺序。证明对象是整数与布尔状态转移规格。它们没有证明整个 C++ 或 Rust
+实现、浮点绘制、解码器、操作系统调度、设备回调或数据库在任意崩溃时的行为。
+
+* **连续删除**。顺序 A、B、C、D 正在播放 B。先删 B 再删 A，原分界 1 应减到 0。
+  旧 Qt 实测跳到了 D。Rust 属性测试也找到分界失效并保存回归种子。
+  对保序删除，原剩余长度 n，分界 r，前后分别删 l、h 首，新分界 r−l，
+  左右长度之和为 n−l−h。Qt 另测同批删除。该性质未定义同时重排时的用户期望。
+* **非零音量并不保证非零采样**。Qt 的 16 位满幅样本经三次方增益和四舍五入，
+  1% 与 2% 的峰值都为零。保留现有曲线，测试验证限幅、单调性及与独立整数公式的一致性。
+* **退出必须释放播放器**。Slint 刷新任务持有播放器时，关窗测试发现会话表为空。
+  改为弱引用并在退出时取消任务。托盘、关窗和重启测试复核落盘。
+* **搜索不能跨字段匹配**。查询使用有效 UTF-8，索引以不可能出现于 UTF-8 的字节 0xff 分隔。
+  属性测试与逐字段查找对照，覆盖重复命中、空字段、NUL、大小写和多字节字符。
+
+## 历史修复对照
+
+从基线的 261 个提交按标题 `修复|修正|fix|避免|解决|不再|丢失|防止` 检索非合并提交，
+得到 90 条候选，另补双语歌词提交。下表按行为归组，混合提交只标相关部分。
+同类 Rust 属性不自动覆盖 Qt 实现。固定用例、构建验收和缺口单列。标题检索不能保证找全历史缺陷。
+
+| 相关提交 | 可重复验证的性质或剩余缺口 |
+| --- | --- |
+| 136df90 ad597e0 7613db5 434bcee b0cb421 | Rust `shuffle_has_history_and_complete_rounds`、`neighbors_after_removal`。Qt `remove_song` 枚举批量与逐次删除，另有 `shuffle_new_round`、`mode_boundaries` 固定用例。 |
+| 959ab48 237af20 878754b | Rust `atomic_transfer_and_last_list` 验证重复导入、移动失败回滚、末个歌单保留，`playlist_and_session_trace` 对照独立模型。Qt `storage_atomicity`、`transfer_failure` 为场景测试。综合修复中的解码及迁移仍缺生成式验证。 |
+| 3fdbaa1 d5c95e1 612c550 c561769 f0d9484 8dfbc33 | `restored_state_stays_in_range`、`playlist_and_session_trace` 检查恢复边界与静音记忆，Qt `low_volume_audible` 检查采样峰值。定时保存和异常退出仅有部分场景验证。 |
+| f282ac3 25e89fc 2df3449 | Rust `stable_timeline`、Qt `lyrics_time_properties` 检查偏移、同刻顺序、行内时间标签和精度。Qt 共 2,800 组。 |
+| eb74631 f1922b3 bcad538 | Rust `tag_encoding_round_trip` 覆盖生成的中西文样本，Qt `gb18030_text`、`uppercase_tag_labels`、`legacy_tags_rescanned` 为固定用例。 |
+| 9ba25b3 0415ab6 b4c29ad ac87c86 8be9aa6 8a17f24 0d115f3 c84ccf7 | `compact_matches_qt_content_width` 枚举四主题整数宽度，`empty_hint_uses_only_space_after_headers` 枚举剩余高度。窗口状态序列另测。动画中途缩放、误删和误跳仅部分覆盖。 |
+| d7bf857 d0236f4 25ed15e 1d4523d 1a911a7 247b966 4cd38d2 0ef3357 f1d1f88 5cfb104 fb93123 da2af6f c8d35a0 | `theme_icon_shapes`、`list_row_background`、`slider_drag_preview`、`track_info_single_line` 等固定用例及窗口操作，未建立任意输入下的绘制与焦点性质。 |
+| a8c2c61 e9b4ed4 87218d1 62eb7a8 | `large_playlist_ui`、`library_selection_kept`、`failed_scan_not_repeated` 及可见行选择测试。未证明大规模操作的时间上限。 |
+| d64550d 6b4ee6e bfa6c58 46a9c01 fc2350c | `missing_file_notice`、`manual_choice_cancels_skip`、`failure_limit_single_dialog`、`close_without_tray` 及托盘脚本。重试和退出时序仍为固定场景。 |
+| f3f4486 82efc98 1aaa734 518a1f6 b6518f9 1d92bd1 fb7fac1 cec738e 854e90f 497bf7f | `paused_seek`、`latest_seek`、`startup_seek`、`stale_ready_seek_callbacks`、`rapid_switch`。缺少任意线程交错与真实设备精度的属性验证。 |
+| fbd7b07 e046673 0b8410e 4234b6d 90a6771 13d9eca 9ea721e 616e09d 57fdf67 5158f58 3963269 | `read_error_after_buffered_audio`、`short_packets`、`exit_while_decoding`、`callback_ownership` 等固定场景。对象寿命、队列水位和丢帧尚无完整证明。 |
+| d98c211 a217184 4da48e3 b3e6eae 6ddcf82 72d2562 601c0b4 | 旧窗口、管理页、封面、状态栏及频谱行为，尚无逐项等价的现行属性测试。 |
+| c5ba219 c23c956 38b5b9e | 测试对象定位和测试流程修复，随现行测试回归，缺少独立属性。 |
+| 6d4a94b a696d79 ae02a21 0500041 84dede9 baa47bc aa31962 131c781 9fd6ddf d2813de | 构建、打包和 CI。仅在 Linux 验证构建和安装，其他平台需要相应运行环境。 |
+
+## 本地复验
+
+按 README 和 docs/rust.md 安装构建及 X11 测试依赖。播放用例需要音频输出或隔离的虚拟声卡。
+Python 的 z3-solver 仅用于模型验证。下列命令假定 CMake 构建目录为 build，已启用 BUILD_TESTING。
+
+```sh
+cargo build --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked -- --include-ignored
+PROPTEST_CASES=1024 PROPTEST_RNG_SEED=29041 cargo test --locked -p player-core --lib
+cargo test --release --locked -p player-core --test response -- --ignored --nocapture
+ctest --test-dir build -R '^large_playlist_ui$' --output-on-failure
+ctest --test-dir build -E '^large_playlist_ui$' -j5 --output-on-failure
+python3 tests/check_rust_ui.py
+python3 tests/check_rust_ui.py --playback
+python3 tests/check_ui_layout.py --qt build/MusicPlayer --lyrics
+for ui in qt egui gpui gtk4 iced slint tauri
+do
+    python3 tests/fuzz_ui.py --qt build/MusicPlayer --ui "$ui" --seed 29041 --steps 36
+done
+for ui in slint iced gpui tauri
+do
+    python3 tests/benchmark_ui.py "$ui" "target/debug/musicplayer-$ui"
+done
+python3 -m venv /tmp/musicplayer-proof
+/tmp/musicplayer-proof/bin/python -m pip install z3-solver
+/tmp/musicplayer-proof/bin/python tests/prove_invariants.py
+```
+
+复测旧版时在独立目录展开基线，复制同一个 `rust/core/tests/response.rs`，使用基线的
+Cargo.lock 构建。窗口对照脚本接收可执行文件路径，基线和新版本应使用同一构建配置。

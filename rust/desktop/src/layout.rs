@@ -44,18 +44,26 @@ mod tests {
             (Theme::Mac, 522.),
             (Theme::Xp, 526.),
         ] {
-            assert!(compact(width - 1., theme));
-            assert!(!compact(width, theme));
+            for w in 340..=16384 {
+                assert_eq!(compact(w as f32, theme), (w as f32) < width);
+            }
         }
     }
 
     #[test]
     fn empty_hint_uses_only_space_after_headers() {
-        assert!(Hint::fit("空", false, 80., 100.).is_none());
-        let small = Hint::fit("空", false, 34., 90.).unwrap();
-        assert_eq!(small.text, SHORT_HINT);
-        assert!(!small.button);
-        assert!(Hint::fit("空", false, 34., 135.).unwrap().button);
-        assert!(Hint::fit("没有匹配的歌曲", true, 0., 80.).unwrap().button);
+        for top in [0., 34., 80., 320.] {
+            for free in -20..=200 {
+                for searching in [false, true] {
+                    let hint = Hint::fit("空", searching, top, top + free as f32);
+                    assert_eq!(hint.is_some(), free >= 24);
+                    if let Some(h) = hint {
+                        assert_eq!(h.top, top);
+                        assert_eq!(h.text == SHORT_HINT, !searching && free < 96);
+                        assert_eq!(h.button, free >= if searching { 72 } else { 96 });
+                    }
+                }
+            }
+        }
     }
 }

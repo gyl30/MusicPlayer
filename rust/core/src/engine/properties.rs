@@ -39,9 +39,9 @@ fn edit() -> impl Strategy<Value = Edit> {
         (0..4usize).prop_map(Edit::Theme),
         Just(Edit::CycleTheme),
         Just(Edit::CycleMode),
-        (0..=100u8).prop_map(Edit::Volume),
+        any::<u8>().prop_map(Edit::Volume),
         Just(Edit::Mute),
-        (340..=1600u32, 400..=1000u32, any::<bool>()).prop_map(|(w, h, m)| Edit::Resize(w, h, m)),
+        (0..20000u32, 0..20000u32, any::<bool>()).prop_map(|(w, h, m)| Edit::Resize(w, h, m)),
     ]
 }
 
@@ -118,9 +118,9 @@ impl Model {
                 Command::CycleMode
             }
             Edit::Volume(v) => {
-                self.volume = v;
+                self.volume = v.min(100);
                 if v != 0 {
-                    self.resume = v;
+                    self.resume = self.volume;
                 }
                 Command::Volume(v)
             }
@@ -129,7 +129,7 @@ impl Model {
                 Command::Mute
             }
             Edit::Resize(w, h, m) => {
-                self.size = (w, h, m);
+                self.size = (w.clamp(340, 16384), h.clamp(400, 16384), m);
                 Command::WindowSize(w, h, m)
             }
         }
@@ -142,7 +142,7 @@ impl Model {
             (THEMES[self.theme], MODES[self.mode], self.volume, self.size)
         );
         assert_eq!(s.tree.len(), self.lists.len());
-        let ids = |songs: &[Track]| songs.iter().map(|t| t.id).collect::<Vec<_>>();
+        let ids = |songs: &[Arc<Track>]| songs.iter().map(|t| t.id).collect::<Vec<_>>();
         for (i, list) in self.lists.iter().enumerate() {
             let branch = &s.tree[i];
             assert_eq!((branch.id, branch.total), (playlists[i].id, list.len()));
@@ -220,5 +220,69 @@ proptest! {
     #[test]
     fn playlist_and_session_trace(actions in prop::collection::vec(edit(), 1..65)) {
         check_trace(actions);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn atomic_transfer_and_last_list(n in 1usize..32, fail_at in 0usize..32) {
+        let dir = tempdir().unwrap();
+        let mut db = Library::open(dir.path()).unwrap();
+        let from = db.playlists().unwrap()[0].id;
+        let to = db.create("通勤").unwrap();
+        let songs = (0..n).map(|i| Track {
+            path: format!("{i}.wav"), ..Default::default()
+        }).collect::<Vec<_>>();
+        db.import(Some(from), &songs).unwrap();
+        db.import(Some(from), &songs).unwrap();
+        let ids = |db: &Library, list| db.tracks(Some(list), Grouping::None).unwrap()
+            .into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let original = ids(&db, from);
+        prop_assert_eq!(original.len(), n);
+        let mut bad = original.clone();
+        bad.insert(fail_at % (n + 1), -1);
+        prop_assert!(db.transfer(Some(from), to, bad, None).is_err());
+        drop(db);
+        let db = Library::open(dir.path()).unwrap();
+        prop_assert_eq!(ids(&db, from), original);
+        prop_assert!(ids(&db, to).is_empty());
+        db.delete(to).unwrap();
+        prop_assert!(db.delete(from).is_err());
+        prop_assert_eq!(db.playlists().unwrap()[0].id, from);
+    }
+
+    #[test]
+    fn restored_state_stays_in_range(
+        volume in any::<u8>(), resume in any::<u8>(),
+        pos in any::<u64>(), length in 0u64..=i64::MAX as u64,
+        w in any::<u32>(), h in any::<u32>(), maximized in any::<bool>()
+    ) {
+        let dir = tempdir().unwrap();
+        let mut db = Library::open(dir.path()).unwrap();
+        db.import(None, &[Track {
+            path: "song.wav".into(), duration_ms: length, ..Default::default()
+        }]).unwrap();
+        let id = db.tracks(None, Grouping::None).unwrap()[0].id;
+        let session = Session {
+            current: Some(id), position_ms: pos, volume, unmuted: resume,
+            window_size: (w,h,maximized), ..Default::default()
+        };
+        db.save("restore", &serde_json::to_string(&session).unwrap()).unwrap();
+        let mut engine = Engine::new(db,"restore".into()).unwrap();
+        let s = &engine.state;
+        prop_assert_eq!(s.playback, Playback::Stopped);
+        prop_assert_eq!(s.position_ms, pos.min(length));
+        prop_assert_eq!(s.volume, volume.min(100));
+        prop_assert_eq!(window_size(s.window_size), s.window_size);
+        prop_assert_eq!(s.window_size.2, maximized);
+        let mut audio = Output::default();
+        if volume > 0 {
+            engine.apply(Command::Mute, &mut audio).unwrap();
+            prop_assert_eq!(engine.state.volume, 0);
+        }
+        engine.apply(Command::Mute, &mut audio).unwrap();
+        let expected = if volume > 0 {volume} else if resume > 0 {resume} else {80};
+        prop_assert_eq!(engine.state.volume, expected.min(100));
     }
 }

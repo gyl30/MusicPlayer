@@ -3,6 +3,8 @@ use std::{path::PathBuf, sync::Arc};
 
 pub type TrackId = i64;
 pub type PlaylistId = i64;
+/// 快照共享整个列表，搜索结果只克隆命中的曲目引用。
+pub type TrackList = Arc<[Arc<Track>]>;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Theme {
@@ -57,7 +59,7 @@ pub struct Branch {
     pub id: PlaylistId,
     pub name: String,
     pub total: usize,
-    pub tracks: Vec<Track>,
+    pub tracks: TrackList,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Playlist {
@@ -74,7 +76,7 @@ pub struct Line {
 pub struct Snapshot {
     pub tree: Arc<Vec<Branch>>,
     pub window_size: (u32, u32, bool),
-    pub tracks: Arc<Vec<Track>>,
+    pub tracks: TrackList,
     pub playlists: Arc<Vec<Playlist>>,
     pub playlist: Option<PlaylistId>,
     pub grouping: Grouping,

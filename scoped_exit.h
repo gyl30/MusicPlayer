@@ -1,50 +1,24 @@
 #ifndef TXTREADER_SCOPED_EXIT_H
 #define TXTREADER_SCOPED_EXIT_H
 
+#include <QScopeGuard>
 #include <utility>
 
 template <typename Callback>
-class scoped_exit
+auto make_scoped_exit(Callback&& callback)
 {
-   public:
-    template <typename C>
-    explicit scoped_exit(C&& c) : callback(std::forward<C>(c))
-    {
-    }
-
-    scoped_exit(scoped_exit&& mv) noexcept : callback(std::move(mv.callback)), canceled(mv.canceled) { mv.canceled = true; }
-
-    scoped_exit(const scoped_exit&) = delete;
-    scoped_exit& operator=(const scoped_exit&) = delete;
-
-    ~scoped_exit()
-    {
-        if (!canceled)
+    // 保留清理失败时不向析构函数外传播异常的约定。
+    return qScopeGuard([fn = std::forward<Callback>(callback)]() mutable noexcept {
+        try
         {
-            try
-            {
-                callback();
-            }
-            catch (...)
-            {
-            }
+            fn();
         }
-    }
-
-    scoped_exit& operator=(scoped_exit&& mv) = delete;
-
-    void cancel() { canceled = true; }
-
-   private:
-    Callback callback;
-    bool canceled = false;
-};
-
-template <typename Callback>
-scoped_exit<Callback> make_scoped_exit(Callback&& c)
-{
-    return scoped_exit<Callback>(std::forward<Callback>(c));
+        catch (...)
+        {
+        }
+    });
 }
+
 #define SCOPED_CONCAT_(x, y) x##y
 #define SCOPED_CONCAT(x, y) SCOPED_CONCAT_(x, y)
 #define SCOPED_UNIQUE_NAME(prefix) SCOPED_CONCAT(prefix, __LINE__)

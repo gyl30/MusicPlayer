@@ -30,16 +30,21 @@ impl Order {
         }
         let available: HashSet<_> = ids.iter().copied().collect();
         // 音乐库播放时沿用建队时的分组顺序，移除的歌曲不再进入下一轮。
-        if !available.contains(&current)
-            && let Some(index) = self.original.iter().position(|t| *t == current)
-        {
-            self.detached = Some(
-                self.original[..index]
-                    .iter()
-                    .filter(|t| available.contains(t))
-                    .count(),
-            );
-        }
+        // 当前曲目可能在上次更新就已移除，后续删除仍要扣除分界点前消失的曲目。
+        self.detached = if available.contains(&current) {
+            None
+        } else {
+            self.original
+                .iter()
+                .position(|t| *t == current)
+                .or(self.detached)
+                .map(|i| {
+                    self.original[..i]
+                        .iter()
+                        .filter(|t| available.contains(t))
+                        .count()
+                })
+        };
         if library {
             self.original.retain(|id| available.contains(id));
             self.shuffled.retain(|id| available.contains(id));
@@ -128,31 +133,6 @@ mod tests {
         assert_eq!(order.adjacent(4, Mode::SingleLoop, Advance::Next), Some(5));
     }
     #[test]
-    fn shuffle_has_history_and_complete_rounds() {
-        let mut order = Order::default();
-        order.reset((0..10).collect());
-        let mut current = 3;
-        for _ in 0..8 {
-            let mut seen = HashSet::from([current]);
-            for _ in 1..10 {
-                let next = order
-                    .adjacent(current, Mode::Shuffle, Advance::Next)
-                    .unwrap();
-                assert_eq!(
-                    order.adjacent(next, Mode::Shuffle, Advance::Previous),
-                    Some(current)
-                );
-                assert!(seen.insert(next));
-                current = next;
-            }
-            let first = order
-                .adjacent(current, Mode::Shuffle, Advance::Finished)
-                .unwrap();
-            assert_ne!(current, first);
-            current = first;
-        }
-    }
-    #[test]
     fn removed_song_keeps_neighbors() {
         let mut order = Order::default();
         order.reset(vec![1, 2, 3, 4, 5]);
@@ -172,17 +152,46 @@ mod properties {
 
     proptest! {
         #[test]
+        fn shuffle_has_history_and_complete_rounds(n in 2i64..65, start in 0i64..65) {
+            let mut order = Order::default();
+            order.reset((0..n).collect());
+            let mut current = start % n;
+            for _ in 0..3 {
+                let mut seen = HashSet::from([current]);
+                for _ in 1..n {
+                    let next = order
+                        .adjacent(current, Mode::Shuffle, Advance::Next)
+                        .unwrap();
+                    assert_eq!(
+                        order.adjacent(next, Mode::Shuffle, Advance::Previous),
+                        Some(current)
+                    );
+                    assert!(seen.insert(next));
+                    current = next;
+                }
+                let first = order
+                    .adjacent(current, Mode::Shuffle, Advance::Finished)
+                    .unwrap();
+                assert_ne!(current, first);
+                current = first;
+            }
+        }
+
+        #[test]
         fn neighbors_after_removal(
-            keep in prop::collection::vec(any::<bool>(), 1..65),
+            round in prop::collection::vec(0..=2u8, 1..65),
             index in 0..64usize,
             library in any::<bool>(),
         ) {
-            let current = (index % keep.len()) as TrackId + 1;
-            let original: Vec<_> = (1..=keep.len() as TrackId).collect();
-            let remaining: Vec<_> = original.iter().copied().zip(keep)
-                .filter_map(|(id, keep)| keep.then_some(id)).collect();
+            let current = (index % round.len()) as TrackId + 1;
+            let original: Vec<_> = (1..=round.len() as TrackId).collect();
+            let survivors = |step| original.iter().copied().zip(&round)
+                .filter_map(|(id, &last)| (last >= step).then_some(id)).collect::<Vec<_>>();
+            let first = survivors(1);
+            let remaining = survivors(2);
             let mut order = Order::default();
             order.reset(original);
+            order.update(first, current, library);
             order.update(remaining.clone(), current, library);
 
             let next = remaining.iter().copied().find(|id| *id > current);

@@ -62,7 +62,7 @@ else()
     set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "qt6-wayland, fonts-noto-cjk | fonts-wqy-zenhei")
     set(notice_dir "${CMAKE_INSTALL_DATADIR}/doc/musicplayer")
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/packaging/THIRD_PARTY_NOTICES.md" copyright_text)
-    foreach(license IN ITEMS third/spdlog/LICENSE packaging/licenses/fmt-LICENSE.txt
+    foreach(license IN ITEMS packaging/licenses/spdlog-LICENSE.txt packaging/licenses/fmt-LICENSE.txt
             packaging/licenses/boost-LICENSE.txt)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${license}" license_text)
         string(APPEND copyright_text "\n\n--- ${license} ---\n${license_text}")
@@ -72,7 +72,7 @@ else()
 endif()
 
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/THIRD_PARTY_NOTICES.md" DESTINATION "${notice_dir}")
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third/spdlog/LICENSE" DESTINATION "${notice_dir}" RENAME spdlog-LICENSE.txt)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/licenses/spdlog-LICENSE.txt" DESTINATION "${notice_dir}")
 install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/licenses/fmt-LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/licenses/boost-LICENSE.txt"

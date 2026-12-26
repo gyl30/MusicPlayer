@@ -500,7 +500,7 @@ bool audio_decoder::open_audio_context(const QString& file_path)
              duration_ms);
     emit duration_ready(session_id_, duration_ms, target_format_);
 
-    guard.cancel();
+    guard.dismiss();
     return true;
 }
 

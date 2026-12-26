@@ -34,6 +34,7 @@
 #include <QDropEvent>
 #include <QMimeData>
 #include <QDirIterator>
+#include <algorithm>
 #include <functional>
 
 #include "log.h"
@@ -1473,10 +1474,20 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
         mark_playlist_unreadable(item, item->text(0).section(" [", 0, -2));
         return;
     }
-    if (playing_index >= 0)
+    // 批量或连续移除时，只计算原分界点前仍留在本歌单的歌曲。
+    if (playlist_id == current_playing_playlist_id_)
     {
-        currently_playing_item_ = nullptr;
+        if (playing_index >= 0) detached_index_ = playing_index;
+        if (detached_index_ > 0 && playlist.songs.size() < item->childCount())
+        {
+            QSet<QString> before;
+            for (int i = 0; i < detached_index_; ++i)
+                before.insert(item->child(i)->data(0, Qt::UserRole).toString());
+            detached_index_ = static_cast<int>(std::count_if(playlist.songs.cbegin(), playlist.songs.cend(),
+                [&](const Song& song) { return before.contains(song.file_path); }));
+        }
     }
+    if (playing_index >= 0) currently_playing_item_ = nullptr;
     if (clicked_song_item_ != nullptr && clicked_song_item_->parent() == item)
     {
         clicked_song_item_ = nullptr;
@@ -1516,17 +1527,11 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
         attach_playing_item(current_item);
         return;
     }
-    if (playing_index < 0)
-    {
-        return;
-    }
-    if (refreshed_restored_item)
+    if (playing_index >= 0 && refreshed_restored_item)
     {
         // 只是上次退出时恢复的歌曲，没有正在进行的播放可以保留。
         on_stop_requested();
-        return;
     }
-    detached_index_ = playing_index;
 }
 
 void playlist_window::apply_song_filter()

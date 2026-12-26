@@ -207,7 +207,8 @@ impl App {
         .enumerate()
         {
             let size = if compact { 18 } else { 22 } + if i == 2 { 8 } else { 0 };
-            let r = k.button(ui, name, hint, pos2(xs[i], y), size);
+            let id = ("transport", std::mem::discriminant(&cmd));
+            let r = k.button_with_id(ui, id, name, hint, pos2(xs[i], y), size);
             if r.clicked() {
                 self.player.send(cmd);
             }

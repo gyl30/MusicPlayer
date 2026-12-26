@@ -63,11 +63,9 @@ impl View {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("MusicPlayer · GPUI");
-        cx.spawn(async |view, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(160))
-                    .await;
+        let updates = player.updates();
+        cx.spawn(async move |view, cx| {
+            while updates.recv().await.is_ok() {
                 if view.update(cx, |view, cx| view.refresh(cx)).is_err() {
                     break;
                 }

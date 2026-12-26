@@ -91,4 +91,25 @@ mod tests {
         assert_eq!(parse("[9999999999999999999999:01]乙")[0].ms, 3_600_001_000);
         assert!(parse("纯文字").is_empty());
     }
+
+    proptest::proptest! {
+        #[test]
+        fn stable_timeline(
+            stamps in proptest::collection::vec(0u32..=9999, 1..40),
+            offset in -3000i64..=3000,
+            newline in proptest::sample::select(vec!["\r", "\n", "\r\n"])
+        ) {
+            let mut text = format!("[offset:{offset:+}]{newline}");
+            let mut expected = Vec::new();
+            for (i, t) in stamps.into_iter().enumerate() {
+                let tag = format!("[00:{:02}.{:03}]", t/1000, t%1000);
+                text += &format!("{tag}原{tag}文{i}{newline}{tag}译文{i}{newline}");
+                let ms = (i64::from(t) - offset).max(0) as u64;
+                expected.extend([(ms,format!("原文{i}")), (ms,format!("译文{i}"))]);
+            }
+            expected.sort_by_key(|entry| entry.0);
+            let actual = parse(&text).into_iter().map(|l| (l.ms,l.text)).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(actual,expected);
+        }
+    }
 }

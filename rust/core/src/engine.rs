@@ -142,7 +142,12 @@ impl Engine {
         self.refresh_tracks()
     }
 
-    pub fn run(mut self, rx: Receiver<Command>, output: Arc<RwLock<Snapshot>>) {
+    pub fn run(
+        mut self,
+        rx: Receiver<Command>,
+        output: Arc<RwLock<Snapshot>>,
+        notify: async_channel::Sender<()>,
+    ) {
         let mut audio = Output::default();
         self.load_artwork();
         let progress = tick(Duration::from_millis(100));
@@ -185,6 +190,7 @@ impl Engine {
                 .partition_point(|l| l.ms <= self.state.position_ms)
                 .checked_sub(1);
             *output.write().unwrap() = self.state.clone();
+            let _ = notify.try_send(());
         }
         if let Err(e) = self.save() {
             eprintln!("保存播放进度失败 {e}");
@@ -435,7 +441,9 @@ impl Engine {
                     Mode::Shuffle => Mode::Sequential,
                     Mode::Sequential => Mode::ListLoop,
                 };
-                self.reset_order()?;
+                if s.current.is_some() {
+                    self.reset_order()?;
+                }
             }
             CycleTheme => {
                 s.theme = match s.theme {

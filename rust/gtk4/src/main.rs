@@ -238,7 +238,8 @@ fn build(app: &gtk::Application, player: &Player) {
             glib::Propagation::Proceed
         }
     });
-    let timer = glib::timeout_add_local(Duration::from_millis(75), move || {
+    let updates = player.updates();
+    let mut refresh = move || {
         let Some(window) = window_ref.upgrade() else {
             return glib::ControlFlow::Break;
         };
@@ -386,13 +387,11 @@ fn build(app: &gtk::Application, player: &Player) {
         status.set_visible(status_until > std::time::Instant::now());
         last = Some(state);
         glib::ControlFlow::Continue
+    };
+    let task = glib::spawn_future_local(async move {
+        while updates.recv().await.is_ok() && refresh().is_continue() {}
     });
-    let timer = std::cell::Cell::new(Some(timer));
-    window.connect_destroy(move |_| {
-        if let Some(source) = timer.take() {
-            source.remove();
-        }
-    });
+    window.connect_destroy(move |_| task.abort());
     window.present();
 }
 

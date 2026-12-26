@@ -8,7 +8,7 @@ mod view;
 use iced::{
     Point, Size, Subscription, Task, event,
     keyboard::{self, Key, Modifiers, key::Named},
-    mouse, time,
+    mouse,
     widget::{image, operation},
     window,
 };
@@ -20,27 +20,34 @@ use player_desktop::{
 use skin::Art;
 use std::{
     sync::{Arc, mpsc},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const LINE_HEIGHT: f32 = 46.;
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
     let (w, h, maximized) = player.snapshot().window_size;
-    iced::application(move || App::new(player.clone()), App::update, App::view)
-        .title("MusicPlayer · iced")
-        .window(window::Settings {
-            size: Size::new(w as f32, h as f32),
-            maximized,
-            decorations: false,
-            exit_on_close_request: false,
-            min_size: Some(Size::new(340., 400.)),
-            ..Default::default()
-        })
-        .centered()
-        .theme(App::theme)
-        .subscription(App::subscription)
-        .run()?;
+    iced::application(
+        move || {
+            let refresh = Task::run(player.updates(), |()| Message::Tick);
+            (App::new(player.clone()), refresh)
+        },
+        App::update,
+        App::view,
+    )
+    .title("MusicPlayer · iced")
+    .window(window::Settings {
+        size: Size::new(w as f32, h as f32),
+        maximized,
+        decorations: false,
+        exit_on_close_request: false,
+        min_size: Some(Size::new(340., 400.)),
+        ..Default::default()
+    })
+    .centered()
+    .theme(App::theme)
+    .subscription(App::subscription)
+    .run()?;
     Ok(())
 }
 
@@ -154,46 +161,41 @@ impl App {
     }
     fn subscription(&self) -> Subscription<Message> {
         use iced::Event;
-        Subscription::batch([
-            time::every(Duration::from_millis(150)).map(|_| Message::Tick),
-            event::listen_with(|event, status, id| match event {
-                Event::Window(window::Event::Opened { position, .. }) => {
-                    Some(Message::Window(id, position))
-                }
-                Event::Window(window::Event::Moved(position)) => {
-                    Some(Message::Window(id, Some(position)))
-                }
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
-                | Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                    if status == event::Status::Captured =>
-                {
-                    Some(Message::MenuAnchor)
-                }
-                Event::Mouse(mouse::Event::CursorMoved { position }) => {
-                    Some(Message::Cursor(position))
-                }
-                Event::Window(window::Event::FileDropped(file)) => {
-                    Some(Message::Send(Command::Import(vec![file])))
-                }
-                Event::Window(window::Event::CloseRequested) => Some(Message::Close),
-                Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
-                Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
-                    Some(Message::Modifiers(mods))
-                }
-                Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                    if status == event::Status::Ignored || key == Key::Named(Named::Escape) =>
-                {
-                    Some(Message::Key(key, modifiers))
-                }
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                    if status == event::Status::Ignored =>
-                {
-                    Some(Message::Release)
-                }
-                Event::Window(window::Event::Unfocused) => Some(Message::Release),
-                _ => None,
-            }),
-        ])
+        event::listen_with(|event, status, id| match event {
+            Event::Window(window::Event::Opened { position, .. }) => {
+                Some(Message::Window(id, position))
+            }
+            Event::Window(window::Event::Moved(position)) => {
+                Some(Message::Window(id, Some(position)))
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+            | Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if status == event::Status::Captured =>
+            {
+                Some(Message::MenuAnchor)
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Cursor(position)),
+            Event::Window(window::Event::FileDropped(file)) => {
+                Some(Message::Send(Command::Import(vec![file])))
+            }
+            Event::Window(window::Event::CloseRequested) => Some(Message::Close),
+            Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                Some(Message::Modifiers(mods))
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if status == event::Status::Ignored || key == Key::Named(Named::Escape) =>
+            {
+                Some(Message::Key(key, modifiers))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if status == event::Status::Ignored =>
+            {
+                Some(Message::Release)
+            }
+            Event::Window(window::Event::Unfocused) => Some(Message::Release),
+            _ => None,
+        })
     }
 
     fn send(&mut self, cmd: Command) -> Task<Message> {

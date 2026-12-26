@@ -139,16 +139,28 @@ impl Skin {
         center: Pos2,
         size: u32,
     ) -> egui::Response {
+        self.button_with_id(ui, name, name, hint, center, size)
+    }
+
+    pub fn button_with_id(
+        self,
+        ui: &Ui,
+        id: impl egui::AsIdSalt,
+        icon: &str,
+        hint: &str,
+        center: Pos2,
+        size: u32,
+    ) -> egui::Response {
         let rect = Rect::from_center_size(center, Vec2::splat((size as f32 + 10.).max(24.)));
         let response = ui
-            .interact(rect, ui.id().with(name), Sense::click())
+            .interact(rect, ui.id().with(id), Sense::click())
             .on_hover_text(hint)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.hovered() {
             ui.painter()
                 .rect_filled(rect, 7, self.fg.gamma_multiply(0.09));
         }
-        self.icon(ui, name, center, size);
+        self.icon(ui, icon, center, size);
         self.focus(ui, &response, hint);
         response
     }

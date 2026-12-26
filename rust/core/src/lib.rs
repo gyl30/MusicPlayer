@@ -26,6 +26,7 @@ pub struct Player(Arc<Client>);
 struct Client {
     commands: Option<Sender<Command>>,
     snapshot: Arc<RwLock<Snapshot>>,
+    updates: async_channel::Receiver<()>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -68,12 +69,14 @@ impl Player {
         let engine = engine::Engine::new(library::Library::open(dir)?, ui.to_owned())?;
         let snapshot = Arc::new(RwLock::new(engine.state.clone()));
         let output = snapshot.clone();
+        let (notify, updates) = async_channel::bounded(1);
         let worker = thread::Builder::new()
             .name("music-player".into())
-            .spawn(move || engine.run(rx, output))?;
+            .spawn(move || engine.run(rx, output, notify))?;
         Ok(Self(Arc::new(Client {
             commands: Some(commands),
             snapshot,
+            updates,
             worker: Some(worker),
         })))
     }
@@ -84,6 +87,11 @@ impl Player {
         {
             self.0.snapshot.write().unwrap().status = "播放线程已停止".into();
         }
+    }
+
+    /// 单个界面消费通知后读取最新快照。慢帧只保留一个待处理的刷新请求。
+    pub fn updates(&self) -> async_channel::Receiver<()> {
+        self.0.updates.clone()
     }
 
     pub fn snapshot(&self) -> Snapshot {

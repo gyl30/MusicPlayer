@@ -68,6 +68,16 @@ private:
     QTemporaryDir temp_;
     QString tone_;
 
+    static auto preserve_theme()
+    {
+        return make_scoped_exit([style = qApp->styleSheet(), mode = qApp->property("theme"), font = qApp->font()]
+        {
+            if (qApp->font() != font) QApplication::setFont(font);
+            qApp->setStyleSheet(style);
+            qApp->setProperty("theme", mode);
+        });
+    }
+
     // 两种颜色的 WCAG 对比度。
     static double contrast_ratio(const QColor& left, const QColor& right)
     {
@@ -501,6 +511,26 @@ private slots:
         QCOMPARE(earlier[1].timestamp_ms, qint64{500});
         const auto later = lyrics_parser::parse("[00:01.00]推后\n[offset:-250]");
         QCOMPARE(later.first().timestamp_ms, qint64{1250});
+    }
+
+    void lyrics_time_properties()
+    {
+        // 穷举常见精度和边界。offset 造成的同一时刻也要保持输入顺序。
+        for (int minutes : {0, 1, 99, 100, 59999, 60000, 60001})
+        for (int fraction = 0; fraction < 100; ++fraction)
+        for (int offset : {-500, 0, 500, 60000})
+        {
+            const QString tag = QString("[%1:00.%2]").arg(minutes).arg(fraction, 2, 10, QChar('0'));
+            const QString exact = QString("[%1:00:%2]").arg(minutes).arg(fraction * 10, 3, 10, QChar('0'));
+            const auto lines = lyrics_parser::parse(tag + exact + "甲" + tag + "乙\r\n" +
+                                                    exact + "译文\n[offset:" + QString::number(offset) + "]");
+            const auto ms = qMax<qint64>(0, qMin(minutes, 60000) * 60000LL + fraction * 10 - offset);
+            QCOMPARE(lines.size(), 3);
+            for (const auto& line : lines) QCOMPARE(line.timestamp_ms, ms);
+            QCOMPARE(lines[0].text, QString("甲乙"));
+            QCOMPARE(lines[1].text, QString("甲乙"));
+            QCOMPARE(lines[2].text, QString("译文"));
+        }
     }
 
     void lyrics_bilingual_order()
@@ -1012,9 +1042,7 @@ private slots:
     // 歌手画在歌名之后；宽度不够时先省略歌手，再省略歌名。各种状态下两者都清晰可读。
     void song_row_text()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -1656,9 +1684,7 @@ private slots:
 
     void theme_toggle()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         QSettings settings("MusicPlayer", "MusicPlayer");
         save_theme(app_theme::light);
 
@@ -1791,10 +1817,7 @@ private slots:
     // 窗口最窄时，各主题下列表上方的按钮都完整显示、互不重叠。
     void toolbar_fits_narrow_window()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        const QFont previous_font = QApplication::font();
-        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -1875,9 +1898,7 @@ private slots:
 
     void popup_theme_contrast()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -1905,9 +1926,7 @@ private slots:
 
     void list_row_background()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -2051,9 +2070,7 @@ private slots:
 
     void default_cover_theme()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         save_theme(app_theme::light);
         playlist_window window;
         window.show();
@@ -2137,9 +2154,7 @@ private slots:
 
     void keyboard_focus_visible()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        DEFER(qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -2404,10 +2419,7 @@ private slots:
     // 歌词区的底色、边框、当前行和字体都随主题变化。
     void lyrics_follow_theme()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        const QFont previous_font = QApplication::font();
-        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         save_theme(app_theme::light);
         const QList<LyricLine> lines{{0, "First line"}, {1000, "Second line"}, {2000, "Third line"}};
         const auto prepare = [&lines](playlist_window& window)
@@ -3142,10 +3154,7 @@ private slots:
     // 各主题的边框粗细不同，窗口最窄时打开歌词都能与列表并排，关闭后恢复原来的大小。
     void lyrics_minimum_width_themes()
     {
-        const QString previous_style = qApp->styleSheet();
-        const QVariant previous_mode = qApp->property("theme");
-        const QFont previous_font = QApplication::font();
-        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
@@ -4617,18 +4626,21 @@ private slots:
             return value;
         };
 
-        QMap<int, int> peaks;
-        for (const int volume : {0, 10, 19, 25, 50, 100})
+        int last_peak = 0;
+        for (const int volume : {-1, 0, 1, 2, 3, 5, 10, 19, 25, 50, 75, 99, 100, 101})
         {
             QByteArray played;
             play(volume, played);
             if (QTest::currentTestFailed()) return;
-            peaks[volume] = peak(played);
-            if (volume == 100) QVERIFY(played.contains(source));
+            const int actual = peak(played);
+            const qint64 v = qBound(0, volume, 100);
+            // 用整数算术独立核对三次方增益、四舍五入和饱和边界。
+            QCOMPARE(actual, (32768 * v * v * v + 500000) / 1000000);
+            QVERIFY(actual >= last_peak);
+            if (v >= 3) QVERIFY(actual > 0);
+            if (v == 100) QVERIFY(played.contains(source));
+            last_peak = actual;
         }
-        // 满幅 32768 乘以音量的三次方，再四舍五入。
-        const QMap<int, int> expected{{0, 0}, {10, 33}, {19, 225}, {25, 512}, {50, 4096}, {100, 32768}};
-        QCOMPARE(peaks, expected);
     }
 
     void real_files()
@@ -5934,27 +5946,48 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
 
+    void remove_song_data()
+    {
+        QTest::addColumn<int>("prefix");
+        QTest::addColumn<bool>("batch");
+        for (int n = 0; n <= 4; ++n)
+            for (bool batch : {false, true})
+                QTest::addRow("%d-%d", n, batch) << n << batch;
+    }
+
     void remove_song()
     {
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
         const auto playlist = manager->get_all_playlists().first();
-        const QString second = temp_.filePath("remove-song-second.wav");
-        QVERIFY(QFile::copy(tone_, second));
-        manager->add_songs_to_playlist(playlist.id, {tone_, second});
+        QFETCH(int, prefix);
+        QFETCH(bool, batch);
+        QStringList paths;
+        for (int i = 0; i < prefix + (prefix ? 3 : 2); ++i)
+        {
+            paths << temp_.filePath(QString("remove-%1-%2.wav").arg(QTest::currentDataTag()).arg(i));
+            QVERIFY(QFile::copy(tone_, paths.last()));
+        }
+        QVERIFY(manager->add_songs_to_playlist(playlist.id, paths));
         auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
-        auto* song = tree->topLevelItem(0)->child(0);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
+        auto* song = tree->topLevelItem(0)->child(prefix);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, prefix ? playback_mode::Sequential : playback_mode::ListLoop)));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, song), Q_ARG(int, 0)));
         auto* controller = window.findChild<playback_controller*>();
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 1000);
-        manager->remove_songs_from_playlist(playlist.id, {0});
+        QList<int> removed;
+        for (int i = prefix; i >= 0; --i) removed << i;
+        if (batch)
+            QVERIFY(manager->remove_songs_from_playlist(playlist.id, removed));
+        else
+            for (int i : std::as_const(removed))
+                QVERIFY(manager->remove_songs_from_playlist(playlist.id, {i}));
         // 移除正在播放的歌曲不打断播放，下一首从原位置继续。
         QVERIFY(controller->is_media_loaded());
         QSignalSpy started(controller, &playback_controller::playback_started);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
         QCOMPARE(started.count(), 1);
-        QCOMPARE(started.first().first().toString(), second);
+        QCOMPARE(started.first().first().toString(), paths[prefix + 1]);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
 

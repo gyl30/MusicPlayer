@@ -228,6 +228,6 @@ async function poll(full) {
     showError(error);
     full = true;
   }
-  setTimeout(() => poll(full), document.hidden ? 1000 : 100);
+  setTimeout(() => poll(full), document.hidden ? 1000 : full ? 100 : 0);
 }
 document.addEventListener("DOMContentLoaded", () => { window.onresize(); poll(true); });

@@ -39,13 +39,15 @@ def click(x, y, count=1):
 def check_layout(ui, window):
     # 连续六次 Tab 必须逐步改变可见焦点。Slint 和 WebKit 先经过标题栏按钮。
     previous = capture(window)
-    mode_tabs = {"egui": 1, "gpui": 1, "iced": 1, "slint": 4, "tauri": 4}
+    mode_tab = {"egui": 1, "gpui": 1, "iced": 1, "slint": 4, "tauri": 4}.get(ui)
     for step in range(1, 7):
         xdo("key", "Tab")
         current = wait_for(lambda: changed_frame(window, previous), f"Tab 第 {step} 步没有可见焦点变化")
-        if step == mode_tabs.get(ui):
-            xdo("key", "Return")
-            current = wait_for(lambda: changed_frame(window, current), "回车未切换播放模式图标")
+        if step == mode_tab:
+            # 图标切换后焦点应留在同一个按钮，下一次按键仍然切换播放模式。
+            for key in ("Return", "space"):
+                xdo("key", key)
+                current = wait_for(lambda: changed_frame(window, current), f"{key} 未切换播放模式图标")
         previous = current
 
     def resize(width, height):
@@ -78,7 +80,7 @@ def check_layout(ui, window):
     resize(502, 530)
     click(317, 198)
     click(429, 198)
-    return "Light", int(ui in mode_tabs), 0
+    return "Light", 2 if mode_tab else 0, 0
 
 
 def changed_frame(window, previous):

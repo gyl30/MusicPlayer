@@ -2,6 +2,8 @@
 
 本地音频播放器。CMake 构建 C++ 版，Cargo 构建 Rust 版。两套构建互相独立。
 
+[响应基准、回归测试与不变量验证](docs/verification.md)
+
 ## Rust 版
 
 在仓库根目录执行下列任一命令。将 `run` 改为 `build` 可只编译对应目标。
@@ -31,6 +33,8 @@
 
 需要 CMake 3.21+、C++17、Qt6 Widgets/Multimedia/Svg/Sql/Core5Compat、SDL2、Boost，
 以及 FFmpeg 5.1 或更新版本。使用与目标编译器、架构一致的依赖。
+CMake 首次配置会下载并校验 spdlog 1.15.3 源码，只使用头文件。离线构建时可加
+`-DFETCHCONTENT_SOURCE_DIR_SPDLOG=/绝对路径/spdlog-1.15.3` 指向已解压的同版本源码。
 Qt 和 FFmpeg 的库/插件部署不由源码目录中的绝对路径保证。
 
 Debian 12 的系统依赖：

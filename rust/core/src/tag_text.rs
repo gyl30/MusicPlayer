@@ -109,4 +109,16 @@ mod tests {
             assert_eq!(id3(text), text);
         }
     }
+
+    proptest::proptest! {
+        #[test]
+        fn tag_encoding_round_trip(prefix in "[a-zA-Z0-9]{1,12}", number in 0u16..10000) {
+            let latin = format!("{prefix}é{number}");
+            proptest::prop_assert_eq!(id3(&latin), latin.as_str());
+            let mixed = format!("测试标题{prefix}{number}");
+            let encoded = GB18030.encode(&mixed).0;
+            proptest::prop_assert_eq!(text_file(&encoded), mixed.as_str());
+            proptest::prop_assert_eq!(text_file(mixed.as_bytes()), mixed.as_str());
+        }
+    }
 }

@@ -8,7 +8,6 @@
 #include <limits>
 #include <QtGlobal>
 #include <QSet>
-#include "scoped_exit.h"
 #include "log.h"
 #include "database_manager.h"
 
@@ -152,6 +151,39 @@ static bool create_tables()
     return true;
 }
 
+namespace
+{
+class write_transaction
+{
+   public:
+    write_transaction(QSqlDatabase& db, const char* operation)
+        : db_(db), operation_(operation), active_(db.transaction())
+    {
+        if (!active_) LOG_ERROR("{} 开启事务失败 {}", operation_, db_.lastError().text().toStdString());
+    }
+    Q_DISABLE_COPY(write_transaction)
+    ~write_transaction() { if (active_) db_.rollback(); }
+
+    bool active() const { return active_; }
+    bool commit()
+    {
+        if (!active_) return false;
+        if (!db_.commit())
+        {
+            LOG_ERROR("{} 提交事务失败 {}", operation_, db_.lastError().text().toStdString());
+            return false;
+        }
+        active_ = false;
+        return true;
+    }
+
+   private:
+    QSqlDatabase& db_;
+    const char* operation_;
+    bool active_;
+};
+}
+
 // 旧版本会把西文标签误转成汉字，把部分中文标签解成乱码或空白。清空可能受影响歌曲的标题即可重新扫描，
 // 歌手和专辑留到扫描成功时才覆盖，文件暂时无法访问也不会丢失。
 static void upgrade_song_tags(QSqlDatabase& db)
@@ -168,12 +200,8 @@ static void upgrade_song_tags(QSqlDatabase& db)
     }
     query.finish();
 
-    if (!db.transaction())
-    {
-        LOG_WARN("开启标签升级事务失败 {}", db.lastError().text().toStdString());
-        return;
-    }
-    auto rollback = make_scoped_exit([&] { db.rollback(); });
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return;
     if (!query.exec("UPDATE Songs SET title = NULL "
                     "WHERE title = '' OR title GLOB '*[^ -~]*' OR artist = '' OR artist GLOB '*[^ -~]*' "
                     "OR album = '' OR album GLOB '*[^ -~]*'"))
@@ -187,12 +215,7 @@ static void upgrade_song_tags(QSqlDatabase& db)
         LOG_WARN("更新数据库版本失败 {}", query.lastError().text().toStdString());
         return;
     }
-    if (!db.commit())
-    {
-        LOG_WARN("提交标签升级失败 {}", db.lastError().text().toStdString());
-        return;
-    }
-    rollback.cancel();
+    if (!transaction.commit()) return;
     LOG_INFO("标签升级完成 待重新扫描 {} 首", affected);
 }
 
@@ -418,12 +441,8 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
 
 bool database_manager::add_songs_to_library(const QStringList& file_paths)
 {
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
     for (const QString& path : file_paths)
     {
         if (get_or_create_song_id(path) == -1)
@@ -431,28 +450,15 @@ bool database_manager::add_songs_to_library(const QStringList& file_paths)
             return false;
         }
     }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
-    return true;
+    return transaction.commit();
 }
 
 bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
 {
     affected_playlist_ids.clear();
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&]
-    {
-        db_.rollback();
-        affected_playlist_ids.clear();
-    });
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    QList<qint64> pending;
     QSqlQuery query_playlists;
     query_playlists.prepare(R"(
         SELECT DISTINCT ps.playlist_id
@@ -473,7 +479,7 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         while (query_playlists.next())
         {
             const qint64 id = query_playlists.value(0).toLongLong();
-            if (!affected_playlist_ids.contains(id)) affected_playlist_ids.append(id);
+            if (!pending.contains(id)) pending.append(id);
         }
         if (!read_completed(query_playlists, "查询歌曲所在歌单"))
         {
@@ -486,35 +492,17 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
             return false;
         }
     }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
+    if (!transaction.commit()) return false;
+    affected_playlist_ids.swap(pending);
     std::sort(affected_playlist_ids.begin(), affected_playlist_ids.end());
     return true;
 }
 
 bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths)
 {
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&] { db_.rollback(); });
-    if (!append_songs(playlist_id, file_paths))
-    {
-        return false;
-    }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
-    return true;
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    return append_songs(playlist_id, file_paths) && transaction.commit();
 }
 
 bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths)
@@ -560,12 +548,8 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
 
 bool database_manager::import_playlists(const QList<Playlist>& playlists, const QString& source_id)
 {
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启导入事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
     QSqlQuery query(db_);
     if (!query.exec("CREATE TABLE IF NOT EXISTS ImportedSources (source_id TEXT PRIMARY KEY)"))
     {
@@ -594,13 +578,7 @@ bool database_manager::import_playlists(const QList<Playlist>& playlists, const 
             return false;
         }
     }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交导入事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
-    return true;
+    return transaction.commit();
 }
 
 void database_manager::finish_import()
@@ -615,17 +593,9 @@ void database_manager::finish_import()
 bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids)
 {
     changed_ids.clear();
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启数据库事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&]
-    {
-        db_.rollback();
-        changed_ids.clear();
-    });
-
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    QList<qint64> pending;
     for (auto it = playlists.constBegin(); it != playlists.constEnd(); ++it)
     {
         const qint64 playlist_id = it.key();
@@ -723,16 +693,11 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
         }
         if (changed)
         {
-            changed_ids.append(playlist_id);
+            pending.append(playlist_id);
         }
     }
-
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交播放列表修改失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
+    if (!transaction.commit()) return false;
+    changed_ids.swap(pending);
     return true;
 }
 
@@ -756,12 +721,8 @@ QStringList database_manager::pending_scan_paths()
 
 bool database_manager::reset_scan_results(const QStringList& file_paths)
 {
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启重新扫描事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
     QSqlQuery query(db_);
     query.prepare("UPDATE Songs SET duration_ms = NULL, title = NULL WHERE file_path = :path");
     for (const QString& path : file_paths)
@@ -773,28 +734,15 @@ bool database_manager::reset_scan_results(const QStringList& file_paths)
             return false;
         }
     }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交重新扫描标记失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
-    return true;
+    return transaction.commit();
 }
 
 bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
 {
     updated.clear();
-    if (!db_.transaction())
-    {
-        LOG_ERROR("开启扫描结果事务失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    auto rollback = make_scoped_exit([&]
-    {
-        db_.rollback();
-        updated.clear();
-    });
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    QMap<QString, scanned_song> pending;
     QSqlQuery query(db_);
     // 已从音乐库删除或已完成扫描的记录，不再接受排队中的旧结果。
     query.prepare("UPDATE Songs SET duration_ms = COALESCE(duration_ms, :duration), "
@@ -820,15 +768,11 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
         }
         if (query.numRowsAffected() > 0)
         {
-            updated.insert(it.key(), it.value());
+            pending.insert(it.key(), it.value());
         }
     }
-    if (!db_.commit())
-    {
-        LOG_ERROR("提交扫描结果失败 {}", db_.lastError().text().toStdString());
-        return false;
-    }
-    rollback.cancel();
+    if (!transaction.commit()) return false;
+    updated.swap(pending);
     return true;
 }
 

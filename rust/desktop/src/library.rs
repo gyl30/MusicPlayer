@@ -414,7 +414,7 @@ mod tests {
                 id: p.id,
                 name: p.name.clone(),
                 total: 3,
-                tracks: tracks.clone(),
+                tracks: tracks.iter().cloned().map(Arc::new).collect(),
             })
             .collect();
         Snapshot {
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn restore_expands_only_the_playing_list_and_respects_manual_collapse() {
         let mut state = snapshot();
-        state.current = Some(state.tree[1].tracks[0].clone());
+        state.current = Some(state.tree[1].tracks[0].as_ref().clone());
         state.playing_list = Some(2);
         let mut lib = Library::default();
         lib.rebuild(&state);
@@ -437,7 +437,7 @@ mod tests {
         lib.toggle(1, &state);
         lib.rebuild(&state);
         assert!(!lib.rows[1].expanded);
-        state.current = Some(state.tree[1].tracks[1].clone());
+        state.current = Some(state.tree[1].tracks[1].as_ref().clone());
         lib.rebuild(&state);
         assert!(lib.rows[1].expanded);
     }

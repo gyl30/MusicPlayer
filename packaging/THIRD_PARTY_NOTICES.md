@@ -7,7 +7,7 @@ MusicPlayer 目前未声明项目自身许可证。本地安装验收包不等�
 
 | 组件 | 版本或来源 | 许可文件 |
 | --- | --- | --- |
-| spdlog | 仓库内 1.15.3 | spdlog-LICENSE.txt，MIT |
+| spdlog | CMake 获取上游 1.15.3 | spdlog-LICENSE.txt，MIT |
 | fmt | spdlog 内置 11.2.0 | fmt-LICENSE.txt，MIT 及嵌入对象代码例外 |
 | Boost lockfree | 构建时安装的 Boost | boost-LICENSE.txt，BSL-1.0 |
 

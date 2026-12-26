@@ -6,8 +6,8 @@ use player_desktop::{
     Tray, TrayEvent,
     library::{Choice, Entries, Library, Menu},
 };
-use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Default)]
 struct View {
@@ -364,13 +364,19 @@ fn main() -> anyhow::Result<()> {
         ))
     });
     frame::install(&ui, player.clone(), view.clone());
-    let timer = Timer::default();
     let weak = ui.as_weak();
-    timer.start(TimerMode::Repeated, Duration::from_millis(160), move || {
-        if let Some(ui) = weak.upgrade() {
+    let updates = player.updates();
+    // Slint 退出后不一定再次轮询被取消的任务，不能让任务延长播放器的生命周期。
+    let owner = Rc::new(player);
+    let player = Rc::downgrade(&owner);
+    let refresh = slint::spawn_local(async move {
+        while updates.recv().await.is_ok() {
+            let (Some(ui), Some(player)) = (weak.upgrade(), player.upgrade()) else {
+                break;
+            };
             view.borrow_mut().update(&ui, player.snapshot());
         }
-    });
+    })?;
     let weak = ui.as_weak();
     let tray = Tray::new(move |event| {
         let _ = weak.upgrade_in_event_loop(move |ui| {
@@ -395,7 +401,7 @@ fn main() -> anyhow::Result<()> {
     });
     ui.show()?;
     slint::run_event_loop_until_quit()?;
-    timer.stop();
+    refresh.abort();
     ui.hide()?;
     Ok(())
 }

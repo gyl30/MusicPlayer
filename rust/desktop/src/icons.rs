@@ -6,94 +6,35 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-macro_rules! icons {
+macro_rules! embed_icons {
     ($dir:literal, $($name:literal),+) => {
         &[$(($name, include_str!(concat!("../../../icons/", $dir, $name, ".svg")))),+]
     };
 }
 type Catalog = &'static [(&'static str, &'static str)];
+macro_rules! icons {
+    ($dir:literal, $($extra:literal),+) => {
+        embed_icons!($dir,
+            "add", "chevron-down", "chevron-right", "clear",
+            "lyrics-active", "lyrics-unavailable", "lyrics",
+            "next", "pause", "play", "previous", "repeat-one", "repeat",
+            "search", "sequential", "shuffle", "stop", "theme", "volume-muted", "volume",
+            $($extra),+
+        )
+    };
+}
 const BASE: Catalog = icons!(
     "",
-    "add",
     "app_icon",
-    "chevron-down",
-    "chevron-right",
-    "clear",
     "close",
-    "lyrics-active",
-    "lyrics-unavailable",
-    "lyrics",
     "maximize",
     "minimize",
-    "next",
-    "pause",
-    "play",
-    "previous",
-    "repeat-one",
-    "repeat",
     "scroll-down",
     "scroll-up",
-    "search",
-    "sequential",
-    "shuffle",
-    "song",
-    "stop",
-    "theme",
-    "volume-muted",
-    "volume"
+    "song"
 );
-const XP: Catalog = icons!(
-    "xp/",
-    "add",
-    "chevron-down",
-    "chevron-right",
-    "clear",
-    "close",
-    "lyrics-active",
-    "lyrics-unavailable",
-    "lyrics",
-    "maximize",
-    "minimize",
-    "next",
-    "pause",
-    "play",
-    "previous",
-    "repeat-one",
-    "repeat",
-    "search",
-    "sequential",
-    "shuffle",
-    "stop",
-    "theme",
-    "volume-muted",
-    "volume"
-);
-const MAC: Catalog = icons!(
-    "mac/",
-    "add",
-    "chevron-down",
-    "chevron-right",
-    "clear",
-    "lyrics-active",
-    "lyrics-unavailable",
-    "lyrics",
-    "next",
-    "pause",
-    "play",
-    "previous",
-    "repeat-one",
-    "repeat",
-    "search",
-    "sequential",
-    "shuffle",
-    "stop",
-    "theme",
-    "volume-muted",
-    "volume",
-    "window-close",
-    "window-minimize",
-    "window-zoom"
-);
+const XP: Catalog = icons!("xp/", "close", "maximize", "minimize");
+const MAC: Catalog = icons!("mac/", "window-close", "window-minimize", "window-zoom");
 
 const LIGHT: [&str; 4] = ["#2B2E34", "#5B616B", "#A6ABB3", "#1478E8"];
 fn render(theme: Theme, name: &str, svg: &str, side: u32) -> Vec<u8> {

@@ -95,7 +95,7 @@ impl App {
         } else {
             "lyrics"
         };
-        if k.button(ui, lyrics, "歌词", pos2(right - 38., y), 20)
+        if k.button_with_id(ui, "lyrics", lyrics, "歌词", pos2(right - 38., y), 20)
             .clicked()
             && (self.lyrics || !s.lyrics.is_empty())
         {
