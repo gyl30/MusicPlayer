@@ -263,6 +263,23 @@ bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
     return true;
 }
 
+bool playlist_manager::rescan_library()
+{
+    bool readable = false;
+    QStringList paths;
+    for (const auto& entry : get_library_songs(&readable))
+    {
+        if (QFileInfo(entry.song.file_path).isFile()) paths.append(entry.song.file_path);
+    }
+    LOG_INFO("重新读取 {} 首歌曲的信息", paths.count());
+    if (!readable || !db_manager_->reset_scan_results(paths))
+    {
+        return false;
+    }
+    scanner_->enqueue(db_manager_->pending_scan_paths());
+    return true;
+}
+
 bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
 {
     LOG_INFO("从音乐库删除 {} 首歌曲", file_paths.count());

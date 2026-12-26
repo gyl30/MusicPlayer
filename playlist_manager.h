@@ -43,6 +43,8 @@ class playlist_manager : public QObject
     bool save_playlists(const QMap<qint64, Playlist>& playlists);
     bool add_songs_to_library(const QStringList& file_paths);
     bool delete_songs_from_library(const QStringList& file_paths);
+    // 在后台重新读取音乐库中所有歌曲的时长和标签，找不到的文件保留原有信息。
+    bool rescan_library();
 
    signals:
     void playlist_added(const Playlist& new_playlist);

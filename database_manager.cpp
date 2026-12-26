@@ -754,6 +754,34 @@ QStringList database_manager::pending_scan_paths()
     return paths;
 }
 
+bool database_manager::reset_scan_results(const QStringList& file_paths)
+{
+    if (!db_.transaction())
+    {
+        LOG_ERROR("开启重新扫描事务失败 {}", db_.lastError().text().toStdString());
+        return false;
+    }
+    auto rollback = make_scoped_exit([&] { db_.rollback(); });
+    QSqlQuery query(db_);
+    query.prepare("UPDATE Songs SET duration_ms = NULL, title = NULL WHERE file_path = :path");
+    for (const QString& path : file_paths)
+    {
+        query.bindValue(":path", path);
+        if (!query.exec())
+        {
+            LOG_ERROR("标记重新扫描失败 file {} error {}", path.toStdString(), query.lastError().text().toStdString());
+            return false;
+        }
+    }
+    if (!db_.commit())
+    {
+        LOG_ERROR("提交重新扫描标记失败 {}", db_.lastError().text().toStdString());
+        return false;
+    }
+    rollback.cancel();
+    return true;
+}
+
 bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
 {
     updated.clear();

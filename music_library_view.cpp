@@ -373,6 +373,10 @@ void music_library_view::show_context_menu(const QPoint& position)
         action->setCheckable(true);
         action->setChecked(grouping_ == mode);
     }
+    menu.addAction("重新读取歌曲信息", this, [this]
+    {
+        if (!manager_->rescan_library()) warn_save_failed(this, "歌曲信息未能重新读取");
+    });
     menu.addAction("清理失效文件", this, &music_library_view::on_cleanup_invalid_action);
     menu.exec(viewport()->mapToGlobal(position));
 }

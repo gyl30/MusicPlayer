@@ -1330,7 +1330,7 @@ private slots:
         QContextMenuEvent menu_event(QContextMenuEvent::Mouse, position, hint->mapToGlobal(position));
         QApplication::sendEvent(hint, &menu_event);
         inspect_menu.stop();
-        QCOMPARE(entries, QStringList({"分组方式", "清理失效文件"}));
+        QCOMPARE(entries, QStringList({"分组方式", "重新读取歌曲信息", "清理失效文件"}));
 
         QVERIFY(manager.add_songs_to_library({tone_}));
         QVERIFY(!hint->isVisible());
@@ -5306,6 +5306,40 @@ private slots:
         manager.initialize_and_load();
         QTRY_COMPARE_WITH_TIMEOUT(unscanned(), 0, 3000);
         QCOMPARE(song_of(manager.get_library_songs(), tagged).artist, QString("周杰伦"));
+    }
+
+    // 文件被其他工具改过标签或换成新文件后，可以重新读取；找不到的文件保留原有信息。
+    void library_rescan()
+    {
+        const QString changed = temp_.filePath("changed.mp3");
+        const QString removed = temp_.filePath("removed.mp3");
+        encode({"-i", tone_, "-t", "1", "-metadata", "title=旧歌名", "-metadata", "artist=旧歌手", changed});
+        QVERIFY(QFile::copy(changed, removed));
+        playlist_manager manager;
+        manager.initialize_and_load();
+        QVERIFY(manager.add_songs_to_library({changed, removed}));
+        const auto song_of = [&](const QString& path)
+        {
+            for (const auto& entry : manager.get_library_songs())
+            {
+                if (entry.song.file_path == path) return entry.song;
+            }
+            return Song{};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(song_of(changed).artist, QString("旧歌手"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(song_of(removed).artist, QString("旧歌手"), 3000);
+        const qint64 old_duration = song_of(changed).duration_ms;
+        QVERIFY(QFile::remove(changed));
+        QVERIFY(QFile::remove(removed));
+        encode({"-i", tone_, "-t", "2", "-metadata", "title=新歌名", "-metadata", "artist=新歌手", "-metadata", "album=新专辑", changed});
+
+        QVERIFY(manager.rescan_library());
+        QTRY_COMPARE_WITH_TIMEOUT(song_of(changed).title, QString("新歌名"), 3000);
+        QCOMPARE(song_of(changed).artist, QString("新歌手"));
+        QCOMPARE(song_of(changed).album, QString("新专辑"));
+        QVERIFY(song_of(changed).duration_ms > old_duration);
+        QCOMPARE(song_of(removed).title, QString("旧歌名"));
+        QVERIFY(song_of(removed).duration_ms > 0);
     }
 
     void metadata_update_failure()

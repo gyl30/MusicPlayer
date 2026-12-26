@@ -38,6 +38,8 @@ class database_manager : public QObject
     bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids);
 
     QStringList pending_scan_paths();
+    // 标记为未扫描，下次入队时重新读取时长和标签。
+    bool reset_scan_results(const QStringList& file_paths);
     // updated 返回实际写入的歌曲及其扫描结果。
     bool update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated);
 
