@@ -3139,6 +3139,31 @@ private slots:
         QVERIFY(!panel->isVisible());
     }
 
+    // 各主题的边框粗细不同，窗口最窄时打开歌词都能与列表并排，关闭后恢复原来的大小。
+    void lyrics_minimum_width_themes()
+    {
+        const QString previous_style = qApp->styleSheet();
+        const QVariant previous_mode = qApp->property("theme");
+        const QFont previous_font = QApplication::font();
+        DEFER(QApplication::setFont(previous_font); qApp->setStyleSheet(previous_style); qApp->setProperty("theme", previous_mode));
+        for (const app_theme theme : {app_theme::light, app_theme::dark, app_theme::xp, app_theme::mac})
+        {
+            save_theme(theme);
+            playlist_window window;
+            window.setGeometry(0, 0, 340, 480);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            auto* panel = window.findChild<QWidget*>("lyricsPanel");
+            auto* button = window.findChild<QPushButton*>("lyricsButton");
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            button->click();
+            QTRY_VERIFY2(panel->mapTo(&window, QPoint()).x() >= tree->mapTo(&window, QPoint(tree->width(), 0)).x(),
+                         qPrintable(QString("theme %1").arg(static_cast<int>(theme))));
+            button->click();
+            QTRY_COMPARE(window.size(), QSize(340, 480));
+        }
+    }
+
     // 屏幕窄到歌词无法与列表并排时，打开歌词不改变窗口的大小和位置。
     void lyrics_small_screen()
     {

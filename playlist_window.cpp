@@ -289,8 +289,6 @@ constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
 // 再矮时播放区会被压缩，歌名和进度条重叠。
 constexpr QSize kMinWindowSize{340, 400};
-// 与歌词并排时主界面的最小宽度，即最窄窗口减去左右边框。
-constexpr int kMinPageWidth = kMinWindowSize.width() - 2;
 const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm"};
 
 // 文件夹及其子文件夹中的音频文件，按路径自然顺序排列。
@@ -771,7 +769,7 @@ void playlist_window::set_lyrics_open(bool open)
     update_lyrics_geometry();
 }
 
-bool playlist_window::lyrics_fit_beside_list() const { return lyrics_panel_->parentWidget()->width() >= kMinPageWidth + kLyricsPanelWidth; }
+bool playlist_window::lyrics_fit_beside_list() const { return width() >= kMinWindowSize.width() + kLyricsPanelWidth; }
 
 void playlist_window::uncover_list()
 {
