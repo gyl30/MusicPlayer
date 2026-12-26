@@ -296,7 +296,7 @@ void music_library_view::update_empty_hint()
     }
     if (topLevelItemCount() == 0)
     {
-        empty_hint_->show_message("音乐库还是空的，添加音乐后会显示在这里", "添加音乐");
+        empty_hint_->show_import("音乐库还是空的，添加音乐后会显示在这里");
         return;
     }
     for (int i = 0; i < topLevelItemCount(); ++i)

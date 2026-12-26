@@ -1,0 +1,335 @@
+"use strict";
+const list = $("tracks");
+const selected = new Set(), expanded = new Set(), collapsed = new Set(), searchClosed = new Set();
+let tree = [], tracks = [], rows = [], source = null, anchor = null, drag, searchTimer, lastList;
+const ids = () => rows.filter(r => r.list === source && r.track && selected.has(r.track.id)).map(r => r.track.id);
+const selectedRow = row => row.list === source && selected.has(row.track?.id);
+
+function rebuild() {
+  rows = [];
+  function branch(list, name, songs, total, open) {
+    rows.push({ list, name, total, open, expandable: songs.length > 0 });
+    if (open) for (const track of songs) rows.push({ list, track });
+  }
+  if (state.playlist !== null) {
+    for (const b of tree) {
+      if (state.query && !b.tracks.length) continue;
+      branch(b.id, b.name, b.tracks, b.total, state.query ? !searchClosed.has(b.id) : expanded.has(b.id));
+    }
+  } else if (state.grouping === "None") {
+    rows = tracks.map(track => ({ list: null, track }));
+  } else {
+    const groups = new Map();
+    for (const t of tracks) {
+      const name = state.grouping === "Artist" ? t.artist.trim() || "未知歌手" : t.album.trim() || "未知专辑";
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(t);
+    }
+    for (const [name, songs] of groups) branch(null, name, songs, songs.length, !collapsed.has(name));
+  }
+  const visible = new Set(ids());
+  for (const id of selected) if (!visible.has(id)) selected.delete(id);
+  anchor = null;
+  drag = null;
+  renderList();
+}
+
+function toggle(row) {
+  if (!row.expandable) return;
+  const set = row.list === null ? collapsed : state.query ? searchClosed : expanded;
+  const key = row.list ?? row.name;
+  if (!set.delete(key)) set.add(key);
+  rebuild();
+}
+
+function rowHeight() { return list.offsetWidth < 460 ? 34 : 40; }
+
+function updateHint(height) {
+  const hint = $("hint");
+  const library = state.playlist === null;
+  const offset = rows.length * height;
+  const free = list.clientHeight - offset;
+  hint.hidden = free < 24 || (state.query ? rows.length !== 0 : library ? tracks.length !== 0 : tree.some(b => b.total > 0));
+  if (hint.hidden) return;
+  hint.style.top = offset + "px";
+  const short = !state.query && free < 96;
+  hint.querySelector("p").textContent = short ? "拖入音乐，或点上方＋添加" :
+    state.query ? "没有匹配的歌曲" : library ? "音乐库还是空的，添加音乐后会显示在这里" : "歌单还是空的，添加或拖入音乐后会显示在这里";
+  const button = hint.querySelector("button");
+  button.hidden = short || free < 72;
+  button.textContent = state.query ? "清空搜索" : "添加音乐";
+}
+
+function renderList() {
+  if (!state) return;
+  const height = rowHeight();
+  updateHint(height);
+  const columns = list.offsetWidth >= 800;
+  list.classList.toggle("columns", columns);
+  list.style.setProperty("--row-height", height + "px");
+  const first = Math.max(0, Math.floor(list.scrollTop / height) - 5);
+  const end = Math.min(rows.length, first + Math.ceil(list.clientHeight / height) + 10);
+  const spacer = count => {
+    const div = element("div");
+    div.style.height = count * height + "px";
+    return div;
+  };
+  const fragment = document.createDocumentFragment();
+  fragment.append(spacer(first));
+  for (let i = first; i < end; i++) {
+    const row = rows[i];
+    const el = element("div");
+    el.dataset.index = i;
+    el.setAttribute("role", "treeitem");
+    if (!row.track) {
+      el.className = "branch";
+      const arrow = element("img");
+      if (row.expandable) {
+        arrow.src = icons[row.open ? "chevron-down" : "chevron-right"];
+        el.setAttribute("aria-expanded", row.open);
+      } else arrow.style.visibility = "hidden";
+      el.append(arrow, element("span", row.name + " [" + row.total + "]"));
+    } else {
+      const track = row.track;
+      el.className = "row";
+      el.classList.toggle("even", i % 2 === 0);
+      el.classList.toggle("active", state.current?.id === track.id && (row.list === null || row.list === state.playing_list));
+      el.classList.toggle("child", row.list !== null || state.grouping !== "None");
+      el.setAttribute("aria-selected", selectedRow(row));
+      el.title = track.path;
+      el.append(element("span", track.title));
+      if (row.list !== null || state.grouping !== "Artist") el.append(element("span", track.artist));
+      if (columns && (row.list !== null || state.grouping !== "Album")) el.append(element("span", track.album));
+      el.append(element("time", track.duration_ms ? clock(track.duration_ms) : "--:--"));
+    }
+    fragment.append(el);
+  }
+  fragment.append(spacer(rows.length - end));
+  list.replaceChildren(fragment);
+}
+function updateTracks(previous, frame) {
+  if (frame.tree_changed) tree = state.tree;
+  if (frame.tracks_changed) tracks = state.tracks;
+  const library = state.playlist === null;
+  $("library").setAttribute("aria-selected", library);
+  $("playlists").setAttribute("aria-selected", !library);
+  if (!library) lastList = state.playlist;
+  if (!state.query) searchClosed.clear();
+  if (previous?.grouping !== state.grouping) collapsed.clear();
+  if (!previous || (previous.playlist === null) !== library || previous.query !== state.query) {
+    selected.clear();
+    source = state.playlist;
+    list.scrollTop = 0;
+  }
+  const changedSong = previous?.current?.id !== state.current?.id || previous?.playing_list !== state.playing_list;
+  if (changedSong && state.current && state.playing_list !== null) {
+    expanded.add(state.playing_list);
+    searchClosed.delete(state.playing_list);
+  }
+  if (changedSong || frame.tree_changed || frame.tracks_changed || previous?.grouping !== state.grouping ||
+      previous?.playlist !== state.playlist || previous?.query !== state.query) {
+    rebuild();
+  } else if (frame.icons) renderList();
+}
+
+function select(index, event) {
+  const row = rows[index];
+  const extend = event.ctrlKey || event.metaKey;
+  if (source !== row.list || !row.track) {
+    selected.clear();
+    anchor = null;
+    source = row.list;
+  }
+  if (source !== state.playlist) send({ Open: source });
+  if (!extend) selected.clear();
+  if (event.shiftKey && anchor !== null) {
+    for (const r of rows.slice(Math.min(anchor, index), Math.max(anchor, index) + 1)) {
+      if (r.list === source && r.track) selected.add(r.track.id);
+    }
+  } else {
+    if (row.track) {
+      if (extend && selected.has(row.track.id)) selected.delete(row.track.id);
+      else selected.add(row.track.id);
+    }
+    anchor = index;
+  }
+  for (const el of list.querySelectorAll("[data-index]")) {
+    const row = rows[el.dataset.index];
+    el.setAttribute("aria-selected", row.track ? selectedRow(row) : Number(el.dataset.index) === anchor);
+  }
+}
+function activate(row) {
+  if (!row.track) toggle(row);
+  else send(row.list === null ? { Play: row.track.id } : { PlayIn: [row.list, row.track.id] });
+}
+
+list.onscroll = renderList;
+new ResizeObserver(renderList).observe(list);
+list.onpointerdown = event => {
+  const el = event.target.closest(".row");
+  if (!el || state.playlist === null || state.query || event.button !== 0) return;
+  drag = { index: Number(el.dataset.index), y: event.clientY, id: event.pointerId };
+};
+function clearMarker() {
+  list.querySelector(".drop-before, .drop-after")?.classList.remove("drop-before", "drop-after");
+}
+list.onpointermove = event => {
+  if (!drag || event.pointerId !== drag.id || !(event.buttons & 1)) return;
+  if (!list.hasPointerCapture(drag.id)) {
+    if (Math.abs(drag.y - event.clientY) < 5) return;
+    if (!selectedRow(rows[drag.index])) select(drag.index, {});
+    list.setPointerCapture(drag.id);
+  }
+  clearMarker();
+  const el = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-index]");
+  if (!el) return;
+  const bounds = el.getBoundingClientRect();
+  el.classList.add(event.clientY > bounds.y + bounds.height / 2 ? "drop-after" : "drop-before");
+};
+list.onpointerup = event => {
+  const target = list.querySelector(".drop-before, .drop-after");
+  if (target && drag?.id === event.pointerId) {
+    const index = Number(target.dataset.index);
+    const row = rows[index];
+    const next = rows[index + Number(target.classList.contains("drop-after"))];
+    const before = row.track && next?.list === row.list ? next.track?.id ?? null : null;
+    if (source !== row.list || !selected.has(before)) send({ MoveTo: [row.list, ids(), before] });
+  }
+  list.onpointercancel();
+};
+list.onpointercancel = () => { clearMarker(); drag = null; };
+list.onclick = event => {
+  const node = event.target.closest("[data-index]");
+  if (!node) return;
+  const index = Number(node.dataset.index);
+  const row = rows[index];
+  select(index, event);
+  if (!row.track && (row.list === null || event.target.matches("img"))) toggle(row);
+};
+list.ondblclick = event => {
+  const el = event.target.closest("[data-index]");
+  if (!el || event.target.matches("img")) return;
+  const row = rows[el.dataset.index];
+  if (row.track || row.list !== null) activate(row);
+};
+
+function imports(listId) {
+  return ["添加文件…", "添加文件夹…"].map((label, i) => {
+    const pick = playlist => () => invoke("pick", { folder: i === 1, playlist }).catch(showError);
+    if (listId === undefined && state.playlist !== null && state.playlists.length > 1) {
+      return [label + "  ›", state.playlists.map(p => [(p.id === state.playlist ? "✓  " : "") + p.name, pick(p.id)])];
+    }
+    return [label, pick(listId ?? state.playlist)];
+  });
+}
+function remove() {
+  if (!selected.size) return;
+  const selection = ids();
+  ask("从" + (source === null ? "音乐库及所有歌单" : "歌单") + "移除所选歌曲？本地文件会保留。", null, () => send({ Remove: selection }));
+}
+function contextMenu(row) {
+  const entries = [];
+  if (row?.track) {
+    const targets = state.playlists.filter(p => p.id !== row.list);
+    const selection = ids();
+    if (targets.length) {
+      entries.push(["添加到歌单  ›", targets.map(p => [p.name, () => send({ AddTo: [p.id, selection] })])]);
+      if (row.list !== null) entries.push(["移动到歌单  ›", targets.map(p => [p.name, () => send({ MoveTo: [p.id, selection, null] })])]);
+    }
+    entries.push([row.list === null ? "从音乐库删除" : "从歌单移除", remove]);
+    if (row.list !== null) {
+      entries.push(["重新读取歌曲信息", () => send({ Rescan: selection })]);
+      if (!state.query) {
+        const songs = tree.find(b => b.id === row.list).tracks;
+        const first = songs.findIndex(t => selected.has(t.id));
+        const rest = songs.filter(t => !selected.has(t.id));
+        for (const [text, index] of [["上移", first - 1], ["下移", first + 1]]) {
+          entries.push([text, index < 0 || index > rest.length ? null :
+            () => send({ MoveTo: [row.list, selection, rest[index]?.id ?? null] })]);
+        }
+      }
+      return entries;
+    }
+  } else if (row?.list != null) {
+    entries.push(...imports(row.list), ["排序歌单", () => send("Sort")],
+      ["重命名", () => ask("重命名歌单", row.name, name => send({ Rename: [row.list, name] }))],
+      ["删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？音乐库中的歌曲会保留。", null, () => send({ Delete: row.list }))]);
+  }
+  if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "", name => send({ Create: name }))]);
+  else entries.push(["分组方式  ›", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
+    ["重新读取歌曲信息", () => send("RescanLibrary")]);
+  entries.push(["清理失效文件", () => ask("确认清理失效文件？", null, () => send("Cleanup"))]);
+  return entries;
+}
+list.oncontextmenu = event => {
+  event.preventDefault();
+  const el = event.target.closest("[data-index]");
+  const row = el && rows[el.dataset.index];
+  if (row && !selectedRow(row)) select(Number(el.dataset.index), {});
+  popup(contextMenu(row), event.clientX, event.clientY);
+};
+
+const search = $("search");
+function searchOpen(open) {
+  $("filter").hidden = !open;
+  if (open) { uncoverList(); search.select(); }
+  else {
+    clearTimeout(searchTimer);
+    search.value = "";
+    send({ Search: "" });
+    list.focus();
+  }
+}
+$("find").onclick = () => searchOpen($("filter").hidden);
+$("clear").onclick = () => { search.value = ""; search.oninput(); search.focus(); };
+search.oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => send({ Search: search.value }), 100);
+};
+function uncoverList() {
+  if (!lyrics.hidden && innerWidth < 700) $("lyric").click();
+}
+$("library").onclick = () => { uncoverList(); send({ Open: null }); };
+$("playlists").onclick = () => {
+  uncoverList();
+  send({ Open: state.playlists.find(p => p.id === lastList)?.id ?? state.playlists[0]?.id ?? null });
+};
+$("add").onclick = () => dropdown($("add"), imports());
+$("hint").querySelector("button").onclick = () => state.query ? searchOpen(false) : $("add").click();
+
+document.onkeydown = event => {
+  if (!state || event.isComposing || $("prompt").open) return;
+  const ctrl = event.ctrlKey || event.metaKey;
+  if (!menu.hidden) {
+    if (event.key === "Escape") {
+      menu.hidden = true;
+      menuTrigger?.focus();
+    }
+    else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+      const buttons = [...menu.querySelectorAll("button:enabled")];
+      const i = buttons.indexOf(document.activeElement);
+      buttons[(i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    } else return;
+  } else if (event.key === "Escape" && !$("filter").hidden) searchOpen(false);
+  else if (event.key === "Escape" && !lyrics.hidden) $("lyric").click();
+  else if (ctrl && event.key.toLowerCase() === "f") searchOpen(true);
+  else if (event.target.matches("input")) return;
+  else if (event.key === " " && !event.target.closest("button")) send("Toggle");
+  else if (event.key === "Delete") remove();
+  else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && rows.length) {
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const next = anchor === null ? 0 : Math.max(0, Math.min(rows.length - 1, anchor + delta));
+    select(next, event);
+    list.focus();
+    if (next * rowHeight() < list.scrollTop) list.scrollTop = next * rowHeight();
+    if ((next + 1) * rowHeight() > list.scrollTop + list.clientHeight) list.scrollTop = (next + 1) * rowHeight() - list.clientHeight;
+  } else if (event.key === "Enter" && anchor !== null && !event.target.matches("button")) activate(rows[anchor]);
+  else if (ctrl && event.key.toLowerCase() === "a") {
+    for (const row of rows) if (row.track && row.list === source) selected.add(row.track.id);
+    renderList();
+  } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+    const forward = event.key === "ArrowRight";
+    send(ctrl ? (forward ? "Next" : "Previous") : { Seek: Math.min(state.duration_ms, Math.max(0, state.position_ms + (forward ? 5000 : -5000))) });
+  } else return;
+  event.preventDefault();
+};

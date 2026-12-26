@@ -1,0 +1,45 @@
+//! Qt app_frame 的封面取色。切换封面或主题时计算一次，渐变到窗口高度的 55% 结束。
+use player_core::Theme;
+
+pub fn cover_tint(theme: Theme, data: &[u8]) -> [u8; 3] {
+    let (base, lightness, mix) = match theme {
+        Theme::Xp => return [236, 233, 216],
+        Theme::Mac => return [232, 232, 232],
+        Theme::Dark => ([20, 21, 24], 0.42, 0.26),
+        Theme::Light => ([251, 251, 252], 0.60, 0.17),
+    };
+    let Ok(cover) = image::load_from_memory(data) else {
+        return base;
+    };
+    let sample = cover
+        .resize_exact(24, 24, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let mut sum = [0.; 3];
+    let mut total = 0.;
+    for pixel in sample.pixels() {
+        let rgb = pixel.0.map(|c| f32::from(c) / 255.);
+        let (min, max) = bounds(rgb);
+        let weight = 0.05 + max - min;
+        for (s, channel) in sum.iter_mut().zip(rgb) {
+            *s += channel * weight;
+        }
+        total += weight;
+    }
+    let rgb = sum.map(|s| s / total);
+    let (min, max) = bounds(rgb);
+    let range = (max - min).max(f32::EPSILON);
+    let saturation = ((max - min) / (1. - (max + min - 1.).abs()).max(f32::EPSILON)).min(0.7);
+    // 色相不变，原 RGB 三通道在色度范围内的相对位置也不变。
+    let chroma = (1. - f32::abs(2. * lightness - 1.)) * saturation;
+    std::array::from_fn(|i| {
+        let tint = lightness + ((rgb[i] - min) / range - 0.5) * chroma;
+        (f32::from(base[i]) * (1. - mix) + tint * 255. * mix).round() as u8
+    })
+}
+
+fn bounds(rgb: [f32; 3]) -> (f32, f32) {
+    (
+        rgb.into_iter().fold(1., f32::min),
+        rgb.into_iter().fold(0., f32::max),
+    )
+}

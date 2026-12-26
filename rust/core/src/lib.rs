@@ -1,0 +1,92 @@
+mod catalog;
+mod cover;
+mod engine;
+mod library;
+mod lyrics;
+mod media;
+mod model;
+mod playback;
+mod queue;
+mod scan;
+mod tag_text;
+pub use model::*;
+
+use anyhow::{Context, Result};
+use crossbeam_channel::{Sender, unbounded};
+use directories::ProjectDirs;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+    thread::{self, JoinHandle},
+};
+
+#[derive(Clone)]
+pub struct Player(Arc<Client>);
+
+struct Client {
+    commands: Option<Sender<Command>>,
+    snapshot: Arc<RwLock<Snapshot>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // 先关闭命令通道，再等待核心保存进度并释放设备。
+        self.commands.take();
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            eprintln!("播放线程异常退出");
+        }
+    }
+}
+
+impl Player {
+    pub fn new() -> Result<Self> {
+        let dir = std::env::var_os("MUSICPLAYER_DATA_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                ProjectDirs::from("", "", "MusicPlayerRust").map(|p| p.data_local_dir().to_owned())
+            })
+            .context("无法定位数据目录")?;
+        let mut args = std::env::args_os();
+        let executable = PathBuf::from(args.next().unwrap_or_default());
+        let ui = executable
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("default");
+        let player = Self::open(&dir, ui)?;
+        let paths: Vec<_> = args.map(PathBuf::from).collect();
+        if !paths.is_empty() {
+            player.send(Command::Import(paths));
+        }
+        Ok(player)
+    }
+
+    pub fn open(dir: &Path, ui: &str) -> Result<Self> {
+        let (commands, rx) = unbounded();
+        let engine = engine::Engine::new(library::Library::open(dir)?, ui.to_owned())?;
+        let snapshot = Arc::new(RwLock::new(engine.state.clone()));
+        let output = snapshot.clone();
+        let worker = thread::Builder::new()
+            .name("music-player".into())
+            .spawn(move || engine.run(rx, output))?;
+        Ok(Self(Arc::new(Client {
+            commands: Some(commands),
+            snapshot,
+            worker: Some(worker),
+        })))
+    }
+
+    pub fn send(&self, command: Command) {
+        if let Some(sender) = &self.0.commands
+            && sender.send(command).is_err()
+        {
+            self.0.snapshot.write().unwrap().status = "播放线程已停止".into();
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.0.snapshot.read().unwrap().clone()
+    }
+}

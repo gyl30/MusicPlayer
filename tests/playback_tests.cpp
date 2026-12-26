@@ -5880,6 +5880,16 @@ private slots:
         close_menu.stop();
         QVERIFY(menu_opened);
 
+        window.resize(340, 400);
+        auto* search_button = window.findChild<QPushButton*>("searchButton");
+        search_button->click();
+        QTRY_VERIFY(hint->geometry().top() > tree->visualItemRect(tree->topLevelItem(0)).bottom());
+        QTRY_VERIFY(!action->isVisible());
+        QVERIFY(text->text().contains("拖入音乐"));
+        search_button->click();
+        window.resize(540, 740);
+        QTRY_VERIFY(action->isVisible());
+
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tone_}));
         QVERIFY(!hint->isVisible());
 

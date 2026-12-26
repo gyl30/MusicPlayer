@@ -1,0 +1,105 @@
+.panel {
+  background: #fbfbfc; border: 1px solid #d9dde3; color: #1e2024;
+  font-family: "DejaVu Sans","Noto Sans CJK SC",sans-serif; font-size: 13px;
+}
+.panel button {
+  min-width: 32px; min-height: 32px; margin: 0; padding: 0; background: none;
+  color: inherit; border: none; border-radius: 8px; text-shadow: none; box-shadow: none;
+}
+.panel button:hover, .panel .tab.selected, .panel row:hover, .panel row:selected, .panel .lyrics row.active { background: #e4eefb; }
+.panel .caption { min-height: 40px; padding: 0 5px 0 13px; font-weight: bold; }
+.panel .caption button { min-width: 47px; min-height: 40px; }
+.panel .caption .close:hover { background: #de4747; }
+.panel .left { padding: 0 10px 10px; }
+.panel .transport { margin: 14px 6px 16px; }
+.panel .art { border-radius: 12px; background: #eceef0; }
+.panel .song-title { font-size: 27px; font-weight: bold; min-height: 42px; }
+.panel .artist { font-size: 16px; min-height: 24px; }
+.panel .album { min-height: 22px; }
+.panel .artist, .panel .album, .panel .hint, .panel .branch, .panel .artist-name, .panel .tab,
+.panel .lyrics, .panel .transport grid label { color: #5b616b; }
+.panel .transport .toggle { min-width: 44px; min-height: 48px; margin-top: 2px; }
+.panel scale { margin: 0; padding: 0; min-height: 22px; opacity: 1; }
+.panel scale trough, .panel scale highlight {
+  min-width: 2px; min-height: 4px; margin: 0; border: none; border-radius: 2px; background: alpha(#5b616b,.22); box-shadow: none;
+}
+.panel scale slider { min-height: 12px; min-width: 12px; margin: -4px 0; border: none; box-shadow: none; }
+.panel scale highlight, .panel scale slider { background: #1478e8; }
+.panel .volume slider { min-height: 2px; min-width: 1px; margin: 0; opacity: 0; }
+.panel .compact { margin-top: 16px; }
+.panel .compact .song-title { min-height: 26px; font-size: 19px; }
+.panel .compact .artist, .panel .compact .album { min-height: 20px; font-size: 13px; }
+.panel .compact scale { min-height: 20px; }
+.panel .compact button { min-width: 28px; }
+.panel .compact .toggle { min-width: 40px; min-height: 42px; margin-top: 0; }
+.panel .compact > box:last-child { margin-top: 12px; }
+.panel .tools { margin-bottom: 8px; }
+.panel button.tab { padding: 0 14px; min-height: 28px; margin: 2px 0; font-weight: bold; border-radius: 15px; }
+.panel entry { min-height: 29px; margin: 0 0 8px; color: inherit; border: 1px solid #e2e5e9; border-radius: 8px; background: alpha(#808080,.08); box-shadow: none; }
+.panel entry:focus-within { border-color: #1478e8; outline: none; }
+.panel listview, .panel list { background: transparent; color: inherit; }
+.panel row { padding: 0; margin: 1px 4px; border-radius: 8px; color: inherit; outline: none; }
+.panel .song, .panel .branch { font-size: 15px; min-height: 38px; border-radius: 8px; padding-right: 8px; }
+.panel .song { padding-left: 8px; }
+.panel .song:not(.active) > label:last-child { color: #5b616b; }
+.dark .song:not(.active) > label:last-child { color: #adb2ba; }
+.panel .song.child { padding-left: 30px; }
+.panel .branch, .panel .active { font-weight: bold; }
+.panel .artist-name { font-weight: normal; }
+.panel .narrow .song, .panel .narrow .branch { font-size: 13px; }
+.panel .song.active { background: #d0e3fa; }
+.panel .song.active, .panel .tab.selected { color: #065fc7; }
+.panel button.import, .panel .status { min-height: 34px; padding: 0 10px; border: 1px solid #e2e5e9; background: white; border-radius: 8px; }
+.panel .lyric-panel { background: transparent; border-left: 1px solid #e2e5e9; }
+.panel .lyrics row { min-height: 46px; margin: 0 20px 0 9px; font-size: 16px; color: #5b616b; }
+.panel .lyrics row.active { font-size: 20px; font-weight: bold; }
+.panel .menu button { padding: 0 12px; min-height: 29px; }
+.panel.dark { background-color: #141518; color: #f1f2f4; border-color: #36393e; }
+.dark .artist, .dark .album, .dark .hint, .dark .branch, .dark .artist-name, .dark .tab, .dark .lyrics row, .dark .transport grid label { color: #adb2ba; }
+.dark button:hover, .dark .tab.selected, .dark row:hover, .dark row:selected, .dark .lyrics row.active { background: #1e3247; }
+.dark .song.active { background: #25415e; }
+.dark .song.active, .dark .tab.selected { color: #8bc4ff; }
+.dark .art, .dark button.import, .dark .status, .dark popover contents { background: #282a2e; color: #f1f2f4; border-color: #36393e; }
+.dark scale highlight, .dark scale slider { background: #60aeff; }
+.dark .lyric-panel { border-color: #303338; }
+.panel.xp { border: 3px solid #0050d7; background-color: #ece9d8; color: black; }
+.panel.mac { border-color: #818181; background-color: #e8e8e8; color: black; }
+.xp .caption { min-height: 32px; background: linear-gradient(to bottom,#3983ff,#1262dc 22%,#0050d7); color: white; }
+.xp .caption button { min-height: 32px; min-width: 29px; }
+.mac .caption { min-height: 30px; background: linear-gradient(to bottom,#d5d5d5,#aaa); font-weight: normal; }
+.mac .caption button { min-height: 14px; min-width: 14px; margin-right: 7px; }
+.xp .song-title, .mac .song-title { font-size: 24px; }
+.xp .song-title { color: #002580; }
+.xp .art, .mac .art, .xp .song, .mac .song { border-radius: 0; }
+.xp .tab, .mac .tab { border: 1px solid #999; border-radius: 3px; background: linear-gradient(to bottom,white,#eee); font-weight: normal; color: black; }
+.xp .tab.selected { box-shadow: inset 0 3px #ff9227; color: black; background: white; }
+.mac .tab.selected { background: #6e7783; color: white; }
+.xp listview, .mac listview { border: 1px solid #999; background: white; }
+.xp listview row, .mac listview row { margin: 0; min-height: 40px; border-radius: 0; }
+.mac .song.even { background: #f0f5fb; }
+.mac .song.active, .xp .song.active { background: #1e4f9f; color: white; }
+.mac .active .artist-name, .xp .active .artist-name { color: white; }
+.xp scale highlight { background: #149900; }
+.xp scale slider { background: white; border: 1px solid #4675ae; border-radius: 2px; min-height: 14px; min-width: 8px; }
+.mac scale slider { background: #4586c4; border: 1px solid #6893bc; }
+.panel .lyric-panel viewport, .panel .lyric-panel list { background: transparent; }
+.panel button:focus-visible { outline: 2px solid #0b4fce; outline-offset: -2px; }
+.dark button:focus-visible { outline-color: #8cc3ff; }
+.panel .tools .tab { padding-left: 13px; padding-right: 13px; }
+.panel .narrow .hint { margin-top: 4px; }
+.panel .narrow .tools { margin-bottom: 5px; }
+.panel .narrow .song, .panel .narrow .branch { min-height: 32px; }
+.panel.xp button.tab, .panel.mac button.tab { border-radius: 3px; font-weight: normal; }
+.panel.xp .caption button { border: 1px solid white; min-width: 24px; min-height: 22px; margin: 4px 2px; border-radius: 3px; background: linear-gradient(to bottom right,#6798ff,#0741ca); }
+.panel.xp .caption .close { background: linear-gradient(to bottom right,#ff9e6d,#dc3000); }
+.panel.mac .caption button { border-radius: 50%; margin-top: 8px; margin-bottom: 8px; }
+.panel.mac .caption button image { opacity: 0; }
+.panel.mac .caption button:hover image { opacity: 1; }
+.panel.mac .caption .close { background: radial-gradient(ellipse at center,#fc927b,#ec2817); }
+.panel.mac .caption .minimize { background: radial-gradient(ellipse at center,#ffe69d,#e89700); }
+.panel.mac .caption .maximize { background: radial-gradient(ellipse at center,#bcd973,#5c9525); }
+
+.panel .lyrics row.active { color: #0d5dbc; background: #e3eefc; }
+.dark .lyrics row.active { color: #8cc3ff; background: #1e3348; }
+.xp .lyrics row.active { color: #0b4fce; background: #dce8fb; }
+.mac .lyrics row.active { color: #1450a8; background: #cfe3fa; }

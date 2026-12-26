@@ -1,12 +1,33 @@
 # MusicPlayer
 
-基于 Qt Widgets、FFmpeg、SDL2 和 Qt SQL/SQLite 的本地音频播放器。
+本地音频播放器。CMake 构建 C++ 版，Cargo 构建 Rust 版。两套构建互相独立。
+
+## Rust 版
+
+在仓库根目录执行下列任一命令。将 `run` 改为 `build` 可只编译对应目标。
+
+| 界面 | 运行命令 |
+| --- | --- |
+| egui | `cargo run -p musicplayer-egui` |
+| GPUI | `cargo run -p musicplayer-gpui` |
+| GTK4 | `cargo run -p musicplayer-gtk4` |
+| iced | `cargo run -p musicplayer-iced` |
+| Slint | `cargo run -p musicplayer-slint` |
+| Tauri | `cargo run -p musicplayer-tauri` |
+
+`cargo build` 默认构建 egui。安装全部系统依赖后，执行
+`cargo build --workspace --release --locked` 可一次构建六个版本。
+六个界面共享 Rust 曲库和播放逻辑，分别保存会话。Qt 版数据保持独立。
+各目标均支持四种主题、歌单树、分组搜索、歌词、拖动排序和系统托盘。
+详见 [Rust 构建与验收](docs/rust.md)。
+
+## C++ 版构建
+
+以下构建、安装和打包说明针对 Qt Widgets、FFmpeg、SDL2 和 Qt SQL/SQLite 实现的 C++ 版。
 
 当前包版本 `0.0.0` 用于本地安装验收，不表示正式发行。项目自身许可证尚未声明；
 公开分发前须明确授权，并核对所用 FFmpeg 构建及其他依赖的许可。
 见 [第三方组件说明](packaging/THIRD_PARTY_NOTICES.md)。
-
-## 构建
 
 需要 CMake 3.21+、C++17、Qt6 Widgets/Multimedia/Svg/Sql/Core5Compat、SDL2、Boost，
 以及 FFmpeg 5.1 或更新版本。使用与目标编译器、架构一致的依赖。

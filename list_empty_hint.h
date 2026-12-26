@@ -16,7 +16,8 @@ class list_empty_hint final : public QWidget
     explicit list_empty_hint(QAbstractItemView* view);
 
     // action 为空时不显示按钮。
-    void show_message(const QString& message, const QString& action = {});
+    void show_message(const QString& message, const QString& action = {}, const QString& compact_message = {});
+    void show_import(const QString& message);
     void show_no_match(const QString& keyword);
 
    signals:
@@ -26,6 +27,10 @@ class list_empty_hint final : public QWidget
     bool eventFilter(QObject* watched, QEvent* event) override;
 
    private:
+    void arrange();
+    QAbstractItemView* view_;
+    QString message_;
+    QString compact_message_;
     QLabel* label_ = nullptr;
     QPushButton* button_ = nullptr;
 };

@@ -1,0 +1,207 @@
+//! 播放顺序独立于正在浏览的歌单、搜索结果和选择。
+use crate::{Mode, TrackId};
+use rand::seq::SliceRandom;
+use std::collections::HashSet;
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum Advance {
+    Previous,
+    Next,
+    Finished,
+}
+
+#[derive(Default)]
+pub struct Order {
+    original: Vec<TrackId>,
+    shuffled: Vec<TrackId>,
+    detached: Option<usize>,
+}
+
+impl Order {
+    pub fn reset(&mut self, ids: Vec<TrackId>) {
+        self.original = ids;
+        self.shuffled.clear();
+        self.detached = None;
+    }
+
+    pub fn update(&mut self, ids: Vec<TrackId>, current: TrackId, library: bool) {
+        if ids == self.original {
+            return;
+        }
+        let available: HashSet<_> = ids.iter().copied().collect();
+        // 音乐库播放时沿用建队时的分组顺序，移除的歌曲不再进入下一轮。
+        if !available.contains(&current)
+            && let Some(index) = self.original.iter().position(|t| *t == current)
+        {
+            self.detached = Some(
+                self.original[..index]
+                    .iter()
+                    .filter(|t| available.contains(t))
+                    .count(),
+            );
+        }
+        if library {
+            self.original.retain(|id| available.contains(id));
+            self.shuffled.retain(|id| available.contains(id));
+        } else {
+            self.original = ids;
+            self.shuffled.clear();
+        }
+    }
+
+    fn shuffle(&mut self, current: TrackId, first: bool) {
+        self.shuffled.clone_from(&self.original);
+        self.shuffled.shuffle(&mut rand::rng());
+        if first {
+            if let Some(index) = self.shuffled.iter().position(|t| *t == current) {
+                self.shuffled.swap(0, index);
+            }
+        } else if self.shuffled.len() > 1 && self.shuffled[0] == current {
+            let alternate = rand::random_range(1..self.shuffled.len());
+            self.shuffled.swap(0, alternate);
+        }
+    }
+
+    pub fn adjacent(&mut self, current: TrackId, mode: Mode, action: Advance) -> Option<TrackId> {
+        let n = self.original.len();
+        if n == 0 {
+            return None;
+        }
+        if mode == Mode::SingleLoop
+            && action == Advance::Finished
+            && self.original.contains(&current)
+        {
+            return Some(current);
+        }
+        let shuffle = mode == Mode::Shuffle;
+        if shuffle && self.shuffled.is_empty() {
+            self.shuffle(current, true);
+        }
+        let order = if shuffle {
+            &self.shuffled
+        } else {
+            &self.original
+        };
+        let index = order.iter().position(|t| *t == current);
+        let before = index.or(self.detached).unwrap_or(0).min(n);
+        let pos = if action == Advance::Previous {
+            before.checked_sub(1)
+        } else {
+            Some(before + usize::from(index.is_some())).filter(|i| *i < n)
+        };
+        if let Some(pos) = pos {
+            return Some(order[pos]);
+        }
+        if !matches!(mode, Mode::ListLoop | Mode::Shuffle) {
+            return None;
+        }
+        if action == Advance::Previous {
+            return order.last().copied();
+        }
+        if shuffle {
+            self.shuffle(current, false);
+            self.shuffled.first().copied()
+        } else {
+            self.original.first().copied()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ends_and_single_repeat() {
+        let mut order = Order::default();
+        order.reset(vec![4, 5]);
+        assert_eq!(
+            order.adjacent(5, Mode::ListLoop, Advance::Finished),
+            Some(4)
+        );
+        assert_eq!(
+            order.adjacent(5, Mode::SingleLoop, Advance::Finished),
+            Some(5)
+        );
+        assert_eq!(order.adjacent(5, Mode::Sequential, Advance::Next), None);
+        assert_eq!(order.adjacent(5, Mode::Sequential, Advance::Finished), None);
+        assert_eq!(order.adjacent(4, Mode::SingleLoop, Advance::Previous), None);
+        assert_eq!(order.adjacent(4, Mode::SingleLoop, Advance::Next), Some(5));
+    }
+    #[test]
+    fn shuffle_has_history_and_complete_rounds() {
+        let mut order = Order::default();
+        order.reset((0..10).collect());
+        let mut current = 3;
+        for _ in 0..8 {
+            let mut seen = HashSet::from([current]);
+            for _ in 1..10 {
+                let next = order
+                    .adjacent(current, Mode::Shuffle, Advance::Next)
+                    .unwrap();
+                assert_eq!(
+                    order.adjacent(next, Mode::Shuffle, Advance::Previous),
+                    Some(current)
+                );
+                assert!(seen.insert(next));
+                current = next;
+            }
+            let first = order
+                .adjacent(current, Mode::Shuffle, Advance::Finished)
+                .unwrap();
+            assert_ne!(current, first);
+            current = first;
+        }
+    }
+    #[test]
+    fn removed_song_keeps_neighbors() {
+        let mut order = Order::default();
+        order.reset(vec![1, 2, 3, 4, 5]);
+        order.update(vec![2, 4, 5], 3, false);
+        assert_eq!(order.adjacent(3, Mode::ListLoop, Advance::Next), Some(4));
+        assert_eq!(
+            order.adjacent(3, Mode::ListLoop, Advance::Previous),
+            Some(2)
+        );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn neighbors_after_removal(
+            keep in prop::collection::vec(any::<bool>(), 1..65),
+            index in 0..64usize,
+            library in any::<bool>(),
+        ) {
+            let current = (index % keep.len()) as TrackId + 1;
+            let original: Vec<_> = (1..=keep.len() as TrackId).collect();
+            let remaining: Vec<_> = original.iter().copied().zip(keep)
+                .filter_map(|(id, keep)| keep.then_some(id)).collect();
+            let mut order = Order::default();
+            order.reset(original);
+            order.update(remaining.clone(), current, library);
+
+            let next = remaining.iter().copied().find(|id| *id > current);
+            let prev = remaining.iter().rev().copied().find(|id| *id < current);
+            for mode in [Mode::Sequential, Mode::SingleLoop, Mode::ListLoop] {
+                let (prev, next) = if mode == Mode::ListLoop {
+                    (prev.or(remaining.last().copied()), next.or(remaining.first().copied()))
+                } else {
+                    (prev, next)
+                };
+                let finished = if mode == Mode::SingleLoop && remaining.contains(&current) {
+                    Some(current)
+                } else {
+                    next
+                };
+                prop_assert_eq!(order.adjacent(current, mode, Advance::Previous), prev);
+                prop_assert_eq!(order.adjacent(current, mode, Advance::Next), next);
+                prop_assert_eq!(order.adjacent(current, mode, Advance::Finished), finished);
+            }
+        }
+    }
+}

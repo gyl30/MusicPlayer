@@ -1575,8 +1575,8 @@ void playlist_window::update_empty_hint()
     }
     if (!any_song && !load_error_.isEmpty()) empty_hint_->show_message(load_error_);
     else if (song_tree_widget_->topLevelItemCount() == 0) empty_hint_->show_message("还没有歌单", "新建歌单");
-    else if (!any_song) empty_hint_->show_message("歌单还是空的，添加或拖入音乐后会显示在这里", "添加音乐");
     else if (!keyword.isEmpty() && !any_visible) empty_hint_->show_no_match(keyword);
+    else if (!any_song) empty_hint_->show_import("歌单还是空的，添加或拖入音乐后会显示在这里");
     else empty_hint_->hide();
 }
 

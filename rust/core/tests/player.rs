@@ -1,0 +1,366 @@
+use player_core::{Command::*, Mode, Playback, Player, Snapshot, Theme};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::tempdir;
+
+fn silence(path: &Path) {
+    let bytes = 8_000u32 * 2 * 12;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((bytes + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1, 0, 1, 0]);
+    wav.extend(8000u32.to_le_bytes());
+    wav.extend(16000u32.to_le_bytes());
+    wav.extend([2, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    wav.resize(bytes as usize + 44, 0);
+    fs::write(path, wav).unwrap();
+}
+
+fn until(player: &Player, check: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let start = Instant::now();
+    loop {
+        let s = player.snapshot();
+        if check(&s) {
+            return s;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "等待状态超时 {s:?}"
+        );
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn library_and_playlists_share_tracks_across_windows() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("甲.WAV");
+    let b = dir.path().join("乙.wav");
+    silence(&a);
+    silence(&b);
+    let player = Player::open(dir.path(), "one").unwrap();
+    let other = Player::open(dir.path(), "two").unwrap();
+    other.send(Open(None));
+    player.send(Create("列表 A".into()));
+    player.send(Import(vec![a.clone(), b.clone(), a.clone()]));
+    let view = until(&player, |s| !s.scanning && s.tracks.len() == 2);
+    assert_eq!(view.tracks[0].title, "甲");
+    assert_eq!(view.tracks[0].duration_ms, 12000);
+    let list = view.playlist.unwrap();
+    let x = view.tracks[0].id;
+    let y = view.tracks[1].id;
+    player.send(MoveTo(list, vec![y], Some(x)));
+    until(&player, |s| s.tracks.first().is_some_and(|t| t.id == y));
+    player.send(Search("甲".into()));
+    let filtered = until(&player, |s| s.tracks.len() == 1);
+    assert_eq!(filtered.tracks[0].id, x);
+    player.send(Remove(vec![x]));
+    until(&player, |s| s.tracks.is_empty());
+    let shared = until(&other, |s| s.tracks.len() == 2);
+    assert_eq!(shared.playlists.last().unwrap().name, "列表 A");
+    assert!(a.exists());
+    other.send(Open(Some(list)));
+    until(&other, |s| s.tracks.len() == 1 && s.tracks[0].id == y);
+    player.send(Delete(list));
+    until(&other, |s| s.playlist.is_none() && s.tracks.len() == 2);
+}
+
+#[test]
+fn recursive_import_and_cleanup_do_not_delete_files() {
+    let dir = tempdir().unwrap();
+    let child = dir.path().join("嵌套");
+    fs::create_dir(&child).unwrap();
+    let wav = child.join("test.wav");
+    silence(&wav);
+    fs::write(child.join("bad.mp3"), b"bad").unwrap();
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Import(vec![dir.path().into(), wav.clone()]));
+    until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    player.send(Remove(vec![player.snapshot().tracks[0].id]));
+    until(&player, |s| s.tracks.is_empty());
+    assert!(wav.is_file());
+    player.send(Import(vec![wav.clone()]));
+    until(&player, |s| s.tracks.len() == 1);
+    fs::remove_file(wav).unwrap();
+    player.send(Cleanup);
+    until(&player, |s| s.tracks.is_empty());
+    assert!(child.join("bad.mp3").is_file());
+}
+
+#[test]
+fn session_is_durable_and_private_to_the_ui() {
+    let dir = tempdir().unwrap();
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Volume(37));
+    player.send(Mute);
+    until(&player, |s| s.volume == 0);
+    player.send(Mute);
+    player.send(CycleTheme);
+    player.send(CycleMode);
+    drop(player);
+    let restored = Player::open(dir.path(), "one").unwrap().snapshot();
+    assert_eq!(
+        (restored.volume, restored.theme, restored.mode),
+        (37, Theme::Dark, Mode::SingleLoop)
+    );
+    let other = Player::open(dir.path(), "two").unwrap().snapshot();
+    assert_eq!((other.volume, other.theme), (80, Theme::Light));
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn play_pause_seek_and_restore() {
+    let dir = tempdir().unwrap();
+    let wav = dir.path().join("测试 音频.wav");
+    silence(&wav);
+    fs::write(wav.with_extension("lrc"), "[00:00]第一行\n[00:04]第二行").unwrap();
+    let player = Player::open(dir.path(), "test").unwrap();
+    player.send(Import(vec![wav]));
+    let view = until(&player, |s| s.tracks.len() == 1);
+    player.send(Play(view.tracks[0].id));
+    until(&player, |s| {
+        s.playback == Playback::Playing && s.position_ms > 0
+    });
+    player.send(Toggle);
+    player.send(Seek(5100));
+    until(&player, |s| {
+        s.playback == Playback::Paused && s.position_ms == 5100 && s.line == Some(1)
+    });
+    drop(player);
+    let player = Player::open(dir.path(), "test").unwrap();
+    let s = player.snapshot();
+    assert_eq!(s.position_ms, 5100);
+    assert_eq!(s.playback, Playback::Stopped);
+    player.send(Toggle);
+    until(&player, |s| {
+        s.playback == Playback::Playing && s.position_ms > 5100
+    });
+    player.send(Stop);
+    until(&player, |s| {
+        s.playback == Playback::Stopped && s.position_ms == 0
+    });
+}
+
+#[test]
+fn move_preserves_existing_destination_and_rolls_back_on_conflict() {
+    let tmp = tempdir().unwrap();
+    let song = tmp.path().join("song.wav");
+    silence(&song);
+    let player = Player::open(tmp.path(), "move").unwrap();
+    let target = player.snapshot().playlists[0].id;
+    player.send(Create("源歌单".into()));
+    player.send(Import(vec![song]));
+    let s = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    let track = s.tracks[0].id;
+    player.send(MoveTo(target, vec![track, -1], None));
+    player.send(CycleTheme);
+    let rolled_back = until(&player, |s| s.theme == Theme::Dark);
+    assert_eq!(rolled_back.tracks[0].id, track);
+    player.send(AddTo(target, vec![track]));
+    player.send(MoveTo(target, vec![track], None));
+    until(&player, |s| s.tracks.is_empty());
+    player.send(Open(Some(target)));
+    let s = until(&player, |s| s.playlist == Some(target));
+    assert_eq!(s.tracks.len(), 1);
+    assert_eq!(s.tracks[0].id, track);
+}
+
+#[test]
+#[ignore = "需要 FFmpeg 和可用的音频输出设备"]
+fn decode_local_formats() {
+    let tmp = tempdir().unwrap();
+    let player = Player::open(tmp.path(), "formats").unwrap();
+    for (index, (ext, codec)) in [
+        ("mp3", "libmp3lame"),
+        ("flac", "flac"),
+        ("wav", "pcm_s16le"),
+        ("m4a", "aac"),
+        ("mp4", "aac"),
+        ("ogg", "libvorbis"),
+        ("webm", "libvorbis"),
+        ("aac", "aac"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = tmp.path().join(format!("音频.{ext}"));
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "8",
+                "-c:a",
+                codec,
+            ])
+            .arg(&file)
+            .status()
+            .unwrap();
+        assert!(status.success(), "FFmpeg 未能生成 {ext} 静音样本");
+        player.send(Import(vec![file]));
+        let s = until(&player, |s| !s.scanning && s.tracks.len() == index + 1);
+        let id = s.tracks.iter().find(|t| t.path.ends_with(ext)).unwrap().id;
+        player.send(Play(id));
+        until(&player, |s| {
+            s.playback == Playback::Playing
+                && s.current.as_ref().is_some_and(|t| t.id == id)
+                && s.position_ms > 0
+        });
+        player.send(Stop);
+        until(&player, |s| s.playback == Playback::Stopped);
+    }
+}
+
+#[test]
+fn playlist_tree_search_and_persisted_window() {
+    let tmp = tempdir().unwrap();
+    let player = Player::open(tmp.path(), "tree").unwrap();
+    let initial = player.snapshot();
+    assert_eq!(initial.window_size, (540, 740, false));
+    assert_eq!(initial.tree[0].name, "默认列表");
+    let first = initial.playlist.unwrap();
+    let dir = tmp.path().join("不匹配目录");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("标题 &amp;  歌手.wav");
+    silence(&file);
+    player.send(Import(vec![file]));
+    let view = until(&player, |s| s.tracks.len() == 1);
+    assert_eq!(view.tracks[0].title, "标题 & 歌手");
+    player.send(Create("另一个歌单".into()));
+    let list = until(&player, |s| s.tree.len() == 2).playlist.unwrap();
+    player.send(AddTo(list, vec![view.tracks[0].id]));
+    player.send(Search("不匹配目录".into()));
+    let view = until(&player, |s| !s.query.is_empty());
+    assert!(
+        view.tree
+            .iter()
+            .all(|b| b.total == 1 && b.tracks.is_empty())
+    );
+    player.send(Search("WAV".into()));
+    until(&player, |s| s.tree.iter().all(|b| b.tracks.len() == 1));
+    player.send(Delete(first));
+    player.send(Delete(list));
+    player.send(Volume(41));
+    player.send(Mute);
+    player.send(WindowSize(300, 750, true));
+    player.send(SetMode(Mode::Sequential));
+    player.send(SetTheme(Theme::Mac));
+    drop(player);
+    let player = Player::open(tmp.path(), "tree").unwrap();
+    let state = player.snapshot();
+    assert_eq!(state.window_size, (340, 750, true));
+    assert_eq!(
+        (state.mode, state.theme, state.volume),
+        (Mode::Sequential, Theme::Mac, 0)
+    );
+    assert_eq!(state.tree.len(), 1);
+    assert_eq!(state.tree[0].id, list);
+    player.send(Mute);
+    until(&player, |s| s.volume == 41);
+    assert_eq!(player_core::clock(3_661_000), "1:01:01");
+    assert_eq!(player_core::clock(0), "0:00");
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn playback_follows_a_move_and_clears_on_playlist_deletion() {
+    let tmp = tempdir().unwrap();
+    let player = Player::open(tmp.path(), "queue").unwrap();
+    let files = ["1.wav", "2.wav", "3.wav"].map(|name| tmp.path().join(name));
+    for f in &files {
+        silence(f);
+    }
+    player.send(Import(files.to_vec()));
+    let state = until(&player, |s| s.tracks.len() == 3);
+    let src = state.playlist.unwrap();
+    let (first, second, last) = (state.tracks[0].id, state.tracks[1].id, state.tracks[2].id);
+    player.send(Create("目标".into()));
+    let dst = until(&player, |s| s.tree.len() == 2).playlist.unwrap();
+    player.send(AddTo(dst, vec![last]));
+    player.send(PlayIn(src, first));
+    let state = until(&player, |s| s.playback == Playback::Playing);
+    assert!(state.cover.is_some());
+    player.send(MoveTo(dst, vec![first], None));
+    player.send(Next);
+    until(&player, |s| {
+        s.current.as_ref().is_some_and(|t| t.id == last)
+    });
+    player.send(Delete(dst));
+    until(&player, |s| {
+        s.current.is_none() && s.cover.is_none() && s.playback == Playback::Stopped
+    });
+    player.send(PlayIn(src, second));
+    player.send(Remove(vec![second]));
+    until(&player, |s| {
+        s.tracks.len() == 1 && s.playback == Playback::Playing
+    });
+    player.send(Next);
+    until(&player, |s| {
+        s.current.as_ref().is_some_and(|t| t.id == last)
+    });
+    player.send(SetMode(Mode::Sequential));
+    player.send(Toggle);
+    player.send(Next);
+    let state = until(&player, |s| s.playback == Playback::Paused);
+    assert_eq!(state.current.unwrap().id, last);
+    player.send(Stop);
+    until(&player, |s| {
+        s.current.is_none() && s.duration_ms == 0 && s.cover.is_none()
+    });
+}
+
+#[test]
+fn failed_playback_is_bounded_and_stop_cancels_retry() {
+    let tmp = tempdir().unwrap();
+    let wav = tmp.path().join("missing.wav");
+    silence(&wav);
+    let player = Player::open(tmp.path(), "errors").unwrap();
+    player.send(Import(vec![wav.clone()]));
+    let id = until(&player, |s| s.tracks.len() == 1).tracks[0].id;
+    fs::remove_file(wav).unwrap();
+    player.send(Play(id));
+    until(&player, |s| s.status.contains("无法播放"));
+    player.send(Stop);
+    until(&player, |s| s.current.is_none());
+    thread::sleep(Duration::from_millis(350));
+    assert!(player.snapshot().current.is_none());
+    player.send(Play(id));
+    let stopped = until(&player, |s| s.status.contains("连续 5"));
+    assert!(stopped.current.is_none());
+}
+
+#[test]
+fn library_rescan_includes_hidden_tracks() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("original.wav");
+    silence(&path);
+    let player = Player::open(dir.path(), "rescan").unwrap();
+    player.send(Open(None));
+    player.send(Import(vec![path.clone()]));
+    until(&player, |s| s.tracks.len() == 1);
+    player.send(Search("hidden".into()));
+    until(&player, |s| s.tracks.is_empty());
+    let mut wav = fs::read(&path).unwrap();
+    wav.truncate(44 + 32000);
+    wav[4..8].copy_from_slice(&32036_u32.to_le_bytes());
+    wav[40..44].copy_from_slice(&32000_u32.to_le_bytes());
+    fs::write(path, wav).unwrap();
+    player.send(RescanLibrary);
+    player.send(Search(String::new()));
+    until(&player, |s| {
+        s.tracks.first().is_some_and(|t| t.duration_ms == 2000)
+    });
+}

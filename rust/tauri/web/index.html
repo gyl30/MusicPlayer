@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MusicPlayer · Tauri</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="main.js"></script>
+  <script defer src="tracks.js"></script>
+</head>
+<body>
+  <header>
+    <div id="brand"><img data-icon="app_icon" alt="">MusicPlayer</div>
+    <button id="minimize" title="最小化"><img data-icon="minimize" alt=""></button>
+    <button id="maximize" title="最大化"><img data-icon="maximize" alt=""></button>
+    <button id="close" title="关闭"><img data-icon="close" alt=""></button>
+  </header>
+  <div id="content">
+    <section id="player">
+      <div id="transport">
+        <div id="art"><img id="cover" alt="专辑封面"></div>
+        <h1><span id="title">欢迎使用</span></h1>
+        <div id="artist">本地音乐</div><div id="album"></div>
+        <div id="progress">
+          <time id="position">0:00</time>
+          <input type="range" id="seek" min="0" max="1" value="0" aria-label="播放进度">
+          <time id="duration">--:--</time>
+        </div>
+        <nav>
+          <div id="buttons">
+            <button id="mode" data-act="CycleMode" title="播放模式"><img alt=""></button>
+            <button title="上一首" data-act="Previous"><img data-icon="previous" alt=""></button>
+            <button id="toggle" title="播放" data-act="Toggle"><img alt=""></button>
+            <button title="下一首" data-act="Next"><img data-icon="next" alt=""></button>
+            <button title="停止" data-act="Stop"><img data-icon="stop" alt=""></button>
+          </div>
+          <button id="mute" data-act="Mute" title="静音"><img alt=""></button>
+          <input id="volume" type="range" min="0" max="100" aria-label="音量">
+        </nav>
+      </div>
+      <div id="tools">
+        <button id="library" role="tab">音乐库</button>
+        <button id="playlists" role="tab">歌单</button>
+        <button id="find" title="搜索歌曲 (Ctrl+F)"><img data-icon="search" alt=""></button>
+        <button id="add" title="添加音乐"><img data-icon="add" alt=""></button>
+        <button id="lyric" title="显示歌词"><img alt=""></button>
+        <button id="theme" title="切换主题"><img data-icon="theme" alt=""></button>
+      </div>
+      <div id="filter" hidden>
+        <input type="text" id="search" placeholder="搜索歌曲（Esc 关闭）" aria-label="搜索歌曲">
+        <button id="clear" title="清空"><img data-icon="clear" alt=""></button>
+      </div>
+      <div id="panel">
+        <main id="tracks" tabindex="0" role="tree" aria-label="曲目列表" aria-multiselectable="true"></main>
+        <div id="hint" hidden><p></p><button></button></div>
+      </div>
+    </section>
+    <aside id="lyrics" hidden></aside>
+  </div>
+  <output id="status"></output>
+  <div id="menu" role="menu" hidden></div>
+  <dialog id="prompt">
+    <form method="dialog">
+      <h2 id="question"></h2>
+      <input id="name" maxlength="120" aria-label="歌单名称">
+      <button value="cancel">取消</button><button class="primary" value="ok">确定</button>
+    </form>
+  </dialog>
+</body>
+</html>

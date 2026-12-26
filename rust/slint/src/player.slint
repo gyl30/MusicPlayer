@@ -1,0 +1,372 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Label, Tool, Colors, Meter, TitleBar, Marquee } from "widgets.slint";
+export { Colors }
+
+export struct Song {
+    title: string, artist: string, album: string, duration: string,
+    header: bool, expanded: bool, expandable: bool, active: bool, selected: bool
+}
+export enum Action {
+    previous, toggle, next, stop, mute, mode, play, seek-line, open, expand,
+    back, forward, select-all, remove, choose, submit, select, context, import-menu, theme-menu, mode-menu
+}
+
+export component PlayerWindow inherits Window {
+    title: "MusicPlayer · Slint";
+    no-frame: true;
+    preferred-width: 540px; preferred-height: 740px;
+    min-width: 340px; min-height: 400px;
+    default-font-size: 13px;
+    background: Colors.page;
+    in-out property <int> theme <=> Colors.theme;
+    in property <color> top-color: Colors.page;
+    in property <string> song-title;
+    in property <string> artist;
+    in property <string> album;
+    in property <image> cover;
+    in property <bool> playing;
+    in property <string> elapsed;
+    in property <string> duration;
+    in property <float> progress;
+    in property <float> volume;
+    in property <string> mode;
+    in property <string> mode-label;
+    in property <color> lyric-text;
+    in property <color> lyric-background;
+    in property <string> hint;
+    in property <bool> scanning;
+    in-out property <string> status;
+    Timer {
+        interval: 5s; running: root.status != "" && !root.scanning;
+        triggered => {root.status = "";}
+    }
+    in property <[Song]> songs;
+    in property <bool> playlist;
+    in property <bool> show-artist;
+    in property <bool> show-album;
+    in property <bool> grouped;
+    in property <[string]> lines;
+    in property <int> line: -1;
+    in-out property <[string]> options;
+    in-out property <string> name;
+    in-out property <string> prompt;
+    in-out property <bool> editing;
+    in-out property <bool> lyrics;
+    in property <bool> zoomed;
+    private property <bool> searching;
+    private property <bool> beside: lyrics && root.width >= 700px;
+    private property <bool> compact: page.width - 20px < 500px;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <length> frame: Colors.xp ? 3px : 1px;
+    callback act(Action, int);
+    callback search(string);
+    callback set-volume(float);
+    callback seek(float);
+    callback window-action(string);
+    pure callback drag-data(int) -> data-transfer;
+    callback reorder(data-transfer, int, bool);
+    callback resize-for-lyrics(bool);
+
+    function popup(kind:Action,index:int,x:length,y:length) {
+        root.menu-x = x; root.menu-y = y;
+        keys.focus(); root.act(kind,index);
+    }
+    function close-edit() {
+        if root.editing { root.editing = false; root.name = ""; }
+        else { root.searching = false; root.name = ""; root.search(""); }
+        keys.focus();
+    }
+    function open-search() {
+        if root.lyrics && !root.beside {root.lyrics = false;}
+        root.editing = false; root.searching = true; input.focus();
+    }
+    function follow() {
+        if (root.lyrics && root.line >= 0) {
+            lyrics-list.content-y = -root.line * 46px;
+        }
+    }
+    changed line => { root.follow(); }
+    changed editing => { if root.editing {root.searching = false; input.focus();} }
+    changed lyrics => { root.resize-for-lyrics(root.lyrics); root.follow(); }
+    private property <int> menu-index: -1;
+    changed options => { root.menu-index = -1; }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.options.length > 0 {root.options = [];}
+                else if root.editing || root.searching { root.close-edit(); }
+                else {root.lyrics = false;}
+                return accept;
+            }
+            if root.options.length > 0 {
+                if event.text == Key.DownArrow || event.text == Key.Tab {
+                    root.menu-index = Math.mod(root.menu-index + 1,root.options.length);
+                } else if event.text == Key.UpArrow {
+                    root.menu-index = Math.mod(max(0,root.menu-index) + root.options.length - 1,root.options.length);
+                } else if (event.text == Key.Return || event.text == " ") && root.menu-index >= 0 {
+                    root.act(choose,root.menu-index);
+                }
+                return accept;
+            }
+            if event.text == " " { root.act(toggle, 0); return accept; }
+            if event.text == Key.LeftArrow { root.act(event.modifiers.control ? previous : back, 0); return accept; }
+            if event.text == Key.RightArrow { root.act(event.modifiers.control ? next : forward, 0); return accept; }
+            if event.modifiers.control && event.text == "f" { root.open-search(); return accept; }
+            if event.modifiers.control && event.text == "a" { root.act(select-all, 0); return accept; }
+            if event.text == Key.Return {root.act(play, -1);return accept;}
+            if event.text == Key.Delete {root.popup(remove, 0, 36px, 272px);return accept;}
+            return reject;
+        }
+
+        Rectangle {
+            background: @linear-gradient(180deg, root.top-color 0%, Colors.page 55%, Colors.page 100%);
+            border-width: root.frame; border-color: Colors.edge;
+        }
+        bar := TitleBar {
+            x: root.frame; y: root.frame; width: root.width - 2 * root.frame;
+            maximized: root.zoomed;
+            window-action(action) => {root.window-action(action);}
+        }
+        page := Rectangle {
+            x: root.frame; y: bar.y + bar.height;
+            width: root.width - 2 * root.frame - (root.beside ? 360px : 0px);
+            height: root.height - self.y - root.frame;
+            property <length> left: art.width + 30px;
+            art := Rectangle {
+                x: 16px; y: root.compact ? 16px : 14px;
+                width: root.compact ? 104px : 160px; height: self.width;
+                border-radius: Colors.classic ? 0px : 12px;
+                clip: true; background: root.cover.width > 0 ? transparent : Colors.dark ? #282a2e : #eceef1;
+                Image {
+                    source: root.cover.width > 0 ? root.cover : Colors.icon(Colors.theme, "song", root.compact ? 41 : 64);
+                    width: root.cover.width > 0 ? parent.width : parent.width * 0.4;
+                    height: self.width; image-fit: ImageFit.cover;
+                }
+            }
+            info := Rectangle {
+                x: page.left; y: 14px; width: page.width - self.x - 16px; height: 88px;
+                title := Marquee {
+                    x: 0; y: 0; width: parent.width; height: root.compact ? 27px : 42px;
+                    title: root.song-title; font: root.compact ? 19px : Colors.classic ? 24px : 27px;
+                }
+                artist := Label {
+                    x: 0px; width: parent.width; y: title.height; height: root.compact ? 21px : 25px;
+                    text: root.artist; font-size: root.compact ? 13px : 16px; color: Colors.muted;
+                }
+                Label {
+                    x: 0px; width: parent.width; y: artist.y + artist.height; height: 20px;
+                    text: root.album; color: Colors.muted;
+                }
+            }
+            timeline := Rectangle {
+                x: page.left; width: info.width; y: root.compact ? 84px : Colors.classic ? 98px : 102px;
+                height: 22px;
+                start := Label {
+                    x: 0; y: root.compact ? 20px : 0px; height: 22px; width: self.preferred-width;
+                    color: Colors.muted; text: root.elapsed;
+                }
+                end := Label {
+                    x: parent.width - self.width; y: start.y; height: 22px; width: self.preferred-width;
+                    text: root.duration; color: Colors.muted;
+                }
+                Meter {
+                    x: root.compact ? 0px : start.width + 8px;
+                    width: root.compact ? parent.width : end.x - self.x - 8px;
+                    seek: true; value: root.progress;
+                    changed-value(v) => {root.seek(v);}
+                }
+            }
+            controls := Rectangle {
+                x: root.compact ? page.width / 2 - 82px : page.left;
+                y: root.compact ? 137px : 130px; height: 40px;
+                width: root.compact ? 164px : 196px;
+                Tool {
+                    x: 0; label: root.mode-label; icon: root.mode; side: root.compact ? 18 : 22;
+                    clicked => {root.act(Action.mode,0);}
+                    context => {root.popup(mode-menu,0,controls.x,controls.y + page.y + 30px);}
+                }
+                Tool {x: root.compact ? 32px : 38px; icon: "previous"; label: "上一首"; side: root.compact ? 16 : 20; clicked => {root.act(previous,0);} }
+                Tool {x: parent.width / 2 - self.width / 2; width: root.compact ? 36px : 44px; icon: root.playing ? "pause" : "play"; label: root.playing ? "暂停" : "播放"; side: root.compact ? 22 : 26; clicked => {root.act(toggle,0);} }
+                Tool {x: root.compact ? 100px : 126px; icon: "next"; label: "下一首"; side: root.compact ? 16 : 20; clicked => {root.act(next,0);} }
+                Tool {x: parent.width - 32px; icon: "stop"; label: "停止"; side: root.compact ? 16 : 20; clicked => {root.act(stop,0);} }
+            }
+            Tool {
+                x: volume-bar.x - self.width - 4px; y: controls.y + 4px;
+                width: root.compact ? 24px : 32px;
+                icon: root.volume == 0 ? "volume-muted" : "volume"; label: root.volume == 0 ? "取消静音" : "静音"; side: root.compact ? 16 : 20;
+                clicked => {root.act(mute,0);}
+            }
+            volume-bar := Meter {
+                x: parent.width - self.width - 17px; y: controls.y + 9px;
+                width: root.compact ? 38px : 78px; value: root.volume;
+                changed-value(v) => {root.set-volume(v);}
+            }
+            tabs := Rectangle {
+                x: 10px; width: page.width - 20px; height: 48px;
+                y: root.compact ? 185px : Colors.xp ? 180px : 182px;
+                for tab[i] in ["音乐库","歌单"]: Tool {
+                    x: i == 0 ? 0px : 74px;
+                    width: i == 0 ? 68px : 54px; height: 28px;
+                    label: tab; active: root.playlist == (i == 1);
+                    clicked => {
+                        if root.lyrics && !root.beside {root.lyrics = false;}
+                        if !self.active {root.act(open,i);}
+                    }
+                }
+                Tool { x: tabs.width - 146px; icon: "search"; label: "搜索"; clicked => {if root.searching {root.close-edit();} else {root.open-search();}} }
+                Tool { x: tabs.width - 108px; icon: "add"; label: "添加音乐"; clicked => {root.popup(import-menu,0,tabs.width - 118px,page.y + tabs.y + 40px);} }
+                Tool { x: tabs.width - 70px; icon: root.lines.length == 0 ? "lyrics-unavailable" : root.lyrics ? "lyrics-active" : "lyrics"; label: "歌词"; clicked => {root.lyrics = !root.lyrics;} }
+                Tool { x: tabs.width - 32px; icon: "theme"; label: "切换主题"; clicked => {root.popup(theme-menu,0,tabs.width - 160px,page.y + tabs.y + 40px);} }
+            }
+            field := Rectangle {
+                x: tabs.x; width: tabs.width; y: tabs.y + tabs.height;
+                height: 31px; visible: root.searching || root.editing;
+                border-color: input.has-focus ? Colors.accent : Colors.edge; border-width: 1px;
+                border-radius: 8px; background: Colors.dark ? #32343a : #eff0f2;
+                if root.name == "": Label { x: 10px; width: parent.width - 20px; text: root.editing ? root.prompt : "搜索歌曲（Esc 关闭）"; color: Colors.muted; }
+                input := TextInput {
+                    x: 10px; width: parent.width - 42px; text <=> root.name; color: Colors.ink;
+                    single-line: true; vertical-alignment: center;
+                    edited => { if !root.editing {root.search(self.text);} }
+                    accepted => {if root.editing {root.act(submit,0);root.close-edit();} keys.focus();}
+                    key-pressed(e) => {if e.text == Key.Escape {root.close-edit();return accept;} return reject;}
+                }
+                if root.name != "": Tool { x: parent.width - 32px; icon: "clear"; label: "清除"; clicked => {root.name = ""; if !root.editing {root.search("");} input.focus();} }
+            }
+            body := Rectangle {
+                x: tabs.x; width: tabs.width; y: field.y + (field.visible ? 41px : 0px);
+                height: max(0px, page.height - self.y - 10px);
+                visible: !root.lyrics || root.beside; clip: true;
+                background: Colors.classic ? Colors.surface : transparent;
+                border-width: Colors.classic ? 1px : 0px; border-color: Colors.edge;
+                TouchArea {
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {root.popup(context,-1,self.mouse-x, page.y + body.y + self.mouse-y);}
+                    }
+                }
+                property <bool> columns: self.width >= 800px;
+                property <length> row-size: self.width < 460px ? 34px : 40px;
+                property <length> font: self.width < 460px ? 13px : 15px;
+                songs := ListView {
+                    for song[index] in root.songs: Rectangle {
+                        height: body.row-size;
+                        property <length> details: track.x + (self.width - track.x - 68px) / 2;
+                        background: Colors.mac && !song.header && Math.mod(index,2) == 0 ? #f0f4f8 : transparent;
+                        Rectangle {
+                            x: Colors.classic ? 0px : 4px; width: parent.width - 2 * self.x;
+                            height: parent.height - (Colors.classic ? 0px : 3px);
+                            border-radius: Colors.classic ? 0px : 8px;
+                            background: drop.has-drag || song.selected || song.active ? Colors.selection : area.has-hover ? Colors.tint : transparent;
+                        }
+                        if song.expandable: Image {
+                            x: 2px; width: 18px; height: 18px;
+                            source: Colors.icon(Colors.theme,song.expanded ? "chevron-down" : "chevron-right",18);
+                        }
+                        track := Label {
+                            y: -1px; height: parent.height - 1px; x: song.header ? 22px : root.playlist || root.grouped ? 34px : 12px;
+                            width: body.columns && !song.header ? parent.details - self.x - 12px : min(self.preferred-width, max(0px,parent.width - self.x - (song.header ? 10px : 68px)));
+                            text: song.title; font-size: body.font; font-weight: song.header || song.active ? 700 : 400;
+                            color: song.active || (song.selected && Colors.classic) ? Colors.active : song.header ? Colors.muted : Colors.ink;
+                        }
+                        if !song.header && root.show-artist: Label {
+                            y: -1px; height: parent.height - 1px; x: body.columns ? parent.details : track.x + track.width + 10px;
+                            width: max(0px,(parent.width - self.x - 68px) / (body.columns && root.show-album ? 2 : 1));
+                            text: song.artist; font-size: body.font; color: (song.active || song.selected) && Colors.classic ? white : Colors.muted;
+                        }
+                        if body.columns && !song.header && root.show-album: Label {
+                            y: -1px; height: parent.height - 1px; x: parent.details + (root.show-artist ? (parent.width - parent.details - 68px) / 2 : 0px);
+                            width: parent.width - self.x - 68px; text: song.album; font-size: body.font;
+                            color: (song.active || song.selected) && Colors.classic ? white : Colors.muted;
+                        }
+                        if !song.header: Label {
+                            y: -1px; height: parent.height - 1px; x: parent.width - 68px; width: 56px; text: song.duration; horizontal-alignment: right;
+                            font-size: body.font; font-weight: song.active ? 700 : 400; color: song.active || (song.selected && Colors.classic) ? Colors.active : Colors.muted;
+                        }
+                        drop := DropArea {
+                            enabled: root.playlist;
+                            can-drop(e) => { DragAction.move }
+                            dropped(e) => {root.reorder(e.data,index,e.position.y > body.row-size / 2);return DragAction.move;}
+                        }
+                        DragArea {
+                            enabled: root.playlist && !song.header;
+                            allow-move: true; data: root.drag-data(index);
+                            area := TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(e) => {
+                                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                        root.popup(context,index,self.mouse-x,page.y + body.y + songs.content-y + index * body.row-size + self.mouse-y);
+                                    }
+                                }
+                                clicked => {
+                                    keys.focus();
+                                    root.act(song.header && (!root.playlist || self.mouse-x < 22px) ? expand : select,index);
+                                }
+                                double-clicked => {if !song.header {root.act(play,index);} else if root.playlist && self.mouse-x >= 22px {root.act(expand,index);}}
+                            }
+                        }
+                    }
+                }
+                property <length> hint-top: root.songs.length * self.row-size;
+                property <length> free-space: self.height - self.hint-top;
+                if root.hint != "" && body.free-space >= 24px: Rectangle {
+                    property <bool> short: root.name == "" && body.free-space < 96px;
+                    height: self.short || body.free-space < 72px ? 22px : 68px;
+                    y: body.hint-top + (body.free-space - self.height) / 2;
+                    Label {y: 0; height: 22px; text: parent.short ? "拖入音乐，或点上方＋添加" : root.hint; horizontal-alignment: center; color: Colors.muted;}
+                    if !self.short && body.free-space >= 72px: Rectangle {
+                        y: 32px; width: 74px; height: 36px; border-width: 1px;
+                        border-color: Colors.edge; border-radius: 8px; background: add.has-hover ? Colors.tint : Colors.surface;
+                        Label {text: root.name != "" ? "清空搜索" : "添加音乐"; horizontal-alignment: center;}
+                        add := TouchArea { mouse-cursor: pointer; clicked => {if root.name != "" {root.close-edit();} else {root.popup(import-menu,0,page.width / 2 - 37px,page.y + body.y + (body.height + body.hint-top) / 2 + 34px);}} }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.lyrics;
+        x: root.beside ? page.x + page.width : page.x + body.x;
+        y: root.beside ? page.y : page.y + body.y;
+        width: root.beside ? 360px : body.width; height: root.beside ? page.height : body.height;
+        if root.beside: Rectangle {x: 0; width: 1px; background: Colors.edge;}
+        lyrics-list := ScrollView {
+            vertical-scrollbar-policy: always-off;
+            x: 10px; y: 14px; width: parent.width - 30px; height: max(0px,parent.height - 24px);
+            content-height: max(self.height, self.height + (root.lines.length - 1) * 46px);
+            for lyric[i] in root.lines: Rectangle {
+                y: (lyrics-list.height - 82px) / 2 + i * 46px;
+                height: 46px; width: lyrics-list.width; x: 0px;
+                background: i == root.line ? root.lyric-background : tap.has-hover ? Colors.tint : transparent;
+                border-radius: 8px;
+                Label {text: lyric; horizontal-alignment: center; color: i == root.line ? root.lyric-text : Colors.muted; font-weight: i == root.line ? 700 : 400; font-size: i == root.line ? 20px : 16px;}
+                tap := TouchArea {mouse-cursor: pointer; clicked => {root.act(seek-line,i);}}
+            }
+        }
+        if root.lines.length == 0: Label {text: "暂无歌词"; horizontal-alignment: center; color: Colors.muted;}
+    }
+    if root.status != "": Rectangle {
+        x: 18px; y: root.height - 48px; width: root.width - 36px; height: 36px;
+        border-radius: 6px; background: Colors.surface;
+        Label {text: root.status; horizontal-alignment: center;}
+    }
+    if root.options.length > 0: Rectangle {
+        TouchArea {pointer-event(e) => {if e.kind == PointerEventKind.down {root.options = [];}}}
+        Rectangle {
+            width: 208px; height: min(root.height - 10px, root.options.length * 32px + 10px);
+            x: clamp(root.menu-x,5px,root.width - self.width - 5px);
+            y: clamp(root.menu-y,5px,root.height - self.height - 5px);
+            border-radius: 6px; border-width: 1px; border-color: Colors.edge; background: Colors.surface;
+            drop-shadow-blur: 14px; drop-shadow-color: #0003;
+            ListView {
+                x: 5px; y: 5px; width: parent.width - 10px; height: parent.height - 10px;
+                for option[i] in root.options: Rectangle {
+                    height: 32px; border-radius: 5px; background: option-area.has-hover || root.menu-index == i ? Colors.tint : transparent;
+                    Label {x: 8px; width: parent.width - 16px; text: option;}
+                    option-area := TouchArea {mouse-cursor: pointer; clicked => {root.act(choose,i);}}
+                }
+            }
+        }
+    }
+}

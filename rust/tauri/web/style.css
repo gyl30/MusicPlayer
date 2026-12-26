@@ -1,0 +1,181 @@
+:root {
+  font: 13px "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
+  --bg: #fbfbfc; --paper: #fff; --ink: #1e2024; --muted: #5b616b;
+  --accent: #1478e8; --focus: #065fc7; --line: #e2e5e9; --border: #d9dde3;
+  --hover: #e4eefb; --selected: #d0e3fa; --art: #eceef0; --radius: 12px; --row: 8px;
+  --frame: 40px; --bar: transparent; --top: #e2eaf3;
+}
+body[data-theme=Dark] {
+  color-scheme: dark; --bg: #141518; --paper: #202226; --ink: #f1f2f4; --muted: #adb2ba;
+  --accent: #60aeff; --focus: #8bc4ff; --line: #303338; --border: #36393e;
+  --hover: #1e3247; --selected: #25415e; --top: #1c2a39; --art: #282a2e;
+}
+body[data-theme=Xp], body[data-theme=Mac] {
+  --bg: #ece9d8; --ink: #000; --muted: #505050; --line: #7f9db9;
+  --accent: #149900; --focus: white; --selected: #1e4f9f; --radius: 0; --row: 0;
+  --border: #0050d7; --frame: 32px; --bar: linear-gradient(#3983ff, #1262dc 22%, #0050d7);
+  font: 14px "Noto Sans CJK SC", sans-serif;
+}
+body[data-theme=Mac] {
+  --bg: #e8e8e8; --accent: #3377cf; --line: #a5a5a5; --border: #818181;
+  --frame: 30px; --bar: linear-gradient(#d5d5d5, #aaa);
+}
+* { box-sizing: border-box }
+[hidden], #status:empty { display: none !important }
+body {
+  display: flex; flex-direction: column; height: 100vh; margin: 0;
+  border: 1px solid var(--border); background: var(--bg); color: var(--ink);
+  user-select: none; -webkit-user-select: none; overflow: hidden;
+}
+body.playing { background-image: linear-gradient(var(--top), var(--bg) 55%) }
+header, #brand, #content, #buttons, nav, #tools, #filter, .row, .branch { display: flex; align-items: center }
+header { height: var(--frame); flex: none; background: var(--bar); padding: 0 5px 0 13px }
+#brand { font-weight: bold; gap: 6px; flex: 1 }
+button, input { color: inherit; font: inherit; min-width: 0 }
+button {
+  display: inline-grid; place-content: center; background: none; padding: 0;
+  border: 0; border-radius: 8px; height: 32px; min-width: 32px; cursor: pointer;
+}
+button:hover, .row:hover, .branch:hover { background-color: var(--hover) }
+:focus-visible, #tracks:focus-visible, #lyrics:focus-visible { outline: 2px solid var(--focus-ring, #0b4fce); outline-offset: -2px }
+[data-theme=Dark] { --focus-ring: #8cc3ff }
+img { width: 20px; height: 20px; -webkit-user-drag: none }
+header button { width: 47px; height: 100% }
+header button img { width: 24px; height: 24px }
+#close:hover { background-color: #de3434 }
+#close:hover img { filter: brightness(0) invert(1) }
+#content { align-items: stretch; min-height: 0; flex: 1 }
+#player { display: flex; flex-direction: column; container-type: inline-size; min-width: 0; flex: 1; padding: 0 10px 10px }
+#transport {
+  display: grid; margin: 14px 6px 16px; column-gap: 14px;
+  grid-template-columns: 160px minmax(0, 1fr); grid-template-rows: 42px 24px 22px 22px 50px;
+}
+#art { grid-row: 1/-1; display: grid; place-content: center; background: var(--art); border-radius: var(--radius); overflow: hidden }
+#cover { width: 160px; height: 160px; object-fit: cover }
+#cover.fallback { width: 64px; height: 64px }
+h1, #artist, #album, .row span, .branch span, #status, #menu button {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden; line-height: 1.3;
+}
+h1 { position: relative; top: 2px; margin: 0; font-size: 27px; line-height: 42px; text-overflow: clip }
+#title { display: inline-block }
+.scroll { animation: scroll var(--period) linear infinite alternate }
+@keyframes scroll { 0%, 12% { transform: translateX(0) } 88%, 100% { transform: translateX(var(--shift)) } }
+#artist, #album, time, .row span + span, .row time, .branch, #hint { color: var(--muted) }
+#artist { position: relative; top: 2px; line-height: 24px; font-size: 16px }
+#album { line-height: 22px; font-size: 13px }
+#progress { display: grid; align-items: center; grid-template-columns: auto 1fr auto; column-gap: 8px }
+time { font-size: 13px; font-variant-numeric: tabular-nums }
+input[type=range] {
+  margin: 0; appearance: none; -webkit-appearance: none; height: 20px; cursor: pointer;
+  background: linear-gradient(to right, var(--accent) var(--fill, 0%), #80808040 var(--fill, 0%)) center/100% 4px no-repeat;
+}
+input::-webkit-slider-thumb {
+  appearance: none; -webkit-appearance: none; border-radius: 50%; width: 12px; height: 12px; background: var(--accent);
+}
+nav { padding-top: 2px }
+#buttons { gap: 6px }
+#buttons img { width: 22px; height: 22px }
+#toggle { width: 44px; height: 44px }
+#toggle img { width: 30px; height: 30px }
+#mute { margin-left: auto; margin-right: 2px }
+#volume { width: 80px }
+#volume::-webkit-slider-thumb { width: 1px; opacity: 0 }
+#tools { gap: 6px; margin-bottom: 8px }
+#tools button[role=tab] { display: block; height: 28px; padding: 0 14px; border-radius: 15px; color: var(--muted); font-weight: bold }
+#tools [role=tab][aria-selected=true] { background: var(--hover); color: var(--focus) }
+#find { margin-left: auto }
+#filter { margin-bottom: 8px; background: #80808014; border-radius: 8px; border: 1px solid var(--line); height: 31px }
+#filter:focus-within { border-color: var(--accent) }
+#search { flex: 1; padding: 0 10px; outline: none; background: none; border: none }
+#panel { position: relative; flex: 1; min-height: 0 }
+#tracks, #hint { position: absolute; inset: 0 }
+#tracks, #lyrics { overflow-y: auto; outline: none; scrollbar-width: thin; scrollbar-color: #80808060 transparent }
+#hint {
+  display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px;
+  pointer-events: none; padding-bottom: 0
+}
+#hint p { margin: 0; text-align: center }
+#hint button, dialog button, #name {
+  pointer-events: auto; background: var(--paper); color: var(--ink); height: 36px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 0 10px;
+}
+#hint button:hover, dialog button:hover { background: var(--hover) }
+.row, .branch {
+  height: var(--row-height,40px); padding: 0 8px; font-size: 15px; border-block: 1px solid transparent;
+  border-radius: var(--row); background-clip: padding-box; margin: 0 4px; cursor: pointer;
+}
+.branch { padding-left: 0; font-weight: bold }
+.branch img { width: 18px; height: 18px }
+.row { gap: 10px }
+.columns .row span:first-child { flex: 0 0 calc(50% - 40px) }
+.columns .row span + span { flex: 1 1 0; min-width: 0 }
+.columns .row time { flex: 0 0 60px; text-align: right }
+.row.child { padding-left: 30px }
+.row time { margin-left: auto; font-size: inherit }
+.row[aria-selected=true], .branch[aria-selected=true] { background-color: var(--hover) }
+.row.active { background-color: var(--selected) }
+.row.active span:first-child, .row.active time { color: var(--focus); font-weight: bold }
+.drop-before { box-shadow: inset 0 2px var(--accent) }
+.drop-after { box-shadow: inset 0 -2px var(--accent) }
+#lyrics { position: relative; scrollbar-width: none; width: 360px; padding: 0 20px 0 9px; border-left: 1px solid var(--line); text-align: center }
+#lyrics button { display: block; width: 100%; height: auto; min-height: 46px; overflow-wrap: anywhere; color: var(--muted); font-size: 16px }
+#lyrics button.active { font-size: 20px; font-weight: bold; color: #0d5dbc; background: #e3eefc }
+[data-theme=Dark] #lyrics button.active { color: #8cc3ff; background: #1e3348 }
+[data-theme=Xp] #lyrics button.active { color: #0b4fce; background: #dce8fb }
+[data-theme=Mac] #lyrics button.active { color: #1450a8; background: #cfe3fa }
+#status, #menu, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
+#status { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 95%; padding: 6px 12px; pointer-events: none }
+#menu { position: fixed; padding: 4px; max-height: 95vh; max-width: 90vw; overflow: auto; z-index: 3 }
+#menu button { display: block; text-align: left; width: 100%; min-width: 134px; padding: 0 14px }
+#menu button:disabled { opacity: .45; cursor: default }
+dialog { padding: 20px; width: min(350px, 90vw); text-align: right }
+dialog::backdrop { background-color: #13274342 }
+h2 { text-align: left; margin: 0 0 12px; font-size: 17px; overflow-wrap: anywhere }
+#name { width: 100%; margin-bottom: 12px }
+dialog button.primary { background: var(--accent); color: white }
+body[data-theme=Xp] { border-width: 3px }
+[data-theme=Xp] #brand { color: white }
+[data-theme=Xp] header button { width: 26px; min-width: 26px; height: 24px; margin-left: 3px; background: linear-gradient(140deg,#6798ff,#0741ca); border: 1px solid white; border-radius: 3px }
+[data-theme=Xp] header #close { background: linear-gradient(140deg,#ff9e6d,#dc3000) }
+[data-theme=Xp] header button img { width: 18px; height: 18px }
+[data-theme=Xp] h1 { color: #002580 }
+[data-theme=Mac] header { justify-content: start; gap: 7px; padding-left: 12px; border-bottom: 1px solid #777; position: relative }
+[data-theme=Mac] #brand { position: absolute; left: 50%; transform: translateX(-50%); font-weight: normal; font-size: 13px }
+[data-theme=Mac] header :is(button, button img) { min-width: 14px; width: 14px; height: 14px }
+[data-theme=Mac] header button img { opacity: 0 }
+[data-theme=Mac] header button:hover img { opacity: 1 }
+[data-theme=Mac] header button { border-radius: 50%; box-shadow: inset 0 1px 2px #0006 }
+[data-theme=Mac] #close { order: -1; background: radial-gradient(#fc927b,#ec2817) }
+[data-theme=Mac] #minimize { background: radial-gradient(#ffe69d,#e89700) }
+[data-theme=Mac] #maximize { background: radial-gradient(#bcd973,#5c9525) }
+body:is([data-theme=Xp],[data-theme=Mac]) h1 { font-size: 24px }
+body:is([data-theme=Xp],[data-theme=Mac]) #tools [role=tab] { border: 1px solid #999; background: linear-gradient(white,#eee); color: black; border-radius: 3px; font-weight: normal }
+body[data-theme=Xp] #tools [aria-selected=true] { border-top: 3px solid #ff9227; background: white }
+body[data-theme=Mac] #tools [aria-selected=true] { background: #6e7783; color: white }
+body:is([data-theme=Xp],[data-theme=Mac]) #panel { background: white; border: 1px solid var(--line) }
+body:is([data-theme=Xp],[data-theme=Mac]) :is(.row, .branch) { border: 0; margin: 0; padding-inline: 5px 12px }
+body:is([data-theme=Xp],[data-theme=Mac]) .row.child { padding-left: 34px }
+body:is([data-theme=Xp],[data-theme=Mac]) .row.active span { color: white }
+[data-theme=Mac] .row.even:not(.active,[aria-selected=true],:hover) { background: #f0f5fb }
+[data-theme=Xp] #seek::-webkit-slider-thumb { background: white; border: 1px solid #4675ae; border-radius: 2px; height: 16px }
+[data-theme=Mac] #seek::-webkit-slider-thumb { background: radial-gradient(white,#4586c4); border: 1px solid #6893bc; width: 14px; height: 14px }
+@container (width < 500px) {
+  #transport { margin-block: 16px; grid-template-columns: 104px minmax(0,1fr); grid-template-rows: 26px 22px 20px 36px 57px }
+  #art { grid-row: 1/5 }
+  #cover { width: 104px; height: 104px }
+  #cover.fallback { width: 42px; height: 42px }
+  body #transport h1 { font-size: 19px; line-height: 26px }
+  #artist, #album { font-size: 13px; line-height: 20px }
+  #progress { grid-template-columns: 1fr auto }
+  #seek { grid-area: 1 / 1 / 2 / 3 }
+  nav { grid-column: 1/-1; padding-top: 14px; position: relative; justify-content: end }
+  #buttons { gap: 2px; position: absolute; left: 50%; transform: translateX(-50%) }
+  #buttons button { min-width: 28px; width: 28px }
+  #buttons #toggle { width: 40px }
+  #buttons #toggle img { width: 26px; height: 26px }
+  #mute { min-width: 28px }
+  #volume { width: 40px }
+  .row, .branch { font-size: 13px }
+}
+#panel:has(#lyrics:not([hidden])) :is(#tracks, #hint) { visibility: hidden }
+#panel #lyrics { position: absolute; inset: 0; width: 100%; border: 0 }

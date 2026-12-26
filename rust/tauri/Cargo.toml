@@ -1,0 +1,17 @@
+[package]
+name = "musicplayer-tauri"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+player-core.workspace = true
+player-desktop.workspace = true
+rfd.workspace = true
+tauri = { version = "2", features = ["custom-protocol"] }
+serde.workspace = true
+base64 = "0.22"
+
+[build-dependencies]
+tauri-build = "2"

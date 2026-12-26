@@ -1,0 +1,172 @@
+export global Colors {
+    in-out property <int> theme;
+    pure callback icon(int, string, int) -> image;
+    out property <bool> dark: theme == 1;
+    out property <bool> xp: theme == 2;
+    out property <bool> mac: theme == 3;
+    out property <bool> classic: xp || mac;
+    out property <color> page: dark ? #141518 : xp ? #ece9d8 : mac ? #e8e8e8 : #fbfbfc;
+    out property <color> surface: dark ? #25272c : #fff;
+    out property <color> ink: dark ? #f2f2f4 : classic ? #000 : #1d1f23;
+    out property <color> muted: dark ? #afb4be : classic ? #505050 : #5c6370;
+    out property <color> accent: dark ? #5eafff : xp ? #189810 : mac ? #307adc : #117af8;
+    out property <color> active: dark ? #89c6ff : classic ? #fff : #005dd4;
+    out property <color> tint: dark ? #1f3348 : #e3eefc;
+    out property <color> selection: dark ? #24415e : classic ? #1d4e9d : #d0e2fa;
+    out property <color> edge: dark ? #32353a : xp ? #0054e3 : mac ? #606060 : #d9dce1;
+}
+
+export component Label inherits Text {
+    font-size: 13px;
+    color: Colors.ink;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Tool inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <int> side: 20;
+    in property <bool> active;
+    in property <bool> traffic-light;
+    callback clicked();
+    callback context();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    width: 32px; height: 32px;
+    border-radius: Colors.classic ? 3px : icon == "" ? 14px : 6px;
+    background: hit.pressed ? Colors.selection : hit.has-hover ? Colors.tint : active ? Colors.mac ? #707a86 : Colors.xp ? #fafcfe : Colors.tint : Colors.classic && icon == "" ? @linear-gradient(180deg, #fff, #ededed) : transparent;
+    border-width: Colors.classic && icon == "" ? 1px : 0px;
+    border-color: Colors.muted;
+    if root.icon == "" && Colors.xp && root.active: Rectangle {
+        y: 0; height: 3px; background: #f69222;
+    }
+    if root.icon == "": Label {
+        text: root.label;
+        horizontal-alignment: center;
+        font-weight: 700;
+        color: root.active ? Colors.xp ? Colors.ink : Colors.active : Colors.muted;
+    }
+    if root.icon != "" && (!root.traffic-light || hit.has-hover): Image {
+        source: Colors.icon(Colors.theme, root.icon, root.side);
+        width: root.side * 1px;
+        height: root.side * 1px;
+    }
+    keyboard := FocusScope {
+        enabled: !root.traffic-light;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " {root.clicked(); return accept;}
+            return reject;
+        }
+    }
+    if keyboard.has-focus: Rectangle {
+        border-width: 2px; border-radius: 5px;
+        border-color: Colors.dark ? #8cc3ff : #0b4fce;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.context(); }
+        }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    callback window-action(string);
+    height: Colors.xp ? 32px : Colors.mac ? 30px : 40px;
+    background: Colors.xp ? @linear-gradient(180deg, #307af1, #0052c8) : Colors.mac ? @linear-gradient(180deg, #d4d4d4, #aaa) : transparent;
+    Image {
+        x: Colors.mac ? parent.width / 2 - 48px : 13px;
+        width: 20px; height: 20px;
+        source: Colors.icon(Colors.theme, "app_icon", 20);
+    }
+    Label {
+        x: Colors.mac ? parent.width / 2 - 22px : 39px;
+        width: 108px;
+        text: "MusicPlayer";
+        color: Colors.xp ? white : Colors.ink;
+        font-size: Colors.xp ? 15px : 13px;
+        font-weight: Colors.mac ? 400 : 700;
+    }
+    TouchArea {
+        moved => { if self.pressed {root.window-action("drag");} }
+        double-clicked => { root.window-action("maximize"); }
+    }
+    for action[i] in ["minimize","maximize","close"]: Tool {
+        width: Colors.mac ? 14px : Colors.xp ? 26px : 46px;
+        height: Colors.mac ? 14px : Colors.xp ? 24px : 34px;
+        x: Colors.mac ? 12px + (i == 2 ? 0 : i + 1) * 21px : root.width - (Colors.xp ? 6px : 5px) - self.width - (2 - i) * (Colors.xp ? 29px : 47px);
+        icon: Colors.mac ? (i == 1 ? "window-zoom" : "window-" + action) : (i == 1 && root.maximized ? "restore" : action);
+        side: Colors.mac ? 12 : Colors.xp ? 16 : 24;
+        traffic-light: Colors.mac;
+        border-radius: Colors.mac ? 7px : 3px;
+        border-width: Colors.classic ? 1px : 0px;
+        border-color: Colors.mac ? (#0007) : white;
+        background: Colors.mac ? (i == 0 ? #ffbe3d : i == 1 ? #87cf57 : #ee5843) :
+                    Colors.xp ? @linear-gradient(135deg,i == 2 ? #ff985f : #669afa,i == 2 ? #cb2d09 : #0a3fc7) : transparent;
+        label: i == 0 ? "最小化" : i == 1 ? "最大化" : "关闭";
+        clicked => { root.window-action(action); }
+    }
+}
+
+export component Meter inherits Rectangle {
+    in property <float> value;
+    in property <bool> seek;
+    callback changed-value(float);
+    height: 22px;
+    private property <float> fraction: clamp(hit.mouse-x / max(1px, self.width), 0, 1);
+    private property <float> current: hit.pressed ? fraction : clamp(value, 0, 1);
+    Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Colors.dark ? #ffffff33 : #00000020;
+        Rectangle {
+            x: 0; width: root.current * parent.width;
+            border-radius: 2px;
+            background: Colors.accent;
+        }
+    }
+    if root.seek: Rectangle {
+        x: (parent.width - self.width) * root.current;
+        width: 12px; height: 12px;
+        border-radius: Colors.xp ? 2px : 6px;
+        border-width: Colors.xp ? 1px : 0px;
+        border-color: Colors.muted;
+        background: Colors.xp ? white : Colors.accent;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        moved => { if self.pressed && !root.seek {root.changed-value(root.fraction);} }
+        scroll-event(e) => {
+            if root.seek || e.delta-y == 0px {return reject;}
+            root.changed-value(clamp(root.value + (e.delta-y > 0px ? 0.05 : -0.05), 0, 1));
+            return accept;
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
+        }
+    }
+}
+
+export component Marquee inherits Rectangle {
+    in property <string> title;
+    in property <length> font;
+    clip: true;
+    private property <length> offset;
+    private property <length> limit: max(0px, text.preferred-width - root.width);
+    changed title => { self.offset = 0px; }
+    Timer {
+        interval: 40ms; running: root.limit > 0px;
+        triggered => { root.offset = root.offset > root.limit + 84px ? 0px : root.offset + 1.5px; }
+    }
+    text := Text {
+        x: -clamp(root.offset - 42px, 0px, root.limit);
+        text: root.title;
+        font-size: root.font;
+        font-weight: 700;
+        color: Colors.xp ? #08246b : Colors.ink;
+    }
+}
