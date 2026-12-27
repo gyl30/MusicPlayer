@@ -218,13 +218,7 @@ impl Engine {
                     self.set_status(String::new());
                     Ok(())
                 },
-                recv(progress) -> _ => {
-                    if audio.update(&mut self.state) {
-                        self.advance(Advance::Finished, &mut audio)
-                    } else {
-                        Ok(())
-                    }
-                },
+                recv(progress) -> _ => self.progress(&mut audio),
                 recv(maintenance) -> _ => self.maintain(&mut audio),
                 recv(saves) -> _ => self.save(),
             };
@@ -311,25 +305,53 @@ impl Engine {
         self.load_artwork();
         let duration = match audio.start(Path::new(&track.path), self.state.volume, ms) {
             Ok(duration) => duration,
-            Err(err) => {
-                let err = err.context(format!("无法播放 {}", track.path));
-                self.retries += 1;
-                if self.retries >= 5 {
-                    self.stop(audio);
-                    return Err(err.context("连续 5 首歌曲播放失败，已停止播放"));
-                }
-                self.retry = crossbeam_channel::after(Duration::from_millis(200));
-                return Err(err);
-            }
+            Err(err) => return self.failed(audio, err),
         };
         if self.retries == 0 {
             self.set_status(String::new());
         }
-        self.retries = 0;
         self.state.duration_ms = duration.unwrap_or(track.duration_ms);
         self.state.position_ms = ms;
         self.state.playback = Playback::Playing;
         Ok(())
+    }
+
+    fn progress(&mut self, audio: &mut Output) -> Result<()> {
+        let previous = self.state.position_ms;
+        match audio.update(&mut self.state) {
+            Err(err) if self.state.playback == Playback::Paused => {
+                *audio = Output::default();
+                self.state.playback = Playback::Stopped;
+                Err(err)
+            }
+            Err(err) => self.failed(audio, err),
+            Ok(finished) => {
+                if self.state.position_ms > previous || finished {
+                    self.retries = 0;
+                }
+                if finished {
+                    return self.advance(Advance::Finished, audio);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn failed(&mut self, audio: &mut Output, err: anyhow::Error) -> Result<()> {
+        let Some(track) = &self.state.current else {
+            self.stop(audio);
+            return Err(err);
+        };
+        let err = err.context(format!("无法播放 {}", track.path));
+        self.retries += 1;
+        if self.retries >= 5 {
+            self.stop(audio);
+            return Err(err.context("连续 5 首歌曲播放失败，已停止播放"));
+        }
+        *audio = Output::default();
+        self.state.playback = Playback::Stopped;
+        self.retry = crossbeam_channel::after(Duration::from_millis(200));
+        Err(err)
     }
 
     fn stop(&mut self, audio: &mut Output) {
@@ -567,7 +589,7 @@ impl Engine {
             }
             Seek(ms) => {
                 let ms = ms.min(s.duration_ms);
-                audio.seek(ms)?;
+                audio.seek(ms);
                 s.position_ms = ms;
             }
             Volume(_) | Mute => {
