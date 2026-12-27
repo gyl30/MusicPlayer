@@ -7,7 +7,6 @@ use lofty::{
     probe::Probe,
     tag::{Accessor, ItemKey},
 };
-use rodio::{Decoder, Source};
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -15,15 +14,12 @@ use std::{
     sync::Arc,
 };
 
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "m4a", "ogg", "mp4", "webm", "aac"];
+
 pub fn supported(path: &Path) -> bool {
     path.extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "mp3" | "flac" | "wav" | "m4a" | "mp4" | "ogg" | "webm" | "aac"
-            )
-        })
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
 pub fn inspect(path: &Path) -> Result<Track> {
@@ -55,8 +51,7 @@ pub fn inspect(path: &Path) -> Result<Track> {
             track.album = decode(&tag.album().unwrap_or_default());
         }
     } else {
-        let source = Decoder::try_from(File::open(&path)?)?;
-        track.duration_ms = source.total_duration().unwrap_or_default().as_millis() as u64;
+        crate::av::inspect(&path, &mut track)?;
     }
     track.title = display_text(&track.title);
     track.artist = display_text(&track.artist);
@@ -142,9 +137,8 @@ fn folder_cover(path: &Path) -> Option<Vec<u8>> {
 pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
     let mut lines = external_lyrics(path);
     let mut cover = None;
-    if path.is_file()
-        && let Ok(file) = lofty::read_from_path(path)
-    {
+    let available = path.is_file();
+    if available && let Ok(file) = lofty::read_from_path(path) {
         for tag in file.tags() {
             if lines.is_empty() {
                 for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics, ItemKey::Comment] {
@@ -160,6 +154,11 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
                 cover = tag.pictures().first().and_then(|p| thumbnail(p.data()));
             }
         }
+    } else if available
+        && lines.is_empty()
+        && let Some(lyrics) = crate::av::lyrics(path)
+    {
+        lines = lyrics::parse(&lyrics);
     }
     (
         Arc::new(lines),

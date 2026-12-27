@@ -1,3 +1,4 @@
+mod av;
 mod catalog;
 mod cover;
 mod engine;
@@ -9,6 +10,7 @@ mod playback;
 mod queue;
 mod scan;
 mod tag_text;
+pub use media::AUDIO_EXTENSIONS;
 pub use model::*;
 
 use anyhow::{Context, Result};

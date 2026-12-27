@@ -12,7 +12,10 @@ pub struct Output {
 impl Output {
     pub fn start(&mut self, path: &Path, volume: u8, position: u64) -> Result<Option<u64>> {
         ensure!(path.is_file(), "找不到音频文件");
-        let decoder = Decoder::try_from(File::open(path)?).context("无法解码此文件")?;
+        let decoder: Box<dyn Source + Send> = match Decoder::try_from(File::open(path)?) {
+            Ok(source) => Box::new(source),
+            Err(_) => Box::new(crate::av::Audio::open(path).context("无法解码此文件")?),
+        };
         let duration = decoder.total_duration().map(|d| d.as_millis() as u64);
         if self.device.is_none() {
             let mut device = DeviceSinkBuilder::open_default_sink().context("无法打开音频设备")?;
