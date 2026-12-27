@@ -16,7 +16,7 @@ use iced::{
 use player_core::{Command, Player, PlaylistId, Snapshot};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Choice, Entries, Library, Menu},
+    library::{Choice, Entries, Library, Menu, SearchState},
     lyrics::Scroll,
     transport::VolumeKey,
 };
@@ -89,6 +89,8 @@ enum Message {
     Window(window::Id, Option<Point>),
     Monitor(Size),
     Search,
+    SubmitSearch,
+    SearchFocused(bool),
     Menu(Menu),
     Choose(Choice),
     Cancel,
@@ -122,7 +124,7 @@ struct App {
     hidden: bool,
     state: Snapshot,
     query: String,
-    search: bool,
+    search: SearchState,
     popup: Popup,
     focus: Option<navigation::Target>,
     menu_index: Option<usize>,
@@ -161,7 +163,7 @@ impl App {
             tray_events,
             hidden: false,
             query: state.query.clone(),
-            search: false,
+            search: SearchState::Closed,
             popup: Popup::Closed,
             focus: None,
             menu_index: None,
@@ -248,6 +250,9 @@ impl App {
         self.popup = Popup::Closed;
         self.player.send(cmd);
         if reset {
+            if self.search == SearchState::Submitted {
+                self.search = SearchState::Open;
+            }
             self.offset = 0.;
             return operation::scroll_to("library", operation::AbsoluteOffset::<f32>::default());
         }
@@ -256,13 +261,24 @@ impl App {
 
     fn open_search(&mut self) -> Task<Message> {
         self.focus = None;
-        self.search = true;
+        self.search = SearchState::Open;
         let focus = operation::focus("search").chain(operation::select_all("search"));
         if self.lyrics && self.size.width < BESIDE_MIN_WIDTH {
             self.handle(Message::Lyrics).chain(focus)
         } else {
             focus
         }
+    }
+
+    fn focus_first_match(&mut self) -> Task<Message> {
+        self.search = SearchState::Open;
+        let Some(i) = self.library.select_first(&self.state) else {
+            return Task::none();
+        };
+        self.focus = None;
+        self.open_source();
+        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+            .chain(self.reveal(i))
     }
 
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
@@ -273,7 +289,7 @@ impl App {
             self.menu_index = None;
             self.focus = None;
             if matches!(self.popup, Popup::Closed) {
-                if self.search {
+                if self.search != SearchState::Closed {
                     return self.update(Message::Search);
                 }
                 return Task::none();
@@ -429,13 +445,16 @@ impl App {
                     self.animate_lyrics = true;
                 }
                 self.state = next;
+                if self.search == SearchState::Submitted && self.state.query == self.query.trim() {
+                    return operation::is_focused("search").map(Message::SearchFocused);
+                }
                 return update.reveal.map_or_else(Task::none, |i| self.reveal(i));
             }
             Message::Volume(value) => {
                 let prior = self.focus.replace(navigation::Target::Volume);
                 self.state.volume = value;
                 self.player.send(Command::Volume(value));
-                if prior != self.focus && self.search {
+                if prior != self.focus && self.search != SearchState::Closed {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
@@ -508,12 +527,26 @@ impl App {
                 return window::oldest().and_then(window::toggle_maximize);
             }
             Message::Search => {
-                if !self.search {
+                if self.search == SearchState::Closed {
                     return self.open_search();
                 }
-                self.search = false;
+                self.search = SearchState::Closed;
                 if !self.query.is_empty() {
                     return self.send(Command::Search(String::new()));
+                }
+            }
+            Message::SubmitSearch => {
+                if self.state.query == self.query.trim() {
+                    return self.focus_first_match();
+                }
+                self.search = SearchState::Submitted;
+            }
+            Message::SearchFocused(focused) => {
+                if self.search == SearchState::Submitted {
+                    if focused {
+                        return self.focus_first_match();
+                    }
+                    self.search = SearchState::Open;
                 }
             }
             Message::Cancel => self.popup = Popup::Closed,

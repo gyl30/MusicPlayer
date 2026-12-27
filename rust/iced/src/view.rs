@@ -1,6 +1,6 @@
 use crate::navigation::Target;
 use crate::{
-    App, Message, Popup, frame,
+    App, Message, Popup, SearchState, frame,
     skin::{flat, font, rgb},
 };
 use iced::{
@@ -66,7 +66,11 @@ impl App {
             - self.controls_height(compact)
             - TOOLBAR_HEIGHT
             - bottom
-            - if self.search { SEARCH_HEIGHT } else { 0. };
+            - if self.search != SearchState::Closed {
+                SEARCH_HEIGHT
+            } else {
+                0.
+            };
         let list = iced::Size::new(width - 2. * k.margin, height);
         let mut lyrics = if beside {
             iced::Size::new(LYRICS_WIDTH, self.size.height - k.top - LYRICS_TOP - bottom)
@@ -97,10 +101,11 @@ impl App {
         } = self.panel_layout();
         let margin = k.margin;
         let mut body = column![self.controls(w), self.toolbar(w)].width(w);
-        if self.search {
+        if self.search != SearchState::Closed {
             let query = text_input("搜索歌曲（Esc 关闭）", &self.query)
                 .id("search")
                 .on_input(|q| Message::Send(Command::Search(q)))
+                .on_submit(Message::SubmitSearch)
                 .padding([7, 9])
                 .size(13)
                 .style(move |theme, status| {

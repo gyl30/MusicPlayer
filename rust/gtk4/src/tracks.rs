@@ -239,6 +239,37 @@ impl Tracks {
         (library.source(), library.selection())
     }
 
+    pub fn focus_first(&self, view: &gtk::ListView, player: &Player) {
+        let mut model = self.library.borrow_mut();
+        let state = self.state.borrow();
+        let Some(index) = model.select_first(&state) else {
+            return;
+        };
+        if model.source() != state.playlist {
+            player.send(Command::Open(model.source()));
+        }
+        let expanded = model.rows.len() != self.items.n_items() as usize;
+        drop(model);
+        if expanded {
+            self.replace();
+        }
+        self.reveal(view, index);
+        let row = self
+            .visible
+            .borrow()
+            .iter()
+            .filter_map(|w| w.upgrade())
+            .find(|item| item.position() == index as u32)
+            .and_then(|item| item.child()?.parent());
+        row.unwrap_or_else(|| view.clone().upcast()).grab_focus();
+    }
+
+    fn reveal(&self, view: &gtk::ListView, index: usize) {
+        let pos = index as u32;
+        self.selection.select_item(pos, true);
+        let _ = view.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
+    }
+
     fn toggle(&self, index: usize) {
         self.library
             .borrow_mut()
@@ -316,9 +347,7 @@ impl Tracks {
             .then(|| self.library.borrow().current_index(state))
             .flatten();
         if let Some(i) = reveal {
-            let pos = i as u32;
-            self.selection.select_item(pos, true);
-            let _ = view.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
+            self.reveal(view, i);
         }
         self.library.borrow().empty_hint(state)
     }

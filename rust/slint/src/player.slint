@@ -15,7 +15,7 @@ export struct Song {
 }
 export enum Action {
     previous, toggle, next, stop, mute, mode, play, seek-line, open, expand,
-    back, forward, select-all, remove, choose, menu-back, submit, select, context, import-menu, theme-menu, mode-menu
+    back, forward, select-all, remove, choose, menu-back, submit, submit-search, select, context, import-menu, theme-menu, mode-menu
 }
 
 export component PlayerWindow inherits Window {
@@ -76,6 +76,7 @@ export component PlayerWindow inherits Window {
     in-out property <bool> lyrics;
     in property <bool> zoomed;
     private property <bool> searching;
+    out property <bool> search-focused: root.searching && input.has-focus;
     private property <bool> beside: lyrics && root.width >= 700px;
     private property <bool> compact: page.width - 20px < 500px;
     private property <length> menu-x;
@@ -84,6 +85,10 @@ export component PlayerWindow inherits Window {
     callback act(Action, int);
     callback search(string);
     callback navigate(bool, bool) -> int;
+    public function focus-result(index: int) {
+        keys.focus();
+        root.reveal(index);
+    }
     public function reveal(index: int) {
         if index < 0 { return; }
         if index * body.row-size + songs.content-y < 0px {
@@ -296,7 +301,10 @@ export component PlayerWindow inherits Window {
                     x: 10px; width: parent.width - 42px; text <=> root.name; color: Colors.ink;
                     single-line: true; vertical-alignment: center;
                     edited => { if !root.editing {root.search(self.text);} }
-                    accepted => {if root.editing {root.act(submit,0);root.close-edit();} keys.focus();}
+                    accepted => {
+                        if root.editing {root.act(submit,0);root.close-edit();}
+                        else {root.act(submit-search,0);}
+                    }
                     key-pressed(e) => {if e.text == Key.Escape {root.close-edit();return accept;} return reject;}
                 }
                 if root.name != "": Tool { x: parent.width - 32px; icon: "clear"; label: "清除"; clicked => {root.name = ""; if !root.editing {root.search("");} input.focus();} }

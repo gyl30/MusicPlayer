@@ -26,16 +26,61 @@ def samples(root):
     return sorted(folder.glob("*.wav"))
 
 
-def check_list(window, ui):
-    if ui == "qt":
-        click(437, 246)
-        xdo("key", "Down", "Down", "Return")
-        time.sleep(.7)
-        xdo("type", str(profile_root() / "audio"))
-        xdo("key", "Return")
-        time.sleep(1)
-        xdo("windowfocus", window.id)
+def import_qt(window):
+    click(437, 246)
+    xdo("key", "Down", "Down", "Return")
+    time.sleep(.7)
+    xdo("type", str(profile_root() / "audio"))
+    xdo("key", "Return")
+    time.sleep(1)
+    xdo("windowfocus", window.id)
 
+
+def check_search(window, library):
+    if library:
+        click(45, 246)
+    y = 330 if library else 370
+    title = (189, 56, 400, 126)
+
+    def has_text(row):
+        pixels = capture(window).crop((35, row - 13, 220, row + 13)).getdata()
+        return sum(max(pixel) < 165 for pixel in pixels) > 50
+
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "sample-0")
+    wait_for(lambda: has_text(y) and has_text(y + 40), "搜索未显示多条匹配")
+    before = capture(window)
+    xdo("key", "--delay", 12, "9", "Return")
+    wait_for(lambda: capture(window).getpixel((26, y)) != before.getpixel((26, y))
+             and has_text(y) and not has_text(y + 40),
+             "搜索框回车后未选中首条结果")
+    if capture(window).crop(title) != before.crop(title):
+        raise AssertionError("第一次回车不应直接播放")
+    xdo("key", "Return")
+    wait_for(lambda: capture(window).crop(title) != before.crop(title), "第二次回车未播放选中歌曲")
+
+
+def check_clipboard(window):
+    def clipboard():
+        return subprocess.run(["xclip", "-selection", "clipboard", "-o"],
+                              capture_output=True, timeout=3).stdout.decode()
+
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "sample-09")
+    xdo("key", "--delay", 100, "ctrl+f", "ctrl+c")
+    wait_for(lambda: clipboard() == "sample-09", "复制未写入剪贴板")
+    xdo("key", "--delay", 100, "Right", "shift+Left", "shift+Left", "ctrl+x")
+    wait_for(lambda: clipboard() == "09", "剪切应只写入选中文字")
+    xdo("key", "--delay", 100, "ctrl+x")
+    if clipboard() != "09":
+        raise AssertionError("没有选区时不应清空剪贴板")
+    xdo("key", "--delay", 100, "ctrl+a", "ctrl+x")
+    wait_for(lambda: clipboard() == "sample-", "剪切后剩余文字错误")
+    wait_for(lambda: sum(max(p) < 165 for p in capture(window).crop((35, 356, 210, 385)).getdata()) < 10,
+             "剪切后搜索结果未清空")
+
+
+def check_list(window, ui):
     def ink(box):
         return sum(max(pixel) < 165 for pixel in capture(window).crop(box).getdata())
 
@@ -216,7 +261,13 @@ def check(ui, binary, case):
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
         time.sleep(1)
-        if removal:
+        if ui == "qt":
+            import_qt(window)
+        if case in ("search-playlist", "search-library"):
+            check_search(window, case == "search-library")
+        elif case == "clipboard":
+            check_clipboard(window)
+        elif removal:
             database = root / "rust/library.sqlite3"
             with closing(sqlite3.connect(database)) as db:
                 check_remove(ui, window, screen, db, case)
@@ -228,6 +279,12 @@ def check(ui, binary, case):
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
+        if ui != "qt" and case in ("search-playlist", "search-library"):
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                state = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+                current = db.execute("SELECT path FROM tracks WHERE id=?", (state["current"],)).fetchone()
+            if current != (str(paths[9]),):
+                raise AssertionError(f"应播放 sample-09，实际曲目为 {current}")
         if removal:
             with closing(sqlite3.connect(database)) as db:
                 count = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
@@ -252,6 +309,9 @@ def main():
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale"]
+        cases.extend(["search-playlist", "search-library"])
+        if ui == "gpui":
+            cases.append("clipboard")
         if ui == "gtk4":
             cases.append("switch")
         for case in cases:

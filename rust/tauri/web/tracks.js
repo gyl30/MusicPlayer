@@ -192,6 +192,7 @@ function updateTracks(previous, frame) {
       reveal(index);
     }
   }
+  if (submittedSearch === state.query) focusFirstMatch();
 }
 
 function reveal(index) {
@@ -341,6 +342,19 @@ list.oncontextmenu = event => {
 };
 
 const search = $("search");
+let submittedSearch = null;
+
+function focusFirstMatch() {
+  submittedSearch = null;
+  const first = rows.find(row => row.track || row.expandable);
+  if (!first) return;
+  if (first.expandable && !first.open) toggle(first);
+  const index = rows.findIndex(row => row.track);
+  select(index, {});
+  list.focus();
+  reveal(index);
+}
+
 function searchOpen(open) {
   $("filter").hidden = !open;
   if (open) { uncoverList(); search.select(); }
@@ -353,7 +367,9 @@ function searchOpen(open) {
 }
 $("find").onclick = () => searchOpen($("filter").hidden);
 $("clear").onclick = () => { search.value = ""; search.oninput(); search.focus(); };
+search.onblur = () => { submittedSearch = null; };
 search.oninput = () => {
+  submittedSearch = null;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => send({ Search: search.value }), 100);
 };
@@ -388,7 +404,12 @@ document.onkeydown = event => {
   } else if (event.key === "Escape" && !$("filter").hidden) searchOpen(false);
   else if (event.key === "Escape" && !lyrics.hidden) $("lyric").click();
   else if (ctrl && event.key.toLowerCase() === "f") searchOpen(true);
-  else if (event.target.matches("input")) return;
+  else if (event.target === search && event.key === "Enter") {
+    clearTimeout(searchTimer);
+    submittedSearch = search.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    send({ Search: submittedSearch });
+    if (submittedSearch === state.query) focusFirstMatch();
+  } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete") remove();
   else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && rows.length) {

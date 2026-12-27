@@ -13,7 +13,7 @@ use gtk::{
 };
 use gtk4 as gtk;
 use player_core::{Command, Player, Snapshot, Theme};
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
@@ -132,6 +132,15 @@ fn build(app: &gtk::Application, player: &Player) {
     let controller = player.clone();
     search
         .connect_search_changed(move |input| controller.send(Command::Search(input.text().into())));
+    let submitted = Rc::new(Cell::new(false));
+    let pending = submitted.clone();
+    search.connect_changed(move |_| pending.set(false));
+    let pending = submitted.clone();
+    let controller = player.clone();
+    search.connect_activate(move |input| {
+        pending.set(true);
+        controller.send(Command::Search(input.text().into()));
+    });
     let entry = search.clone();
     let find = button("搜索歌曲 (Ctrl+F)", move |_| {
         if entry.is_visible() {
@@ -370,6 +379,12 @@ fn build(app: &gtk::Application, player: &Player) {
             hint.show();
         } else {
             hint.hide();
+        }
+        if submitted.get() && search.text().trim() == state.query {
+            submitted.set(false);
+            if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|w| w.is_ancestor(&search)) {
+                tracks.focus_first(&view, &player);
+            }
         }
         if old.is_none_or(|s| s.status != state.status) {
             status.set_label(&state.status);

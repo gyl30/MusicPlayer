@@ -6,10 +6,10 @@ mod widgets;
 
 use editor::{Editor, Purpose};
 use gpui::{
-    App, Bounds, Context, EntityInputHandler, ExternalPaths, FocusHandle, Image, ImageFormat,
-    KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, QuitMode, Render, RenderImage,
-    ScrollHandle, ScrollStrategy, StyledImage, UniformListScrollHandle, Window, WindowBounds,
-    WindowDecorations, WindowOptions, div, img, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle, Image,
+    ImageFormat, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, QuitMode, Render,
+    RenderImage, ScrollHandle, ScrollStrategy, StyledImage, UniformListScrollHandle, Window,
+    WindowBounds, WindowDecorations, WindowOptions, div, img, prelude::*, px, size,
 };
 use player_core::*;
 use player_desktop::library::{Choice, Entries, Library};
@@ -131,6 +131,9 @@ impl View {
             self.background = background(&next);
         }
         self.state = next;
+        if self.editing && self.editor.pending_submit {
+            self.finish_edit(true);
+        }
         cx.notify();
     }
 
@@ -192,16 +195,26 @@ impl View {
     }
 
     fn finish_edit(&mut self, accept: bool) {
-        let text = self.editor.text.clone();
         match self.editor.purpose {
             Purpose::Search if !accept => {
                 self.searching = false;
                 self.editor = Editor::new(Purpose::Search, String::new());
                 self.player.send(Command::Search(String::new()));
             }
-            Purpose::Search => (),
+            Purpose::Search => {
+                self.editor.pending_submit = self.editor.text.trim() != self.state.query;
+                if self.editor.pending_submit {
+                    return;
+                }
+                let Some(i) = self.library.select_first(&self.state) else {
+                    return;
+                };
+                self.open_source();
+                self.songs.scroll_to_item(i, ScrollStrategy::Center);
+            }
             Purpose::Create | Purpose::Rename(_) => {
                 if accept {
+                    let text = self.editor.text.clone();
                     let command = if let Purpose::Rename(id) = self.editor.purpose {
                         Command::Rename(id, text)
                     } else {
@@ -282,6 +295,18 @@ impl View {
                 "a" if ctrl => {
                     self.editor.select_all();
                     window.notify_text_input_changed(&self.focus);
+                }
+                "c" | "x" if ctrl => {
+                    let selection = self.editor.selection();
+                    if !selection.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.editor.text[selection].to_owned(),
+                        ));
+                        if key == "x" {
+                            self.editor.delete(false);
+                            self.edited(window, cx);
+                        }
+                    }
                 }
                 "left" | "right" | "home" | "end" => {
                     self.editor.move_to(key, event.keystroke.modifiers.shift);

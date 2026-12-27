@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Frame, Key, Modifiers, Sense, Ui, UiBuilder, ve
 use player_core::{Command, Player, Snapshot, Theme};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Entries, Library, removal_prompt},
+    library::{Entries, Library, SearchState, removal_prompt},
     tint::cover_gradient,
 };
 use skin::{Skin, area, label};
@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
                 library: Library::default(),
                 previous: None,
                 reveal: None,
-                search: false,
+                search: SearchState::Closed,
                 window_size,
                 title: String::new(),
                 title_start: 0.,
@@ -86,7 +86,7 @@ struct App {
     library: Library,
     previous: Option<Snapshot>,
     reveal: Option<usize>,
-    search: bool,
+    search: SearchState,
     window_size: (u32, u32, bool),
     title: String,
     title_start: f64,
@@ -298,7 +298,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             self.open_search(ctx);
         }
-        if self.search && ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if self.search != SearchState::Closed && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.close_search(ctx);
             return;
         }

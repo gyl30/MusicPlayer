@@ -83,6 +83,13 @@ pub struct Library {
     search_collapsed: HashSet<PlaylistId>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SearchState {
+    Closed,
+    Open,
+    Submitted,
+}
+
 #[derive(Default)]
 pub struct RowUpdate {
     pub rebuilt: bool,
@@ -310,6 +317,20 @@ impl Library {
             self.anchor = Some(id);
             toggle(&mut self.selected, id);
         }
+    }
+
+    /// 搜索回车时选中第一首匹配歌曲，包括折叠分组内的首曲。
+    pub fn select_first(&mut self, state: &Snapshot) -> Option<usize> {
+        let first = self
+            .rows
+            .iter()
+            .position(|row| row.expandable || row.id().is_some())?;
+        if self.rows[first].expandable && !self.rows[first].expanded {
+            self.toggle(first, state);
+        }
+        let index = self.rows.iter().position(|row| row.id().is_some())?;
+        self.select(index, false, false);
+        Some(index)
     }
 
     /// 光标跟随方向键，Shift 扩选时起点不动。扩选不跨歌单，也不选中分组标题。
@@ -715,6 +736,46 @@ mod tests {
             branch.tracks = branch.tracks[..1].into();
         }
         filtered
+    }
+
+    #[test]
+    fn search_submission_reopens_first_match_and_resets_the_anchor() {
+        let mut state = snapshot();
+        state.query = "匹配".into();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.select(6, false, false);
+        lib.toggle(0, &state);
+        assert_eq!(lib.select_first(&state), Some(1));
+        assert!(matches!(lib.play_selected(), Some(Command::PlayIn(1, 1))));
+        lib.navigate(true, true);
+        assert_eq!(lib.selection(), [1, 2]);
+
+        let mut next = state.clone();
+        Arc::make_mut(&mut next.tree)[0].tracks = Default::default();
+        lib.sync(Some(&state), &next);
+        lib.select_first(&next);
+        assert!(matches!(lib.play_selected(), Some(Command::PlayIn(2, 1))));
+    }
+
+    #[test]
+    fn search_submission_skips_group_headers_and_keeps_empty_results_idle() {
+        let mut state = snapshot();
+        state.playlist = None;
+        state.grouping = Grouping::Artist;
+        state.tracks = state.tree[0].tracks.clone();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(0, &state);
+        assert_eq!(lib.select_first(&state), Some(1));
+        assert!(matches!(lib.play_selected(), Some(Command::Play(1))));
+
+        let mut empty = state.clone();
+        empty.query = "不存在".into();
+        empty.tracks = Default::default();
+        lib.sync(Some(&state), &empty);
+        assert_eq!(lib.select_first(&empty), None);
+        assert!(lib.play_selected().is_none());
     }
 
     #[test]

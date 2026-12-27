@@ -18,6 +18,7 @@ struct View {
     menu: Entries,
     parent: Entries,
     rename: Option<PlaylistId>,
+    search_submitted: bool,
     ctrl: bool,
     shift: bool,
 }
@@ -86,7 +87,8 @@ impl View {
         ui.invoke_resume_follow();
     }
 
-    fn update(&mut self, ui: &PlayerWindow, next: Snapshot) {
+    fn update(&mut self, ui: &PlayerWindow, player: &Player) {
+        let next = player.snapshot();
         let last = &self.snapshot;
         let update = self.library.sync(Some(last), &next);
         let active = last.playing_list != next.playing_list
@@ -175,6 +177,26 @@ impl View {
                 self.refresh_selection();
             }
             ui.invoke_reveal(i as i32);
+        }
+        if self.search_submitted {
+            self.submit_search(ui, player);
+        }
+    }
+
+    fn submit_search(&mut self, ui: &PlayerWindow, player: &Player) {
+        let focused = ui.get_search_focused();
+        self.search_submitted = focused && self.snapshot.query != ui.get_name().trim();
+        if !focused || self.search_submitted {
+            return;
+        }
+        if let Some(i) = self.library.select_first(&self.snapshot) {
+            self.open_source(player);
+            if self.model.row_count() == self.library.rows.len() {
+                self.refresh_selection();
+            } else {
+                self.rows(ui);
+            }
+            ui.invoke_focus_result(i as i32);
         }
     }
 
@@ -381,6 +403,10 @@ impl View {
                 self.menu(ui, self.library.menu(state, menu));
                 return None;
             }
+            Action::SubmitSearch => {
+                self.submit_search(ui, player);
+                return None;
+            }
             Action::Submit => {
                 let name = ui.get_name().to_string();
                 if let Some(id) = self.rename.take() {
@@ -433,7 +459,7 @@ fn main() -> anyhow::Result<()> {
     });
     let mut view = View::default();
     ui.set_songs(view.model.clone().into());
-    view.update(&ui, player.snapshot());
+    view.update(&ui, &player);
     let view = Rc::new(RefCell::new(view));
     let model = view.clone();
     let weak = ui.as_weak();
@@ -477,7 +503,11 @@ fn main() -> anyhow::Result<()> {
         index as i32
     });
     let controller = player.clone();
-    ui.on_search(move |s| controller.send(Command::Search(s.to_string())));
+    let model = view.clone();
+    ui.on_search(move |s| {
+        model.borrow_mut().search_submitted = false;
+        controller.send(Command::Search(s.to_string()));
+    });
     ui.on_drag_data(|i| slint::DataTransfer::from(slint::SharedString::from(i.to_string())));
     let controller = player.clone();
     let model = view.clone();
@@ -519,7 +549,7 @@ fn main() -> anyhow::Result<()> {
             let (Some(ui), Some(player)) = (weak.upgrade(), player.upgrade()) else {
                 break;
             };
-            view.borrow_mut().update(&ui, player.snapshot());
+            view.borrow_mut().update(&ui, &player);
         }
     })?;
     let weak = ui.as_weak();

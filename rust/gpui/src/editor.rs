@@ -24,6 +24,7 @@ pub struct Editor {
     pub purpose: Purpose,
     pub text: String,
     pub cursor: usize,
+    pub pending_submit: bool,
     anchor: usize,
     marked: Option<Range<usize>>,
 }
@@ -34,6 +35,7 @@ impl Editor {
             purpose,
             anchor: text.len(),
             cursor: text.len(),
+            pending_submit: false,
             text,
             marked: None,
         }
@@ -44,6 +46,7 @@ impl Editor {
     }
 
     pub fn select_all(&mut self) {
+        self.pending_submit = false;
         self.anchor = 0;
         self.cursor = self.text.len();
         self.marked = None;
@@ -93,6 +96,7 @@ impl Editor {
     }
 
     fn replace(&mut self, range: Option<Range<usize>>, text: &str, composing: bool) {
+        self.pending_submit = false;
         let range = range
             .map(|r| self.utf8(r))
             .or(self.marked.take())

@@ -1,5 +1,5 @@
 use super::{
-    App, BESIDE_MIN_WIDTH,
+    App, BESIDE_MIN_WIDTH, SearchState,
     skin::{Skin, area, label, rgb},
 };
 use eframe::egui::{
@@ -93,7 +93,7 @@ impl App {
         if k.button(ui, "search", "搜索歌曲 (Ctrl+F)", pos2(right - 114., y), 20)
             .clicked()
         {
-            if self.search {
+            if self.search != SearchState::Closed {
                 self.close_search(ui.ctx());
             } else {
                 self.open_search(ui.ctx());
@@ -129,7 +129,7 @@ impl App {
             }
         });
         let body = y + 24.;
-        if !self.search {
+        if self.search == SearchState::Closed {
             return body;
         }
         let rect = area(k.margin, body, w - 2. * k.margin, 31.);
@@ -145,17 +145,34 @@ impl App {
             StrokeKind::Inside,
         );
         let input = area(rect.left() + 9., rect.top() + 2., rect.width() - 40., 27.);
-        if ui
-            .put(
-                input,
-                TextEdit::singleline(&mut self.query)
-                    .frame(egui::Frame::NONE)
-                    .id("search".into())
-                    .hint_text("搜索歌曲（Esc 关闭）"),
-            )
-            .changed()
-        {
+        let response = ui.put(
+            input,
+            TextEdit::singleline(&mut self.query)
+                .frame(egui::Frame::NONE)
+                .id("search".into())
+                .return_key(None)
+                .hint_text("搜索歌曲（Esc 关闭）"),
+        );
+        if response.changed() {
             self.player.send(Command::Search(self.query.clone()));
+        }
+        if !response.has_focus() || response.changed() {
+            self.search = SearchState::Open;
+        }
+        if response.has_focus()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.search = SearchState::Submitted;
+        }
+        if self.search == SearchState::Submitted && self.query.trim() == s.query {
+            self.search = SearchState::Open;
+            if let Some(i) = self.library.select_first(s) {
+                self.reveal = Some(i);
+                if self.library.source() != s.playlist {
+                    self.player.send(Command::Open(self.library.source()));
+                }
+                response.surrender_focus();
+            }
         }
         if !self.query.is_empty()
             && k.button(ui, "clear", "清空", pos2(right, rect.center().y), 16)
@@ -172,7 +189,7 @@ impl App {
         if self.lyrics && ctx.content_rect().width() < BESIDE_MIN_WIDTH {
             self.toggle_lyrics(ctx);
         }
-        self.search = true;
+        self.search = SearchState::Open;
         let id = "search".into();
         ctx.memory_mut(|m| m.request_focus(id));
         if let Some(mut state) = TextEdit::load_state(ctx, id) {
@@ -185,7 +202,7 @@ impl App {
     }
 
     pub fn close_search(&mut self, ctx: &egui::Context) {
-        self.search = false;
+        self.search = SearchState::Closed;
         self.query.clear();
         ctx.memory_mut(|m| m.surrender_focus("search".into()));
         self.player.send(Command::Search(String::new()));
