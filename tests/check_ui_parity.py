@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 
+from PIL import ImageChops
 from Xlib import display
 from check_ui_layout import capture, click, wait_for
 from fuzz_ui import MENU
@@ -25,7 +26,7 @@ def samples(root):
         artist = ("林野", "周遥", "乔木")[index % 3]
         subprocess.run(["ffmpeg", "-loglevel", "error", "-nostdin", "-f", "lavfi",
                         "-i", "anullsrc=r=16000:cl=mono", "-t", "125",
-                        "-metadata", f"title={title}", "-metadata", "album=沿岸散记",
+                        "-metadata", f"title={title}", "-metadata", "album=沿岸散记", "-metadata", "date=2024-03-16",
                         "-metadata", f"artist={artist}", folder / f"{index + 1:02}.flac"], check=True)
     (folder / "01.lrc").write_text("".join(
         f"[{i // 20:02}:{i % 20 * 3:02}.00]第 {i + 1:02} 行 · 海岸与山谷\n"
@@ -73,6 +74,18 @@ def exercise(ui, screen, window, folder, output):
     xdo("key", "space")
     click(120, 410)
     light = snap("light")
+    expect(sum(max(pixel) < 185 for pixel in light.crop((270, 116, 340, 136)).getdata()) > 10,
+           "播放区的专辑后缺少日期")
+    for field, y, label in [("title", 68, "歌名"), ("artist", 103, "歌手"), ("album", 124, "专辑")]:
+        before = capture(screen.screen().root).crop((165, 32, 640, 205))
+        xdo("mousemove", 200, y, "mousemove", 203, y)
+        time.sleep(1.3)
+        hover = capture(screen.screen().root).crop((165, 32, 640, 205))
+        hover.save(output / f"{ui}-{field}.png")
+        box = ImageChops.difference(before, hover).getbbox()
+        expect(box and box[2] - box[0] > 20 and box[3] - box[1] > 12, f"播放区{label}缺少悬停提示")
+        xdo("mousemove", 1100, 800)
+        time.sleep(.4)
     xdo("key", "--delay", 105, "ctrl+f")
     xdo("type", "tide")
     filtered = snap("filtered")

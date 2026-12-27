@@ -228,14 +228,17 @@ export component PlayerWindow inherits Window {
                 x: page.left; y: 14px; width: page.width - self.x - 16px; height: 88px;
                 title := Marquee {
                     x: 0; y: 0; width: parent.width; height: root.compact ? 29px : Colors.classic ? 37px : 42px;
+                    TouchArea { Tooltip { text: @markdown("\{root.song-title}"); } }
                     title: root.song-title; font: root.compact ? 19px : Colors.classic ? 24px : 27px;
                 }
                 artist := Label {
                     x: 0px; width: parent.width; y: title.height; height: root.compact ? 21px : 25px;
+                    TouchArea { Tooltip { text: @markdown("\{root.artist}"); } }
                     text: root.artist; font-size: root.compact ? 13px : 16px; color: Colors.muted;
                 }
                 Label {
                     x: 0px; width: parent.width; y: artist.y + artist.height; height: 20px;
+                    if root.album != "": TouchArea { Tooltip { text: @markdown("\{root.album}"); } }
                     text: root.album; color: Colors.muted;
                 }
             }

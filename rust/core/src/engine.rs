@@ -252,7 +252,11 @@ impl Engine {
     fn sync_current(&mut self, audio: &mut Output) -> Result<()> {
         if let Some(current) = &self.state.current {
             if let Some(track) = self.db.get(current.id)? {
+                let album_changed = track.album != current.album;
                 self.state.current = Some(track);
+                if album_changed {
+                    self.load_artwork();
+                }
             } else if self.state.playback == Playback::Stopped {
                 self.stop(audio);
             }
@@ -271,7 +275,14 @@ impl Engine {
 
     fn load_artwork(&mut self) {
         if let Some(track) = &self.state.current {
-            (self.state.lyrics, self.state.cover) = media::artwork(Path::new(&track.path));
+            let art = media::artwork(Path::new(&track.path));
+            self.state.lyrics = Arc::new(art.lines);
+            self.state.cover = Some(Arc::new(art.cover));
+            self.state.album_label = [track.album.as_str(), art.date.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
         }
     }
 
@@ -331,6 +342,7 @@ impl Engine {
         s.duration_ms = 0;
         s.lyrics = Arc::default();
         s.cover = None;
+        s.album_label.clear();
     }
 
     fn reset_order(&mut self) -> Result<()> {

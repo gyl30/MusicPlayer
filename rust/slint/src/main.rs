@@ -135,7 +135,7 @@ impl View {
         let track = next.current.as_ref();
         ui.set_song_title(track.map_or("欢迎使用", |t| t.title.as_str()).into());
         ui.set_artist(next.artist_label().into());
-        ui.set_album(track.map_or("", |t| t.album.as_str()).into());
+        ui.set_album(next.album_label.as_str().into());
         ui.set_playing(next.playback == Playback::Playing);
         let transport = player_desktop::transport::Transport::from(&next);
         ui.set_mode(transport.mode.icon.into());

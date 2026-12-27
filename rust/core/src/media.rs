@@ -11,7 +11,6 @@ use std::{
     fs::File,
     io::{Cursor, Read},
     path::Path,
-    sync::Arc,
 };
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "m4a", "ogg", "mp4", "webm", "aac"];
@@ -134,11 +133,21 @@ fn folder_cover(path: &Path) -> Option<Vec<u8>> {
         .find_map(|(_, _, file)| read_small(&file, 16 * 1024 * 1024).and_then(|v| thumbnail(&v)))
 }
 
-pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
+pub struct Artwork {
+    pub lines: Vec<Line>,
+    pub cover: Vec<u8>,
+    pub date: String,
+}
+
+pub fn artwork(path: &Path) -> Artwork {
+    let mut date = String::new();
     let mut lines = external_lyrics(path);
     let mut cover = None;
     let available = path.is_file();
     if available && let Ok(input) = crate::av::Input::open(path) {
+        date = input
+            .tag(c"date")
+            .map_or_else(String::new, |s| display_text(&s));
         cover = input.cover().and_then(thumbnail);
         if lines.is_empty()
             && let Some(lyrics) = input.lyrics()
@@ -147,6 +156,11 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
         }
     } else if available && let Ok(file) = lofty::read_from_path(path) {
         for tag in file.tags() {
+            if date.is_empty()
+                && let Some(value) = tag.get_string(ItemKey::RecordingDate)
+            {
+                date = display_text(value);
+            }
             if lines.is_empty() {
                 for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics, ItemKey::Comment] {
                     if let Some(s) = tag.get_string(key).filter(|s| s.len() <= 1024 * 1024) {
@@ -162,14 +176,13 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
             }
         }
     }
-    (
-        Arc::new(lines),
-        Some(Arc::new(
-            cover
-                .or_else(|| folder_cover(path))
-                .unwrap_or_else(|| crate::cover::generate(&path.to_string_lossy())),
-        )),
-    )
+    Artwork {
+        lines,
+        cover: cover
+            .or_else(|| folder_cover(path))
+            .unwrap_or_else(|| crate::cover::generate(&path.to_string_lossy())),
+        date,
+    }
 }
 
 #[cfg(test)]
@@ -186,7 +199,7 @@ mod tests {
             for cut in 1..=2 {
                 let truncated = &text.as_bytes()[..text.len() - cut];
                 fs::write(audio.with_extension("LRC"), [bom, truncated].concat()).unwrap();
-                let (lines, _) = artwork(&audio);
+                let lines = artwork(&audio).lines;
                 assert_eq!(
                     lines
                         .iter()
@@ -208,8 +221,8 @@ mod tests {
                 .unwrap();
         };
         let pixel = || {
-            let (_, cover) = artwork(&audio);
-            image::load_from_memory(&cover.unwrap())
+            let cover = artwork(&audio).cover;
+            image::load_from_memory(&cover)
                 .unwrap()
                 .to_rgb8()
                 .get_pixel(0, 0)
@@ -266,7 +279,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let audio = dir.path().join("曲目.flac");
         tagged_audio(&audio, None);
-        let (lines, _) = artwork(&audio);
+        let lines = artwork(&audio).lines;
         assert_eq!(lines.first().map(|l| l.text.as_str()), Some("容器歌词"));
     }
 
@@ -280,14 +293,14 @@ mod tests {
             .save(&art)
             .unwrap();
         tagged_audio(&audio, Some(&art));
-        let (embedded, _) = artwork(&audio);
+        let embedded = artwork(&audio).lines;
         image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0]))
             .save(&art)
             .unwrap();
         fs::write(audio.with_extension("lrc"), "[00:01]外置歌词").unwrap();
-        let (lines, cover) = artwork(&audio);
+        let Artwork { lines, cover, .. } = artwork(&audio);
         assert_eq!(lines[0].text, "外置歌词");
-        let pixel = image::load_from_memory(&cover.unwrap()).unwrap().to_rgb8();
+        let pixel = image::load_from_memory(&cover).unwrap().to_rgb8();
         assert_eq!(pixel.get_pixel(0, 0).0, [0, 0, 255]);
         assert_eq!(embedded.first().map(|l| l.text.as_str()), Some("音轨歌词"));
     }

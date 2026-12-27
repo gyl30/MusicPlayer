@@ -10,7 +10,7 @@ use iced::{
     Center, Color, Element, Fill,
     advanced::text::Paragraph as _,
     border, color,
-    widget::{column, container, image, mouse_area, pin, row, space, stack, text},
+    widget::{column, container, image, mouse_area, pin, row, space, stack, text, tooltip},
 };
 use player_core::{Theme, clock};
 use player_desktop::library::Menu;
@@ -58,7 +58,7 @@ impl App {
         let track = s.current.as_ref();
         let title = track.map_or("欢迎使用", |t| &t.title);
         let artist = s.artist_label();
-        let album = track.map_or("", |t| &t.album);
+        let album = s.album_label.as_str();
         let title_size = if compact {
             19.
         } else if k.classic {
@@ -78,7 +78,7 @@ impl App {
             };
         let height = self.controls_height(compact);
         let y = height - if compact { 36. } else { 40. };
-        let title = marquee(
+        let title_view = marquee(
             title,
             title_size,
             width,
@@ -89,24 +89,32 @@ impl App {
             },
             self.title_start.elapsed().as_secs_f32(),
         );
-        let artist = text(artist)
+        let artist_view = text(artist)
             .size(if compact { 13 } else { 16 })
             .color(k.muted)
             .wrapping(text::Wrapping::None);
-        let album = text(album)
+        let album_view = text(album)
             .size(if compact { 12 } else { 13 })
             .color(k.muted)
             .wrapping(text::Wrapping::None);
         let meta = column![
-            title,
-            container(artist)
-                .center_y(if compact { 22 } else { 26 })
-                .clip(true)
-                .width(Fill),
-            container(album)
-                .center_y(if compact { 18 } else { 20 })
-                .clip(true)
-                .width(Fill)
+            detail(title_view, track.map_or("", |_| title)),
+            detail(
+                container(artist_view)
+                    .center_y(if compact { 22 } else { 26 })
+                    .clip(true)
+                    .width(Fill)
+                    .into(),
+                track.map_or("", |t| t.artist.as_str())
+            ),
+            detail(
+                container(album_view)
+                    .center_y(if compact { 18 } else { 20 })
+                    .clip(true)
+                    .width(Fill)
+                    .into(),
+                album
+            )
         ]
         .width(width);
         let position = self.seek.unwrap_or(s.position_ms as f64);
@@ -207,6 +215,21 @@ impl App {
         .align_y(Center)
         .into()
     }
+}
+
+fn detail<'a>(content: Element<'a, Message>, hint: &'a str) -> Element<'a, Message> {
+    if hint.is_empty() {
+        return content;
+    }
+    tooltip(
+        content,
+        text(hint).size(13),
+        tooltip::Position::FollowCursor,
+    )
+    .style(container::bordered_box)
+    .padding(5)
+    .delay(std::time::Duration::from_millis(600))
+    .into()
 }
 
 fn marquee(value: &str, size: f32, width: f32, color: Color, seconds: f32) -> Element<'_, Message> {

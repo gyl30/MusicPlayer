@@ -35,7 +35,7 @@ impl App {
         let right = w - k.margin - 6.;
         let title = track.map_or("欢迎使用", |t| &t.title);
         let artist = s.artist_label();
-        let album = track.map_or("", |t| &t.album);
+        let album = s.album_label.as_str();
         let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(area(
             left,
             top,
@@ -123,6 +123,27 @@ impl App {
             k.font(if compact { 12. } else { 13. }, false),
             k.muted,
         );
+
+        if let Some(track) = track {
+            let heights = if compact {
+                [27., 21., 18.]
+            } else if k.classic {
+                [37., 25., 20.]
+            } else {
+                [42., 25., 20.]
+            };
+            let mut y = top;
+            for (text, height) in [title, track.artist.as_str(), album]
+                .into_iter()
+                .zip(heights)
+            {
+                if !text.is_empty() {
+                    ui.allocate_rect(area(left, y, right - left, height), Sense::hover())
+                        .on_hover_text(text);
+                }
+                y += height;
+            }
+        }
 
         let progress_y = top
             + if compact {

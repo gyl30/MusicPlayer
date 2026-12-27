@@ -42,6 +42,8 @@ fn opus(path: &Path) {
                 "-metadata",
                 "album=清晨",
                 "-metadata",
+                "date=2024-03-16",
+                "-metadata",
                 "lyrics=[00:00.00]开始\n[00:04.00]下一行",
                 "-c:a",
                 "libopus"
@@ -73,11 +75,20 @@ fn opus_in_ogg_and_webm_supports_seek_and_restart() {
             s.playback == Playback::Playing && s.position_ms > 0
         });
         assert_eq!(playing.lyrics.len(), 2);
+        assert_eq!(playing.album_label, "清晨 · 2024-03-16");
+        assert_eq!(playing.current.as_ref().unwrap().album, "清晨");
         player.send(Command::Toggle);
         player.send(Command::Seek(4500));
         wait(&player, |s| {
             s.playback == Playback::Paused && s.position_ms == 4500 && s.line == Some(1)
         });
+        let db = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+        db.execute("UPDATE tracks SET album='' WHERE id=?", [track.id])
+            .unwrap();
+        let updated = wait(&player, |s| {
+            s.current.as_ref().is_some_and(|t| t.album.is_empty())
+        });
+        assert_eq!(updated.album_label, "2024-03-16");
         drop(player);
         let player = Player::open(dir.path(), "opus").unwrap();
         assert_eq!(player.snapshot().position_ms, 4500);

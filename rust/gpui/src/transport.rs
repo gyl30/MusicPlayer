@@ -1,6 +1,6 @@
 use crate::{
     SliderDrag, View,
-    widgets::{Palette, row, slider},
+    widgets::{Palette, Tooltip, row, slider},
 };
 use gpui::{prelude::*, *};
 use player_core::{Command, clock};
@@ -110,7 +110,15 @@ impl View {
         let current = state.current.as_ref();
         let title = current.map_or("欢迎使用", |t| &t.title);
         let artist = state.artist_label();
-        let album = current.map_or("", |t| &t.album);
+        let album = state.album_label.as_str();
+        let detail = |id: &'static str, text: &str| {
+            div()
+                .id(id)
+                .when(current.is_some() && !text.is_empty(), |d| {
+                    let tip = text.to_owned();
+                    d.tooltip(move |_, cx| cx.new(|_| Tooltip::Text(tip.clone(), p)).into())
+                })
+        };
         let title_size = if compact {
             19.
         } else if p.classic {
@@ -258,7 +266,7 @@ impl View {
             .right(px(16.))
             .overflow_hidden()
             .child(
-                div()
+                detail("track-title", title)
                     .relative()
                     .left(-offset)
                     .top(px(-1.))
@@ -276,7 +284,7 @@ impl View {
                     .child(title.to_owned()),
             )
             .child(
-                div()
+                detail("track-artist", artist)
                     .text_color(p.muted)
                     .text_size(px(if compact { 13. } else { 16. }))
                     .line_height(px(if compact { 21. } else { 25. }))
@@ -284,7 +292,7 @@ impl View {
                     .child(artist.to_owned()),
             )
             .child(
-                div()
+                detail("track-album", album)
                     .text_color(p.muted)
                     .text_size(px(13.))
                     .line_height(px(20.))

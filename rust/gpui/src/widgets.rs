@@ -134,6 +134,7 @@ pub fn row() -> Div {
 }
 
 pub enum Tooltip {
+    Text(String, Palette),
     Lyrics(gpui::WeakEntity<View>, Palette),
     Song(gpui::WeakEntity<View>, Palette, usize),
 }
@@ -144,6 +145,7 @@ impl Render for Tooltip {
             return div();
         }
         let (text, palette) = match self {
+            Self::Text(text, palette) => (text.clone(), *palette),
             Self::Lyrics(view, palette) => {
                 let Some(view) = view.upgrade() else {
                     return div();

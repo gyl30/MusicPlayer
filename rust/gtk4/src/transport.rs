@@ -279,9 +279,16 @@ pub fn mount(
             volume.set_tooltip_text(Some(&format!("{}%", state.volume)));
         }
         let current = state.current.as_ref();
-        title.set_label(current.map_or("欢迎使用", |t| &t.title));
-        artist.set_label(state.artist_label());
-        album.set_label(current.map_or("", |t| &t.album));
+        for (label, text) in [
+            (&title, current.map_or("欢迎使用", |t| t.title.as_str())),
+            (&artist, state.artist_label()),
+            (&album, state.album_label.as_str()),
+        ] {
+            if label.label() != text {
+                label.set_label(text);
+                label.set_tooltip_text((current.is_some() && !text.is_empty()).then_some(text));
+            }
+        }
         let new_cover = match (last.map(|s| &s.cover), &state.cover) {
             (Some(Some(a)), Some(b)) => !Arc::ptr_eq(a, b),
             (Some(None), None) => false,

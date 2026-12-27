@@ -105,6 +105,7 @@ pub struct Snapshot {
     pub grouping: Grouping,
     pub query: String,
     pub current: Option<Track>,
+    pub album_label: String,
     pub playing_list: Option<PlaylistId>,
     /// 当前曲目是否由用户主动切换。自然播放下一首时保留正在编辑的选区。
     pub manual_step: bool,

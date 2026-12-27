@@ -265,11 +265,14 @@ function render(frame) {
   }
   if (!previous || previous.current?.title !== current?.title) {
     $("title").textContent = current?.title || "欢迎使用";
+    $("title").title = current?.title || "";
     $("title").classList.remove("scroll");
     marquee();
   }
   $("artist").textContent = current ? current.artist.trim() || "未知歌手" : "本地音乐";
-  $("album").textContent = current?.album || "";
+  $("artist").title = current?.artist || "";
+  $("album").textContent = state.album_label;
+  $("album").title = state.album_label;
   if (frame.cover !== undefined || (frame.icons && !current)) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
