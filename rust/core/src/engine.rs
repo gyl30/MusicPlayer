@@ -230,7 +230,7 @@ impl Engine {
             self.state.line = self
                 .state
                 .lyrics
-                .partition_point(|l| l.ms <= self.state.position_ms)
+                .partition_point(|l| l.ms <= self.state.position_ms.saturating_add(250))
                 .checked_sub(1);
             *output.write().unwrap() = self.state.clone();
             let _ = notify.try_send(());

@@ -314,6 +314,13 @@ fn play_pause_seek_and_restore() {
         s.playback == Playback::Playing && s.position_ms > 0
     });
     player.send(Toggle);
+    for (position, line) in [(3749, 0), (3750, 1), (3600, 0)] {
+        player.send(Seek(position));
+        let paused = until(&player, |s| {
+            s.playback == Playback::Paused && s.position_ms == position
+        });
+        assert_eq!(paused.line, Some(line), "暂停跳到 {position} 毫秒");
+    }
     player.send(Seek(5100));
     until(&player, |s| {
         s.playback == Playback::Paused && s.position_ms == 5100 && s.line == Some(1)
