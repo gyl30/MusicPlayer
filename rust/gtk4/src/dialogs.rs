@@ -3,7 +3,12 @@ use gtk::{ResponseType, gio, glib, prelude::*};
 use player_core::{Command, Player, PlaylistId, TrackId};
 use player_desktop::library::{Choice, Entries, Library, Menu};
 
-pub fn pick(window: &gtk::ApplicationWindow, player: &Player, folder: bool) {
+fn pick(
+    window: &gtk::ApplicationWindow,
+    player: &Player,
+    source: Option<PlaylistId>,
+    folder: bool,
+) {
     let action = if folder {
         gtk::FileChooserAction::SelectFolder
     } else {
@@ -25,7 +30,7 @@ pub fn pick(window: &gtk::ApplicationWindow, player: &Player, folder: bool) {
                 .iter::<gio::File>()
                 .filter_map(|file| file.ok()?.path())
                 .collect();
-            player.send(Command::Import(files));
+            player.send(Command::ImportTo(source, files));
         }
         chooser.destroy();
     });
@@ -39,7 +44,7 @@ fn inherit_theme(parent: &gtk::ApplicationWindow, widget: &impl IsA<gtk::Widget>
     }
 }
 
-fn ask(
+pub(super) fn ask(
     parent: &gtk::ApplicationWindow,
     title: &str,
     value: Option<&str>,
@@ -282,16 +287,11 @@ impl Actions<'_> {
                 .active_id()
                 .and_then(|id| id.parse().ok())
                 .or(source);
-            if source != player.snapshot().playlist
-                && matches!(choice, Choice::Files | Choice::Folder)
-            {
-                player.send(Command::Open(source));
-            }
             match choice.clone() {
                 Choice::Submenu(_) | Choice::Separator | Choice::Disabled => unreachable!(),
                 Choice::Send(command) => player.send(command),
-                Choice::Files => pick(&parent, &player, false),
-                Choice::Folder => pick(&parent, &player, true),
+                Choice::Files => pick(&parent, &player, source, false),
+                Choice::Folder => pick(&parent, &player, source, true),
                 Choice::Edit(id) => {
                     let state = player.snapshot();
                     let old = state

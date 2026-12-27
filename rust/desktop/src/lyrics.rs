@@ -9,6 +9,91 @@ use std::{
 
 pub const HOLD: Duration = Duration::from_secs(3);
 
+/// 仅记住展开时增加的宽度和左移量，收起时保留用户后续的移动和缩放。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Expansion {
+    pub growth: f32,
+    shift: f32,
+}
+
+impl Expansion {
+    /// GTK4、GPUI 不能直接设置窗口位置。X11 可用时通过原生窗口操作。
+    #[cfg(target_os = "linux")]
+    pub fn resize_x11(
+        &mut self,
+        open: bool,
+        width: f32,
+        screen: Range<f32>,
+        xid: Option<u32>,
+        scale: f32,
+    ) -> f32 {
+        use x11rb::{
+            connection::Connection,
+            protocol::xproto::{ConfigureWindowAux, ConnectionExt},
+        };
+        let position = xid.and_then(|id| {
+            let (conn, screen) = x11rb::connect(None).ok()?;
+            let root = conn.setup().roots[screen].root;
+            let pos = conn
+                .translate_coordinates(id, root, 0, 0)
+                .ok()?
+                .reply()
+                .ok()?;
+            pos.same_screen
+                .then_some((conn, id, f32::from(pos.dst_x) / scale))
+        });
+        let x = position.as_ref().map(|(_, _, x)| *x);
+        let (target, moved) = self.resize(open, width, x, screen);
+        if let (Some((conn, id, _)), Some(x)) = (position, moved) {
+            let config = ConfigureWindowAux::new().x((x * scale).round() as i32);
+            if conn
+                .configure_window(id, &config)
+                .ok()
+                .and_then(|cookie| cookie.check().ok())
+                .is_none()
+            {
+                self.shift = 0.;
+            }
+        }
+        target
+    }
+
+    /// 输入和输出均为逻辑像素。窗口系统不提供坐标时只调整宽度。
+    pub fn resize(
+        &mut self,
+        open: bool,
+        width: f32,
+        x: Option<f32>,
+        screen: Range<f32>,
+    ) -> (f32, Option<f32>) {
+        if !open {
+            let previous = std::mem::take(self);
+            return if width >= 700. {
+                (
+                    width - previous.growth,
+                    x.filter(|_| previous.shift > 0.)
+                        .map(|x| x + previous.shift),
+                )
+            } else {
+                (width, None)
+            };
+        }
+        let available = screen.end - screen.start;
+        if available < 700. || self.growth > 0. || self.shift > 0. {
+            return (width, None);
+        }
+        self.growth = (available - width).clamp(0., 360.);
+        let target = width + self.growth;
+        if let Some(x) = x.filter(|x| screen.contains(x)) {
+            self.shift = (x + target - screen.end).clamp(0., x - screen.start);
+            if self.shift > 0. {
+                return (target, Some(x - self.shift));
+            }
+        }
+        (target, None)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     pub top: f32,
@@ -250,6 +335,34 @@ impl Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expansion_preserves_user_changes_and_respects_each_monitor() {
+        let mut panel = Expansion::default();
+        for left in [-1600., 0., 1920.] {
+            let screen = left..left + 1300.;
+            for offset in 0..=760 {
+                let x = left + offset as f32;
+                let (width, moved) = panel.resize(true, 540., Some(x), screen.clone());
+                let expanded_x = moved.unwrap_or(x);
+                assert_eq!(expanded_x, x.min(screen.end - 900.));
+                let (width, restored) =
+                    panel.resize(false, width + 40., Some(expanded_x - 10.), screen.clone());
+                assert_eq!(width, 580.);
+                assert_eq!(restored.unwrap_or(expanded_x - 10.), x - 10.);
+            }
+        }
+        assert_eq!(
+            panel.resize(true, 540., Some(120.), 0.0..699.),
+            (540., None)
+        );
+        assert_eq!(
+            panel.resize(true, 540., Some(120.), 0.0..700.),
+            (700., Some(0.))
+        );
+        assert_eq!(panel.resize(false, 699., Some(0.), 0.0..700.), (699., None));
+        assert_eq!(panel.resize(true, 540., None, 0.0..1300.), (900., None));
+    }
 
     fn lyrics(lines: &[&str]) -> Snapshot {
         Snapshot {

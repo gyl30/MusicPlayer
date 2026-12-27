@@ -34,6 +34,16 @@ def check(executable, playback):
         def Get(self, _interface, _name):
             return dbus.Boolean(True)
 
+    class Notifications(dbus.service.Object):
+        @dbus.service.method("org.freedesktop.Notifications", in_signature="susssasa{sv}i", out_signature="u")
+        def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
+            messages.append((str(summary), str(body)))
+            return len(messages)
+
+    messages = []
+    notifications = Notifications(dbus.service.BusName("org.freedesktop.Notifications", bus),
+                                  "/org/freedesktop/Notifications")
+    watcher = None
     screen = display.Display()
     root = profile_root()
     song = root / "测试 音频.wav"
@@ -48,6 +58,14 @@ def check(executable, playback):
 
     def visible():
         return visible_player(screen)
+
+    def received_hint():
+        return bool(messages)
+
+    def lyrics_and_selection(window):
+        from check_ui_layout import capture
+        frame = capture(window)
+        return frame.width == 900 and frame.getpixel((30, 330)) != frame.getpixel((30, 370))
 
     def imported():
         if not database.exists():
@@ -94,10 +112,12 @@ def check(executable, playback):
         xdo("windowsize", window.id, "600", "760")
         time.sleep(0.4)
 
-    for with_tray in ((False,) if playback else (False, True)):
+    expected_messages = []
+    for with_tray in ((False,) if playback else (False, True, True)):
         if with_tray:
-            name = dbus.service.BusName(interface, bus)
-            watcher = Watcher(name, "/StatusNotifierWatcher")
+            if watcher is None:
+                watcher = Watcher(dbus.service.BusName(interface, bus), "/StatusNotifierWatcher")
+            watcher.item = None
         profile = root / ("tray" if with_tray else "plain")
         database = profile / "library.sqlite3"
         process = subprocess.Popen([executable, *map(str, songs)],
@@ -109,18 +129,35 @@ def check(executable, playback):
                 exercise(window)
             if with_tray:
                 wait(lambda: watcher.item)
+            check_view = with_tray and Path(executable).name == "musicplayer-gpui"
+            if check_view:
+                from check_ui_layout import click
+                xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
+                click(22, 290)
+                click(120, 330)
+                click(474, 246)
+                wait(lambda: lyrics_and_selection(window))
+            assert messages == expected_messages, messages
             close_player(screen, window)
             if with_tray:
                 wait(lambda: not visible())
+                wait(received_hint)
+                expected_messages = [("MusicPlayer 仍在运行", "窗口已隐藏到系统托盘，可从托盘图标重新打开或退出。")]
                 item = bus.get_object(watcher.item, "/StatusNotifierItem")
                 item.Activate(0, 0, dbus_interface="org.kde.StatusNotifierItem")
-                wait(visible)
+                restored = wait(visible)
+                if check_view:
+                    wait(lambda: lyrics_and_selection(restored))
                 menu = dbus.Interface(bus.get_object(watcher.item, "/MenuBar"), "com.canonical.dbusmenu")
                 _, layout = menu.GetLayout(0, 1, dbus.Array([], signature="s"))
                 quit_id = next(row[0] for row in layout[2] if row[1].get("label") == "退出")
                 menu.Event(quit_id, "clicked", dbus.Int32(0), 0)
             if process.wait(timeout=8) != 0:
                 raise RuntimeError(f"播放器退出异常 {process.returncode}")
+            loop = GLib.MainContext.default()
+            while loop.pending():
+                loop.iteration(False)
+            assert messages == expected_messages, messages
             with sqlite3.connect(database) as connection:
                 session = connection.execute("SELECT state FROM sessions").fetchone()
                 if not session:
@@ -150,6 +187,7 @@ def check(executable, playback):
             if process.poll() is None:
                 process.kill()
                 process.wait()
+    notifications.remove_from_connection()
     screen.close()
     print(f"{Path(executable).name} 通过", flush=True)
 

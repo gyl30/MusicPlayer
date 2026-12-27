@@ -65,6 +65,7 @@ export component PlayerWindow inherits Window {
     in-out property <[MenuItem]> options;
     in property <bool> in-submenu;
     in property <bool> compact-menu;
+    in property <bool> cleanup-menu;
     in property <int> menu-height;
     callback next-option(int, bool) -> int;
     pure callback lyric-button(bool, bool) -> LyricButton;
@@ -90,6 +91,12 @@ export component PlayerWindow inherits Window {
         keys.focus();
         root.reveal(index);
     }
+    public pure function song-at(x: float, y: float) -> int {
+        let dx = x * 1px - page.x - body.x - songs.x;
+        let dy = y * 1px - page.y - body.y - songs.y;
+        if !body.visible || dx < 0px || dx >= songs.width || dy < 0px || dy >= songs.height { return -1; }
+        return floor((dy - songs.content-y) / body.row-size);
+    }
     public function reveal(index: int) {
         if index < 0 { return; }
         if index * body.row-size + songs.content-y < 0px {
@@ -100,6 +107,7 @@ export component PlayerWindow inherits Window {
     }
     callback set-volume(float);
     callback seek(float);
+    pure callback preview-time(float) -> string;
     callback window-action(string);
     pure callback drag-data(int) -> data-transfer;
     callback reorder(data-transfer, int, bool);
@@ -231,13 +239,14 @@ export component PlayerWindow inherits Window {
                 height: 22px;
                 start := Label {
                     x: 0; y: root.compact ? 20px : 0px; height: 22px; width: self.preferred-width;
-                    color: Colors.muted; text: root.elapsed;
+                    color: Colors.muted;
+                    text: progress-meter.dragging ? root.preview-time(progress-meter.preview) : root.elapsed;
                 }
                 end := Label {
                     x: parent.width - self.width; y: start.y; height: 22px; width: self.preferred-width;
                     text: root.duration; color: Colors.muted;
                 }
-                Meter {
+                progress-meter := Meter {
                     x: root.compact ? 0px : start.width + 8px;
                     width: root.compact ? parent.width : end.x - self.x - 8px;
                     seek: true; value: root.progress;
@@ -479,7 +488,8 @@ export component PlayerWindow inherits Window {
     if root.options.length > 0: Rectangle {
         TouchArea {pointer-event(e) => {if e.kind == PointerEventKind.down {root.options = [];}}}
         Rectangle {
-            width: root.compact-menu ? 130px : 208px; height: min(root.height - 10px, root.menu-height * 1px + 10px + self.header);
+            width: root.cleanup-menu ? min(410px, root.width - 10px) : root.compact-menu ? 130px : 208px;
+            height: min(root.height - 10px, root.menu-height * 1px + 10px + self.header);
             property <length> header: root.in-submenu ? 32px : 0px;
             x: clamp(root.menu-x,5px,root.width - self.width - 5px);
             y: clamp(root.menu-y,5px,root.height - self.height - 5px);

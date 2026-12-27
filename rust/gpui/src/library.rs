@@ -43,10 +43,12 @@ impl View {
         let command = match choice {
             Choice::Disabled | Choice::Separator | Choice::Submenu(_) => None,
             Choice::Send(c) => Some(c),
-            Choice::Files => rfd::FileDialog::new().pick_files().map(Command::Import),
+            Choice::Files => rfd::FileDialog::new()
+                .pick_files()
+                .map(|paths| Command::ImportTo(self.library.source(), paths)),
             Choice::Folder => rfd::FileDialog::new()
                 .pick_folder()
-                .map(|p| Command::Import(vec![p])),
+                .map(|p| Command::ImportTo(self.library.source(), vec![p])),
             Choice::Edit(id) => {
                 self.start_edit(id.map_or(Purpose::Create, Purpose::Rename), window, cx);
                 None
@@ -57,9 +59,6 @@ impl View {
             }
         };
         if let Some(c) = command {
-            if matches!(c, Command::Import(_)) {
-                self.open_source();
-            }
             self.player.send(c);
         }
     }
@@ -102,7 +101,11 @@ impl View {
             .sum::<f32>()
             + if submenu { 42. } else { 10. })
         .min(size.height - px(12.));
-        let width = px(if song_menu { 130. } else { 208. });
+        let width = match self.menu.as_slice() {
+            [(_, Choice::Send(Command::ConfirmCleanup(_)))] => px(410.).min(size.width - px(12.)),
+            _ if song_menu => px(130.),
+            _ => px(208.),
+        };
         let border = px(if p.xp { 3. } else { 1. });
         let pos = self.menu_origin - point(border, border);
         div()
@@ -629,14 +632,31 @@ impl View {
                                         cx.new(|_| drag.clone())
                                     });
                                 }
-                                if item.list.is_some() {
-                                    line = line.on_drop(cx.listener(
-                                        move |s, drag: &TrackDrag, _, _| {
-                                            if let Some(cmd) = s.library.reorder(drag.0, i, false) {
-                                                s.player.send(cmd)
-                                            }
-                                        },
-                                    ));
+                                if let Some(id) = item.list {
+                                    line = line
+                                        .on_drop(cx.listener(
+                                            move |s, paths: &ExternalPaths, _, _| {
+                                                player_desktop::drop_files::import(
+                                                    &s.player,
+                                                    Some(id),
+                                                    paths.paths().to_vec(),
+                                                );
+                                            },
+                                        ))
+                                        .on_drop(cx.listener(
+                                            move |s, drag: &TrackDrag, window, _| {
+                                                let scroll = &s.songs.0.borrow().base_handle;
+                                                let center = scroll.bounds().top()
+                                                    + scroll.offset().y
+                                                    + px((i as f32 + 0.5) * height);
+                                                let after = window.mouse_position().y > center;
+                                                if let Some(cmd) =
+                                                    s.library.reorder(drag.0, i, after)
+                                                {
+                                                    s.player.send(cmd)
+                                                }
+                                            },
+                                        ));
                                 }
                                 line
                             })

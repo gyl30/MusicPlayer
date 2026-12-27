@@ -1,5 +1,5 @@
 use crate::{
-    View,
+    SliderDrag, View,
     widgets::{Palette, row, slider},
 };
 use gpui::{prelude::*, *};
@@ -145,13 +145,11 @@ impl View {
                         .object_fit(ObjectFit::Cover),
                 )
             });
-        let progress = slider(
-            "seek",
-            p,
-            state.position_ms as f32 / duration.max(1) as f32,
-            move |v| Command::Seek((v * duration as f32) as u64),
-            cx,
-        );
+        let elapsed = match self.dragging {
+            Some(SliderDrag::Seek(ms)) => ms,
+            _ => state.position_ms,
+        };
+        let progress = slider("seek", p, elapsed as f32 / duration.max(1) as f32, cx);
         let timeline = row()
             .absolute()
             .left(left)
@@ -167,7 +165,7 @@ impl View {
             .text_color(p.muted)
             .text_size(px(13.))
             .when(compact, |d| d.flex_col().gap_0().line_height(px(18.)))
-            .when(!compact, |d| d.child(clock(state.position_ms)))
+            .when(!compact, |d| d.child(clock(elapsed)))
             .child(
                 div()
                     .when(!compact, |d| d.flex_1())
@@ -177,7 +175,7 @@ impl View {
             .child(
                 row()
                     .when(compact, |d| {
-                        d.w_full().justify_between().child(clock(state.position_ms))
+                        d.w_full().justify_between().child(clock(elapsed))
                     })
                     .child(if duration == 0 {
                         "--:--".to_owned()
@@ -233,7 +231,6 @@ impl View {
                 "volume",
                 p,
                 state.volume as f32 / 100.,
-                |v| Command::Volume((v * 100.) as u8),
                 cx,
             )));
         let title_width = title

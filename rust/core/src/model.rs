@@ -44,6 +44,7 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub path: String,
+    pub unavailable: bool,
     pub duration_ms: u64,
 }
 impl Track {
@@ -72,8 +73,28 @@ pub struct Line {
     pub text: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CleanupScope {
+    Playlists,
+    Library,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CleanupPreview {
+    pub id: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Transfer {
+    pub destination: PlaylistId,
+    pub ids: Vec<TrackId>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
+    pub transfer: Option<Arc<Transfer>>,
+    pub cleanup: Option<CleanupPreview>,
     pub tree: Arc<Vec<Branch>>,
     pub window_size: (u32, u32, bool),
     pub tracks: TrackList,
@@ -100,6 +121,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn new_transfer(&self, old: &Self) -> Option<&Transfer> {
+        let transfer = self.transfer.as_ref()?;
+        (self.playlist.is_some()
+            && !old
+                .transfer
+                .as_ref()
+                .is_some_and(|prev| Arc::ptr_eq(prev, transfer)))
+        .then_some(transfer)
+    }
+
     pub fn stepped_in_playlist(&self, old: &Self) -> bool {
         self.manual_step
             && self.playlist.is_some()
@@ -121,6 +152,7 @@ impl Snapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Command {
     Import(Vec<PathBuf>),
+    ImportTo(Option<PlaylistId>, Vec<PathBuf>),
     Play(TrackId),
     PlayIn(PlaylistId, TrackId),
     SetMode(Mode),
@@ -150,7 +182,8 @@ pub enum Command {
         before: Option<TrackId>,
     },
     Sort(PlaylistId),
-    Cleanup,
+    PreviewCleanup(CleanupScope),
+    ConfirmCleanup(u64),
     Rescan(Vec<TrackId>),
     RescanLibrary,
 }

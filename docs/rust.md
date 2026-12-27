@@ -24,7 +24,8 @@ sudo apt-get install build-essential pkg-config libasound2-dev fonts-noto-cjk
 | `musicplayer-tauri` | `libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev`，前端是本地静态文件，无需 Node.js |
 
 使用 rfd 的界面在 Linux 通过桌面门户打开文件选择器，桌面会话需要运行
-`xdg-desktop-portal` 和对应后端。没有系统托盘时，关闭窗口会退出程序。
+`xdg-desktop-portal` 和对应后端。有系统托盘时，关闭窗口会隐藏播放器，
+首次隐藏时会发送桌面通知。没有系统托盘时，关闭窗口会退出程序。
 
 ## 构建与运行
 
@@ -46,12 +47,13 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 
 | 操作 | 方法 |
 | --- | --- |
-| 导入 | 选择「音乐库」或目标歌单，用加号选文件或文件夹，也可以拖入窗口 |
+| 导入 | 选择「音乐库」或目标歌单，用加号选文件或文件夹。把文件拖到歌单名或其中的歌曲上可指定目标歌单 |
 | 查找 | 按 Ctrl+F 打开搜索，再按一次全选搜索词。按回车选中首条匹配歌曲，再按回车播放。按 Esc 退出搜索 |
 | 列表导航 | 列表获焦后按 Home 或 End 跳到首行或末行，按住 Shift 可从原位置连续选择。在歌单首曲按 ↑ 可回到标题，按回车展开或折叠 |
 | 管理歌单 | 在歌单页右键新建，在歌单名上右键排序、重命名或删除。至少保留一个歌单 |
-| 管理歌曲 | 展开歌单，拖动排序，右键复制或移动到其他歌单。在音乐库右键可按歌手、专辑分组 |
-| 播放 | 双击歌曲或按空格播放，空格暂停或继续。左右键跳转 5 秒，Ctrl 加左右键切歌 |
+| 管理歌曲 | 展开歌单，拖到歌曲的上半行或下半行可插到它之前或之后，右键复制或移动到其他歌单。在音乐库右键可按歌手、专辑分组 |
+| 清理失效文件 | 右键选择清理并核对数量。歌单页只移除所有歌单里的失效关联，音乐库页同时删除对应的曲库记录 |
+| 播放 | 双击歌曲或按空格播放，空格暂停或继续。左右键跳转 5 秒，Ctrl 加左右键切歌。拖动进度条时预览时间，松开后跳转 |
 | 歌词 | 点击图标开关面板，无歌词时显示空状态。长句按面板宽度换行，点击整句内任意一行跳转。手动滚动后停留 3 秒再回到当前行 |
 | 音量 | 点击扬声器静音或恢复。音量条获焦时方向键每次调整 5%，Home 和 End 分别调至 0% 和 100% |
 
@@ -60,7 +62,9 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 宽窗口会保留歌词侧栏。各界面分别记住上一次非零音量。
 列表宽度小于 460 像素时行高缩至 34 像素，达到 800 像素时分列显示歌名、歌手和专辑。
 窗口管理器、字体和渲染后端会影响具体显示效果。各端的扩展菜单项、滚动条、抗锯齿、
-背景渐变和经典主题控件与 Qt 仍有差异。GPUI 从托盘恢复时会重建窗口，临时选择可能清空。
+背景渐变和经典主题控件与 Qt 仍有差异。
+在 X11 下展开歌词时，若窗口右侧空间不足，播放器会向左移动，收起时还原。
+其他窗口系统可能限制客户端移动窗口或获取文件拖放位置。
 
 ## 数据和播放
 
@@ -71,7 +75,8 @@ Tauri 的静态页面通过本地命令接收状态变化。
 
 - Linux 默认数据库通常位于 `~/.local/share/musicplayerrust/library.sqlite3`。
   用环境变量 `MUSICPLAYER_DATA_DIR` 指定其他目录。C++ 版继续使用自己的数据库。
-- 六个 Rust 目标共享歌曲和歌单。移除歌单曲目保留曲库记录，从音乐库删除会同步移除
+- 六个 Rust 目标共享歌曲、歌单和播放次数。首次打开旧数据库时会自动补充播放次数字段。
+  移除歌单曲目保留曲库记录，从音乐库删除会同步移除
   所有歌单中的对应记录。这些操作都保留磁盘上的音频文件。
 - 各目标按可执行文件名分别保存窗口大小、主题、音量、播放模式、当前歌曲和进度。
   启动时恢复上次位置，等待用户开始播放。点击停止会清空当前歌曲和播放位置。
@@ -98,13 +103,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 每个用例都创建临时曲库。可以传入一个或多个已构建的可执行文件，省略时检查全部调试目标。
 
 ```sh
-sudo apt-get install ffmpeg xvfb xauth dbus-daemon python3-dbus python3-gi python3-xlib python3-pil xdotool xclip
+sudo apt-get install ffmpeg xvfb xauth dbus-daemon python3-dbus python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil xdotool xclip
 cargo build --workspace --locked
 /usr/bin/python3 tests/check_rust_ui.py
 /usr/bin/python3 tests/check_rust_ui.py --playback
 /usr/bin/python3 tests/check_rust_ui.py --playback target/debug/musicplayer-iced
 /usr/bin/python3 tests/check_ui_layout.py --qt build-release/MusicPlayer
 /usr/bin/python3 tests/check_ui_layout.py --lyrics --ui egui --ui iced
+/usr/bin/python3 tests/check_ui_drag.py
 /usr/bin/python3 tests/check_ui_interaction.py --qt build-release/MusicPlayer
 /usr/bin/python3 tests/check_ui_parity.py --qt build-release/MusicPlayer --output /tmp/musicplayer-parity
 /usr/bin/python3 tests/check_ui_responsive.py --qt build-release/MusicPlayer --output /tmp/musicplayer-responsive
@@ -129,14 +135,18 @@ GTK4 另测在首帧显示时立即点击静音，退出后核对保存的音量
 在歌单和音乐库中，先选第六首，再搜索并按回车，检查 Shift+↓ 是否只选中前两首。
 另测输入最后一个字符后立即按回车，检查选中行和第二次回车播放的曲目。
 GPUI 还会通过 xclip 检查复制、剪切和无选区时的剪贴板内容。
-六个 Rust 版本还会重复触发空歌单提示，
+六个 Rust 版本还检查拖动进度条期间和松手后的实际保存位置、取消和确认清理后的曲库与歌单。
+测试会重复触发空歌单提示，
 并从第二个 SQLite 连接删除待确认的源歌单。测试在会话记录已切到音乐库后才确认，
 退出后检查两首曲目和备份歌单的内容。GTK4 另测先删歌单再按 Delete，旧选区应失效。
+
+`check_ui_drag.py` 用 GTK 3 创建外部拖放源，把文件拖到第二个歌单，再对第一个歌单
+执行两次换序。每次拖放后都检查 SQLite 中的歌曲归属和顺序。
 
 `check_ui_parity.py` 用 FFmpeg 生成带标签的静音 FLAC，所有界面读取同一路径以便比较默认封面。
 它保存四个主题、右键菜单和歌词面板的截图，检查搜索前后的选区、经典主题选中时长、
 音量按键和滚轮、暂停时的歌词位移与回中，以及无歌词面板。Rust 版本还会创建第二个歌单，
-通过菜单复制和移动两首不同的歌曲，核对源歌单与目标歌单的实际内容。
+通过菜单复制和移动两首不同的歌曲，核对源歌单与目标歌单的实际内容和目标选区。
 可重复传入 `--ui` 选择前端，用 `--bin-dir` 指定 Rust 程序目录。
 
 `check_ui_responsive.py` 在 1 倍缩放下从 340×400 到 960×720 回放 18 个场景。

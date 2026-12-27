@@ -216,8 +216,7 @@ impl App {
             picker.pick_files()
         };
         if let Some(files) = files {
-            self.player.send(Command::Open(list));
-            self.player.send(Command::Import(files));
+            self.player.send(Command::ImportTo(list, files));
         }
     }
 
@@ -314,7 +313,14 @@ impl App {
         });
     }
 
-    pub fn library(&mut self, ui: &mut Ui, s: &Snapshot, k: Skin) {
+    pub fn library(
+        &mut self,
+        ui: &mut Ui,
+        s: &Snapshot,
+        k: Skin,
+        drop_point: Option<egui::Pos2>,
+    ) -> Option<usize> {
+        let mut target = None;
         let width = ui.max_rect().width();
         let bounds = k.panel(ui);
         let count = self.library.rows.len();
@@ -341,6 +347,9 @@ impl App {
                         vec2(ui.available_width(), height),
                         Sense::click_and_drag(),
                     );
+                    if drop_point.is_some_and(|p| r.contains(p) && ui.clip_rect().contains(p)) {
+                        target = Some(i);
+                    }
                     let selected = self.library.selected(i);
                     paint_row(ui, &hit, k, row, s, selected, width);
                     if hit.has_focus() {
@@ -412,11 +421,12 @@ impl App {
         if let Some(i) = toggle {
             self.library.toggle(i, s);
         }
+        let end = bounds.top() + body.content_size.y;
         let blank = area(
             bounds.left(),
-            body.inner_rect.bottom(),
+            end,
             bounds.width(),
-            (bounds.bottom() - body.inner_rect.bottom()).max(0.),
+            (bounds.bottom() - end).max(0.),
         );
         let blank = ui.interact(blank, ui.id().with("blank"), Sense::CLICK);
         self.context_menu(&blank, s, None);
@@ -443,7 +453,7 @@ impl App {
                 k.muted,
             );
             if !hint.button {
-                return;
+                return target;
             }
             let hit = ui.put(
                 area(bounds.center().x - 37., y + 21., 74., 36.),
@@ -455,6 +465,7 @@ impl App {
                 self.close_search(ui.ctx());
             }
         }
+        target
     }
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &mut self.dialog else {

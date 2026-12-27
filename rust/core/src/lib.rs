@@ -43,13 +43,17 @@ impl Drop for Client {
 }
 
 impl Player {
-    pub fn new() -> Result<Self> {
-        let dir = std::env::var_os("MUSICPLAYER_DATA_DIR")
+    pub fn data_dir() -> Result<PathBuf> {
+        std::env::var_os("MUSICPLAYER_DATA_DIR")
             .map(PathBuf::from)
             .or_else(|| {
                 ProjectDirs::from("", "", "MusicPlayerRust").map(|p| p.data_local_dir().to_owned())
             })
-            .context("无法定位数据目录")?;
+            .context("无法定位数据目录")
+    }
+
+    pub fn new() -> Result<Self> {
+        let dir = Self::data_dir()?;
         let mut args = std::env::args_os();
         let executable = PathBuf::from(args.next().unwrap_or_default());
         let ui = executable

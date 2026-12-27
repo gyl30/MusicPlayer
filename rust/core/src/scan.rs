@@ -22,6 +22,7 @@ pub struct Batch {
     pub refresh: bool,
     pub finished: bool,
     pub failed: usize,
+    pub duplicates: usize,
 }
 
 pub struct Scanner {
@@ -93,6 +94,7 @@ fn scan(
         refresh: request.refresh,
         finished: false,
         failed: 0,
+        duplicates: 0,
     };
     for path in request.paths {
         for entry in WalkDir::new(path).sort_by_file_name() {
@@ -108,6 +110,7 @@ fn scan(
             }
             match media::inspect(entry.path()) {
                 Ok(track) if seen.insert(track.path.clone()) => batch.tracks.push(track),
+                Ok(_) if request.list.is_some() && !request.refresh => batch.duplicates += 1,
                 Ok(_) => continue,
                 Err(_) => batch.failed += 1,
             }
@@ -119,6 +122,7 @@ fn scan(
                     refresh: request.refresh,
                     finished: false,
                     failed: 0,
+                    duplicates: 0,
                 };
             }
         }

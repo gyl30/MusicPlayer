@@ -1,4 +1,4 @@
-use crate::View;
+use crate::{SliderDrag, View};
 use gpui::{
     Bounds, Context, Div, Hsla, Image, ImageFormat, MouseButton, Pixels, Render, Stateful, Window,
     canvas, div, img, prelude::*, px, relative, rgb, white,
@@ -165,22 +165,26 @@ pub fn gradient(angle: f32, a: u32, b: u32) -> gpui::Background {
     )
 }
 
-pub fn slider(
-    id: &'static str,
-    p: Palette,
-    value: f32,
-    on_change: impl Fn(f32) -> Command + 'static,
-    cx: &Context<View>,
-) -> Stateful<Div> {
+pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> Stateful<Div> {
     let geometry = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let target = geometry.clone();
     let seek = id == "seek";
     let position = relative(value.clamp(0., 1.));
-    let send = move |s: &View, x: Pixels| {
+    let send = move |s: &mut View, x: Pixels, cx: &mut Context<View>| {
         let bounds = target.get();
         if bounds.size.width > px(0.) {
-            let percent = (x - bounds.left()) / bounds.size.width;
-            s.player.send(on_change(percent.clamp(0., 1.)));
+            let value = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+            if seek {
+                if s.state.duration_ms > 0 {
+                    s.dragging = Some(SliderDrag::Seek(
+                        (value * s.state.duration_ms as f32) as u64,
+                    ));
+                    cx.notify();
+                }
+            } else {
+                s.dragging = Some(SliderDrag::Volume);
+                s.player.send(Command::Volume((value * 100.) as u8));
+            }
         }
     };
     let drag = Rc::new(send);
@@ -298,19 +302,23 @@ pub fn slider(
                     }
                 }))
         })
-        .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, _| {
-            if e.pressed_button == Some(MouseButton::Left) && s.dragging == Some(id) {
-                drag(s, e.position.x)
+        .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
+            if e.pressed_button == Some(MouseButton::Left)
+                && matches!(
+                    (s.dragging, seek),
+                    (Some(SliderDrag::Seek(_)), true) | (Some(SliderDrag::Volume), false)
+                )
+            {
+                drag(s, e.position.x, cx)
             }
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |s, e: &gpui::MouseDownEvent, _, _| {
+            cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| {
                 if !seek && s.searching {
                     s.editing = false;
                 }
-                s.dragging = Some(id);
-                click(s, e.position.x)
+                click(s, e.position.x, cx)
             }),
         )
 }

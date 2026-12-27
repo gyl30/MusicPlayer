@@ -106,7 +106,7 @@ pub fn mount(
     right.add_css_class("lyric-panel");
     let mut beside = true;
     let mut show_lyrics = false;
-    let mut growth = 0;
+    let mut expansion = player_desktop::lyrics::Expansion::default();
     #[cfg(target_os = "linux")]
     let mut last_request = None;
     move |window, state, last| {
@@ -115,21 +115,30 @@ pub fn mount(
             show_lyrics = lyrics_toggle.is_active();
             if !window.is_maximized() && !window.is_fullscreen() {
                 let width = window.width();
-                let target = if show_lyrics {
-                    let space = window
+                let monitor = window
+                    .surface()
+                    .and_then(|s| s.display().monitor_at_surface(&s));
+                let screen = monitor.map_or(0.0..0.0, |m| {
+                    let rect = m.geometry();
+                    rect.x() as f32..(rect.x() + rect.width()) as f32
+                });
+                #[cfg(target_os = "linux")]
+                let target = {
+                    let xid = window
                         .surface()
-                        .and_then(|s| s.display().monitor_at_surface(&s))
-                        .map_or(width, |m| m.geometry().width());
-                    growth = if space >= 700 {
-                        360.min((space - width).max(0))
-                    } else {
-                        0
-                    };
-                    width + growth
-                } else {
-                    let shrink = std::mem::take(&mut growth);
-                    if width >= 700 { width - shrink } else { width }
+                        .and_downcast::<gdk4_x11::X11Surface>()
+                        .and_then(|s| u32::try_from(s.xid()).ok());
+                    expansion.resize_x11(
+                        show_lyrics,
+                        width as f32,
+                        screen,
+                        xid,
+                        window.scale_factor() as f32,
+                    )
                 };
+                #[cfg(not(target_os = "linux"))]
+                let target = expansion.resize(show_lyrics, width as f32, None, screen).0;
+                let target = target.round() as i32;
                 if target != width {
                     let size = (target, window.height());
                     window.set_default_size(size.0, size.1);
@@ -142,7 +151,7 @@ pub fn mount(
                 }
             }
         }
-        let wide = !show_lyrics || window.width() >= 700 || (opening && growth > 0);
+        let wide = !show_lyrics || window.width() >= 700 || (opening && expansion.growth > 0.);
         if beside != wide {
             if wide {
                 stack.set_visible_child_name("list");
@@ -207,6 +216,10 @@ pub fn mount(
                 row.add_css_class("active");
             }
         }
-        if window.width() >= 700 { growth } else { 0 }
+        if window.width() >= 700 {
+            expansion.growth.round() as i32
+        } else {
+            0
+        }
     }
 }

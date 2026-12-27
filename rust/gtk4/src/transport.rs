@@ -9,7 +9,7 @@ use player_desktop::{
     library::{Library, Menu},
     transport::VolumeKey,
 };
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 fn volume_control(player: &Player) -> gtk::Scale {
     let volume = gtk::Scale::with_range(Horizontal, 0., 100., 1.);
@@ -132,9 +132,41 @@ pub fn mount(
     seek.set_focusable(false);
     seek.set_hexpand(true);
     seek.set_tooltip_text(Some("播放进度"));
+    let dragging = Rc::new(Cell::new(false));
+    let pointer = gtk::EventControllerLegacy::new();
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = dragging.clone();
     let controller = player.clone();
-    seek.connect_change_value(move |_, _, value| {
-        controller.send(Command::Seek(value as u64));
+    pointer.connect_event(move |source, event| {
+        use gdk::EventType;
+        if let Some(button) = event.downcast_ref::<gdk::ButtonEvent>()
+            && button.button() != gdk::BUTTON_PRIMARY
+        {
+            return glib::Propagation::Proceed;
+        }
+        match event.event_type() {
+            EventType::ButtonPress | EventType::TouchBegin => pressed.set(true),
+            EventType::ButtonRelease | EventType::TouchEnd if pressed.replace(false) => {
+                if let Some(scale) = source.widget().and_downcast::<gtk::Scale>() {
+                    controller.send(Command::Seek(scale.value() as u64));
+                }
+            }
+            EventType::TouchCancel | EventType::GrabBroken => pressed.set(false),
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    seek.add_controller(pointer);
+    let pressed = dragging.clone();
+    let preview = start.clone();
+    let controller = player.clone();
+    seek.connect_change_value(move |scale, _, value| {
+        let ms = value.clamp(0., scale.adjustment().upper()) as u64;
+        if pressed.get() {
+            preview.set_label(&clock(ms));
+        } else {
+            controller.send(Command::Seek(ms));
+        }
         glib::Propagation::Proceed
     });
     details.append(&progress);
@@ -270,7 +302,6 @@ pub fn mount(
             let texture = gdk::Texture::from_bytes(&glib::Bytes::from(data.as_slice())).ok();
             cover.set_paintable(texture.as_ref());
         }
-        start.set_label(&clock(state.position_ms));
         end.set_label(&if state.duration_ms == 0 {
             "--:--".into()
         } else {
@@ -278,6 +309,9 @@ pub fn mount(
         });
         seek.set_range(0., state.duration_ms.max(1) as f64);
         seek.set_sensitive(state.duration_ms != 0);
-        seek.set_value(state.position_ms as f64);
+        if !dragging.get() {
+            start.set_label(&clock(state.position_ms));
+            seek.set_value(state.position_ms as f64);
+        }
     }
 }

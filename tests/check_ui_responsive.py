@@ -125,13 +125,23 @@ def exercise(ui, window, folder, output):
     wait_for(lambda: meter_length(capture(window), 604, 191, 77) <= 2, "音量键盘焦点丢失")
     xdo("windowsize", window.id, 540, 740)
     wait_for(lambda: capture(window).size == (540, 740), "关闭覆盖层后无法还原窗口")
+    right = window.get_geometry().root.get_geometry().width
+    start = right - 540 - 35
+    xdo("windowmove", window.id, start, 0)
     time.sleep(.35)
-    click(474, 246)
-    wait_for(lambda: capture(window).size == (900, 740), "再次打开歌词时未恢复侧栏")
+
+    def at(x, width):
+        geometry = window.get_geometry()
+        return (geometry.x, geometry.y, geometry.width, geometry.height) == (x, 0, width, 740)
+
+    click(start + 474, 246)
+    wait_for(lambda: at(right - 900, 900), "靠近右缘展开歌词时窗口未完整移入屏幕")
     time.sleep(.7)
     reopened = capture(window)
     reopened.save(output / f"{ui}-reopened.png")
     check_caption(reopened, 392, 74, 2)
+    click(right - 900 + 474, 246)
+    wait_for(lambda: at(start, 540), "收起歌词时未恢复窗口位置和大小")
 
 
 def check(ui, binary, output, folder):

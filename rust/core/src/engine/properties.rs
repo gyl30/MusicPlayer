@@ -292,6 +292,49 @@ proptest! {
 }
 
 #[test]
+fn restored_song_follows_remaining_membership_or_stops() -> Result<()> {
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let first = db.playlists()?[0].id;
+    let second = db.create("另一歌单")?;
+    db.import(
+        Some(first),
+        &[Track {
+            path: "song.wav".into(),
+            duration_ms: 5000,
+            ..Default::default()
+        }],
+    )?;
+    let id = db.tracks(None, Grouping::None)?[0].id;
+    db.transfer(None, second, vec![id], None)?;
+    let session = Session {
+        current: Some(id),
+        queue: Some(first),
+        position_ms: 3100,
+        ..Default::default()
+    };
+    db.save("restore", &serde_json::to_string(&session)?)?;
+    let open = || Engine::new(Library::open(dir.path())?, "restore".into());
+    let mut live = open()?;
+    let mut audio = Output::default();
+    live.apply(Command::Search("无匹配".into()), &mut audio)?;
+    live.apply(Command::Remove(Some(first), vec![id]), &mut audio)?;
+    for s in [&live.state, &open()?.state] {
+        assert_eq!(s.playing_list, Some(second));
+        assert_eq!(s.position_ms, 3100);
+    }
+    db.remove(Some(second), &[id])?;
+    live.maintain(&mut audio)?;
+    for s in [&live.state, &open()?.state] {
+        assert!(s.current.is_none());
+        assert!(s.playing_list.is_none());
+        assert_eq!((s.position_ms, s.duration_ms), (0, 0));
+    }
+    assert!(db.get(id)?.is_some());
+    Ok(())
+}
+
+#[test]
 fn reloading_and_restoring_agree_after_another_window_deletes_a_playlist() {
     let dir = tempdir().unwrap();
     let mut db = Library::open(dir.path()).unwrap();
@@ -343,4 +386,26 @@ fn reloading_and_restoring_agree_after_another_window_deletes_a_playlist() {
         assert!(s.current.is_none());
         assert_eq!((s.position_ms, s.duration_ms), (0, 0));
     }
+}
+
+#[test]
+fn opening_library_includes_playlists_imported_by_another_window() -> Result<()> {
+    let dir = tempdir()?;
+    let mut reader = Engine::new(Library::open(dir.path())?, "reader".into())?;
+    let mut writer = Library::open(dir.path())?;
+    let list = writer.create("其他窗口")?;
+    writer.import(
+        Some(list),
+        &[Track {
+            path: "new.wav".into(),
+            ..Default::default()
+        }],
+    )?;
+    reader.apply(Command::Open(None), &mut Output::default())?;
+    let view = &reader.state;
+    assert_eq!(view.tracks.len(), 1);
+    assert!(view.playlists.iter().any(|item| item.id == list));
+    let branch = view.tree.iter().find(|branch| branch.id == list).unwrap();
+    assert_eq!(branch.tracks[0].id, view.tracks[0].id);
+    Ok(())
 }

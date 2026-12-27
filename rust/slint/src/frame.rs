@@ -54,44 +54,41 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
         }
     });
     let weak = ui.as_weak();
-    let growth = Rc::new(Cell::new(0u32));
+    let growth = Rc::new(Cell::new(player_desktop::lyrics::Expansion::default()));
     let delta = growth.clone();
     ui.on_resize_for_lyrics(move |open| {
         if let Some(ui) = weak.upgrade() {
             ui.window().with_winit_window(|w| {
                 if w.is_maximized() || w.fullscreen().is_some() {
-                    delta.set(0);
                     return;
                 }
-                let mut size = w.inner_size();
+                let Some(monitor) = w.current_monitor() else {
+                    return;
+                };
                 let scale = w.scale_factor();
-                if open {
-                    let Some(monitor) = w.current_monitor() else {
-                        return;
-                    };
-                    if monitor.size().width < (700. * scale) as u32 {
-                        return;
-                    }
-                    delta.set(
-                        monitor
-                            .size()
-                            .width
-                            .saturating_sub(size.width)
-                            .min((360. * scale) as u32),
-                    );
-                    size.width += delta.get();
-                } else {
-                    let amount = delta.replace(0);
-                    if size.width >= (700. * scale) as u32 {
-                        size.width = size.width.saturating_sub(amount);
-                    }
+                let mut size = w.inner_size().to_logical::<f32>(scale);
+                let pos = w.outer_position().ok().map(|p| p.to_logical::<f32>(scale));
+                let left = monitor.position().to_logical::<f32>(scale).x;
+                let right = left + monitor.size().to_logical::<f32>(scale).width;
+                let mut expansion = delta.get();
+                let (width, moved) =
+                    expansion.resize(open, size.width, pos.map(|p| p.x), left..right);
+                delta.set(expansion);
+                if let (Some(mut pos), Some(x)) = (pos, moved) {
+                    pos.x = x;
+                    w.set_outer_position(pos);
                 }
+                if size.width == width {
+                    return;
+                }
+                size.width = width;
                 let _ = w.request_inner_size(size);
             });
         }
     });
     let weak = ui.as_weak();
     let mut direction = None;
+    let mut cursor = None;
     let mut wheel = player_desktop::transport::Wheel::default();
     ui.window().on_winit_window_event(move |window, event| {
         match event {
@@ -102,8 +99,16 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                 return EventResult::PreventDefault;
             }
             WindowEvent::DroppedFile(path) => {
-                view.borrow().open_source(&player);
-                player.send(Command::Import(vec![path.clone()]));
+                let point = window
+                    .with_winit_window(|w| {
+                        player_desktop::drop_files::position(w, window.scale_factor())
+                    })
+                    .flatten()
+                    .or(cursor);
+                let index = point
+                    .and_then(|(x, y)| usize::try_from(weak.upgrade()?.invoke_song_at(x, y)).ok());
+                let list = view.borrow().library.drop_target(index);
+                player_desktop::drop_files::import(&player, list, vec![path.clone()]);
             }
             WindowEvent::ModifiersChanged(mods) => {
                 let mut v = view.borrow_mut();
@@ -122,7 +127,7 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                 } else {
                     let mut width = size.width;
                     if width as f32 >= 700. * scale {
-                        width = width.saturating_sub(growth.get());
+                        width = width.saturating_sub((growth.get().growth * scale).round() as u32);
                     }
                     (
                         (width as f32 / scale).round() as u32,
@@ -131,7 +136,12 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                 };
                 player.send(Command::WindowSize(w, h, zoom));
             }
+            WindowEvent::CursorLeft { .. } => cursor = None,
             WindowEvent::CursorMoved { position, .. } => {
+                cursor = Some((
+                    position.x as f32 / window.scale_factor(),
+                    position.y as f32 / window.scale_factor(),
+                ));
                 let size = window.size();
                 let scale = f64::from(window.scale_factor());
                 let next = if window.is_maximized() {

@@ -16,6 +16,22 @@ impl App {
         if width >= 460. { 40. } else { 34. }
     }
 
+    pub(super) fn song_at(&self, point: iced::Point) -> Option<(usize, bool)> {
+        if self.lyrics && self.size.width < crate::BESIDE_MIN_WIDTH {
+            return None;
+        }
+        let size = self.panel_layout().list;
+        let k = self.art.skin;
+        let frame = if k.classic { 1. } else { 0. };
+        let x = point.x - k.margin;
+        let y = point.y - (self.size.height - k.margin - size.height);
+        if !(frame..size.width - frame).contains(&x) || !(frame..size.height - frame).contains(&y) {
+            return None;
+        }
+        let row = (y - frame + self.offset) / Self::row_height(size.width);
+        Some((row as usize, row.fract() > 0.5))
+    }
+
     pub fn tracks(&self, size: iced::Size) -> Element<'_, Message> {
         let count = self.library.rows.len();
         let width = size.width;

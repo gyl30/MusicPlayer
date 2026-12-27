@@ -9,6 +9,11 @@ const selectedRow = row => row.list === source && (row.track
 
 const isPlaying = row => row.track && row.track.id === state.current?.id && (row.list === null || row.list === state.playing_list);
 
+function dropPlaylist(x, y) {
+  const el = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)?.closest("[data-index]");
+  return rows[el?.dataset.index]?.list ?? source;
+}
+
 function rebuild() {
   const oldCursor = rows[cursor], oldAnchor = rows[anchor];
   rows = [];
@@ -33,7 +38,8 @@ function rebuild() {
     for (const [name, songs] of groups) branch(null, name, songs, songs.length, !collapsed.has(name));
   }
   if (!state.query) {
-    const visible = new Set(ids());
+    const songs = source === null ? tracks : tree.find(b => b.id === source)?.tracks ?? [];
+    const visible = new Set(songs.map(t => t.id));
     for (const id of selected) if (!visible.has(id)) selected.delete(id);
   }
   const restore = (row, id = row?.track?.id) => {
@@ -139,7 +145,7 @@ function renderList() {
       el.classList.toggle("striped", row.striped);
       el.classList.toggle("active", isPlaying(row));
       el.classList.toggle("child", row.list !== null || state.grouping !== "None");
-      el.title = track.path;
+      el.title = track.unavailable ? track.path + "\n文件不存在或无法访问" : track.path;
       const fields = element("div");
       fields.className = "fields";
       fields.append(element("span", track.title));
@@ -147,7 +153,7 @@ function renderList() {
       if (row.list !== null || state.grouping !== "Artist") details.append(element("span", track.artist));
       if (columns && (row.list !== null || state.grouping !== "Album")) details.append(element("span", track.album));
       fields.append(details);
-      el.append(fields, element("time", track.duration_ms ? clock(track.duration_ms) : "--:--"));
+      el.append(fields, element("time", track.unavailable ? "失效" : track.duration_ms ? clock(track.duration_ms) : "--:--"));
     }
     fragment.append(el);
   }
@@ -161,7 +167,6 @@ function updateTracks(previous, frame) {
   $("library").setAttribute("aria-selected", library);
   $("playlists").setAttribute("aria-selected", !library);
   if (!library) lastList = state.playlist;
-  if (!state.query) searchClosed.clear();
   if (previous?.grouping !== state.grouping) collapsed.clear();
   const reset = !previous || (previous.playlist !== state.playlist && source !== state.playlist);
   if (reset) {
@@ -169,7 +174,14 @@ function updateTracks(previous, frame) {
     source = state.playlist;
     anchor = cursor = null;
   }
+  if (state.transfer) {
+    source = state.transfer.destination;
+    selected.clear();
+    for (const id of state.transfer.ids) selected.add(id);
+    anchor = cursor = null;
+  }
   const filterChanged = previous?.query !== state.query;
+  if (filterChanged) searchClosed.clear();
   if (reset || filterChanged) list.scrollTop = 0;
   const changedSong = previous?.current?.id !== state.current?.id || previous?.playing_list !== state.playing_list;
   let opened = false;
@@ -193,6 +205,10 @@ function updateTracks(previous, frame) {
       select(index, {});
       reveal(index);
     }
+  }
+  if (state.cleanup && state.cleanup.id !== previous?.cleanup?.id) {
+    const { message, id } = state.cleanup;
+    ask(message, null, () => send({ ConfirmCleanup: id }));
   }
   if (submittedSearch === state.query) focusFirstMatch();
 }
@@ -331,7 +347,8 @@ function contextMenu(row) {
   if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "", name => send({ Create: name }))]);
   else entries.push(["分组方式", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
     ["重新读取歌曲信息", () => send("RescanLibrary")]);
-  entries.push(["清理失效文件", () => ask("确认清理失效文件？", null, () => send("Cleanup"))]);
+  const scope = state.playlist === null ? "Library" : "Playlists";
+  entries.push(["清理失效文件", () => send({ PreviewCleanup: scope })]);
   return entries;
 }
 list.oncontextmenu = event => {

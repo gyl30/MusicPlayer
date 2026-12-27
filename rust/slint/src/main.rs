@@ -165,6 +165,9 @@ impl View {
                 }
             }
         }
+        if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
+            self.menu(ui, vec![(label, Choice::Send(cmd))]);
+        }
         self.snapshot = next;
         if lyrics_changed {
             self.reflow(ui);
@@ -274,6 +277,10 @@ impl View {
             })
             .collect::<Vec<_>>();
         ui.set_menu_index(-1);
+        ui.set_cleanup_menu(matches!(
+            entries.as_slice(),
+            [(_, Choice::Send(Command::ConfirmCleanup(_)))]
+        ));
         ui.set_compact_menu(compact);
         ui.set_menu_height(height);
         ui.set_in_submenu(!self.parent.is_empty());
@@ -287,7 +294,7 @@ impl View {
         }
     }
 
-    fn apply(&mut self, ui: &PlayerWindow, player: &Player, choice: Choice) -> Option<Command> {
+    fn apply(&mut self, ui: &PlayerWindow, choice: Choice) -> Option<Command> {
         if !choice.enabled() {
             return None;
         }
@@ -306,8 +313,7 @@ impl View {
                 } else {
                     vec![rfd::FileDialog::new().pick_folder()?]
                 };
-                self.open_source(player);
-                Some(Command::Import(paths))
+                Some(Command::ImportTo(self.library.source(), paths))
             }
             Choice::Edit(id) => {
                 self.rename = id;
@@ -444,7 +450,7 @@ impl View {
                 self.show_menu(ui, parent);
                 return None;
             }
-            Action::Choose => return self.apply(ui, player, self.menu.get(index)?.1.clone()),
+            Action::Choose => return self.apply(ui, self.menu.get(index)?.1.clone()),
         })
     }
 }
@@ -547,11 +553,13 @@ fn main() -> anyhow::Result<()> {
         controller.send(Command::Volume(key.apply(controller.snapshot().volume)));
     });
     let controller = player.clone();
-    ui.on_seek(move |fraction| {
-        controller.send(Command::Seek(
-            (controller.snapshot().duration_ms as f64 * f64::from(fraction)) as u64,
-        ))
-    });
+    let position = move |fraction: f32| {
+        (controller.snapshot().duration_ms as f64 * f64::from(fraction)) as u64
+    };
+    let preview = position.clone();
+    ui.on_preview_time(move |fraction| clock(preview(fraction)).into());
+    let controller = player.clone();
+    ui.on_seek(move |fraction| controller.send(Command::Seek(position(fraction))));
     frame::install(&ui, player.clone(), view.clone());
     let weak = ui.as_weak();
     let updates = player.updates();
@@ -583,7 +591,7 @@ fn main() -> anyhow::Result<()> {
         });
     });
     ui.window().on_close_requested(move || {
-        if !tray.available() {
+        if !tray.close_to_tray() {
             let _ = slint::quit_event_loop();
         }
         slint::CloseRequestResponse::HideWindow

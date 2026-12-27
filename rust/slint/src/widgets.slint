@@ -127,6 +127,8 @@ export enum VolumeStep { up, down, home, end }
 export component Meter inherits Rectangle {
     in property <float> value;
     in property <bool> seek;
+    out property <bool> dragging: hit.pressed;
+    out property <float> preview;
     callback changed-value(float);
     callback adjust(VolumeStep);
     height: 22px;
@@ -184,7 +186,12 @@ export component Meter inherits Rectangle {
     }
     hit := TouchArea {
         mouse-cursor: pointer;
-        moved => { if self.pressed && !root.seek {root.changed-value(root.fraction);} }
+        moved => {
+            if self.pressed {
+                if root.seek { root.preview = root.fraction; }
+                else { root.changed-value(root.fraction); }
+            }
+        }
         scroll-event(e) => {
             if root.seek || e.delta-y == 0px {return reject;}
             root.adjust(e.delta-y > 0px ? VolumeStep.up : VolumeStep.down);
@@ -192,7 +199,10 @@ export component Meter inherits Rectangle {
         }
         pointer-event(e) => {
             if e.button != PointerEventButton.left { return; }
-            if e.kind == PointerEventKind.down && !root.seek { keyboard.focus(); root.changed-value(root.fraction); }
+            if e.kind == PointerEventKind.down {
+                if root.seek { root.preview = root.fraction; }
+                else { keyboard.focus(); root.changed-value(root.fraction); }
+            }
             if e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
         }
     }

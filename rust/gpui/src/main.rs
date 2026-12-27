@@ -17,6 +17,12 @@ use player_desktop::{Tray, TrayEvent};
 use std::{rc::Rc, sync::Arc, time::Instant};
 use widgets::{Palette, row};
 
+#[derive(Clone, Copy)]
+enum SliderDrag {
+    Seek(u64),
+    Volume,
+}
+
 struct View {
     player: Player,
     state: Snapshot,
@@ -32,11 +38,12 @@ struct View {
     menu_origin: Point<Pixels>,
     library: Library,
     started: Instant,
-    dragging: Option<&'static str>,
+    dragging: Option<SliderDrag>,
     background: Option<Arc<RenderImage>>,
     saved: (u32, u32, bool),
+    bounds: WindowBounds,
     lyrics: bool,
-    growth: gpui::Pixels,
+    expansion: player_desktop::lyrics::Expansion,
     lyric_scroll: player_desktop::lyrics::Scroll,
     bar_drag: Option<(Pixels, Pixels, f32)>,
     songs: UniformListScrollHandle,
@@ -61,10 +68,8 @@ fn background(state: &Snapshot) -> Option<Arc<RenderImage>> {
 }
 
 impl View {
-    fn new(player: Player, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(player: Player, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        window.set_window_title("MusicPlayer · GPUI");
         let updates = player.updates();
         cx.spawn(async move |view, cx| {
             while updates.recv().await.is_ok() {
@@ -75,6 +80,8 @@ impl View {
         })
         .detach();
         let state = player.snapshot();
+        let (w, h, zoom) = state.window_size;
+        let bounds = Bounds::centered(None, size(px(w as f32), px(h as f32)), cx);
         let mut library = Library::default();
         library.sync(None, &state);
         Self {
@@ -93,10 +100,15 @@ impl View {
             started: Instant::now(),
             background: background(&state),
             saved: state.window_size,
+            bounds: if zoom {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            },
             state,
             editing: false,
             lyrics: false,
-            growth: px(0.),
+            expansion: Default::default(),
             lyric_scroll: Default::default(),
             bar_drag: None,
             songs: UniformListScrollHandle::new(),
@@ -130,6 +142,9 @@ impl View {
             }
             self.background = background(&next);
         }
+        if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
+            self.menu = vec![(label, Choice::Send(cmd))];
+        }
         self.state = next;
         if self.editing && self.editor.pending_submit {
             self.finish_edit(true);
@@ -141,23 +156,28 @@ impl View {
         self.lyrics = !self.lyrics;
         self.lyric_scroll.reset(self.state.line);
         let mut size = window.viewport_size();
-        if window.is_maximized() || window.is_fullscreen() {
-            self.growth = px(0.);
-        } else if self.lyrics {
-            if let Some(display) = window.display(cx) {
-                let width = display.bounds().size.width;
-                if width >= px(700.) {
-                    self.growth = (width - size.width).clamp(px(0.), px(360.));
-                    size.width += self.growth;
-                    window.resize(size);
-                }
+        if !window.is_maximized()
+            && !window.is_fullscreen()
+            && let Some(display) = window.display(cx)
+        {
+            let bounds = display.visible_bounds();
+            let left = f32::from(bounds.origin.x);
+            let screen = left..left + f32::from(bounds.size.width);
+            let width = f32::from(size.width);
+            #[cfg(target_os = "linux")]
+            let target = self.expansion.resize_x11(
+                self.lyrics,
+                width,
+                screen,
+                player_desktop::x11_window_id(window),
+                window.scale_factor(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let target = self.expansion.resize(self.lyrics, width, None, screen).0;
+            if width != target {
+                size.width = px(target);
+                window.resize(size);
             }
-        } else if self.growth > px(0.) {
-            if size.width >= px(700.) {
-                size.width = (size.width - self.growth).max(px(340.));
-            }
-            self.growth = px(0.);
-            window.resize(size);
         }
         cx.notify();
     }
@@ -394,6 +414,7 @@ fn list_key(key: &str) -> Option<ListKey> {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.state.theme, window.is_window_hovered());
+        self.bounds = window.window_bounds();
         let size = window.viewport_size();
         let zoomed = window.is_maximized();
         let beside = self.lyrics && size.width >= px(700.);
@@ -406,7 +427,14 @@ impl Render for View {
             (self.saved.0, self.saved.1, true)
         } else {
             (
-                f32::from(size.width - if beside { self.growth } else { px(0.) }) as u32,
+                f32::from(
+                    size.width
+                        - if beside {
+                            px(self.expansion.growth)
+                        } else {
+                            px(0.)
+                        },
+                ) as u32,
                 f32::from(size.height) as u32,
                 false,
             )
@@ -506,13 +534,18 @@ impl Render for View {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _, _, _| {
-                    s.dragging = None;
+                    if let Some(SliderDrag::Seek(ms)) = s.dragging.take() {
+                        s.player.send(Command::Seek(ms));
+                    }
                     s.bar_drag = None;
                 }),
             )
             .on_drop(cx.listener(|s, paths: &ExternalPaths, _, _| {
-                s.open_source();
-                s.player.send(Command::Import(paths.paths().to_vec()))
+                player_desktop::drop_files::import(
+                    &s.player,
+                    s.library.source(),
+                    paths.paths().to_vec(),
+                );
             }))
             .child(self.title_bar(p, zoomed))
             .child(
@@ -571,15 +604,9 @@ impl Render for View {
     }
 }
 
-async fn open_player(player: Player, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
-    let (w, h, zoom) = player.snapshot().window_size;
-    let bounds = cx.update(|cx| Bounds::centered(None, size(px(w as f32), px(h as f32)), cx));
+async fn open_player(view: gpui::Entity<View>, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
     let options = WindowOptions {
-        window_bounds: Some(if zoom {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        }),
+        window_bounds: Some(cx.update(|cx| view.read(cx).bounds)),
         titlebar: None,
         window_decorations: Some(WindowDecorations::Client),
         app_owns_titlebar_drag: true,
@@ -587,16 +614,20 @@ async fn open_player(player: Player, cx: &mut gpui::AsyncApp) -> anyhow::Result<
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        cx.new(|cx| View::new(player, window, cx))
+        window.set_window_title("MusicPlayer · GPUI");
+        view.update(cx, |view, cx| {
+            view.dragging = None;
+            view.bar_drag = None;
+            window.focus(&view.focus, cx);
+        });
+        view
     })
     .await?;
     Ok(())
 }
 
 fn main() -> anyhow::Result<()> {
-    // 窗口关闭后仍可从托盘恢复。事件循环结束时，先释放播放器再退出进程。
-    let owner = Rc::new(Player::new()?);
-    let player = Rc::downgrade(&owner);
+    let player = Player::new()?;
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
@@ -604,39 +635,39 @@ fn main() -> anyhow::Result<()> {
             let tray = Tray::new(move |event| {
                 let _ = send.try_send(event);
             });
+            let tray_action = Rc::new(std::cell::Cell::new(false));
+            let from_tray = tray_action.clone();
             cx.on_window_closed(move |cx, _| {
-                if cx.windows().is_empty() && !tray.available() {
+                if cx.windows().is_empty() && !from_tray.replace(false) && !tray.close_to_tray() {
                     cx.quit();
                 }
             })
             .detach();
 
-            // GPUI 的 Linux 后端未实现 hide。托盘保留播放器，按需重建窗口。
+            // GPUI 的 Linux 后端未实现 hide。托盘保留同一视图，只重建原生窗口。
+            let view = cx.new(|cx| View::new(player, cx));
             cx.spawn(async move |cx| {
-                let Some(initial) = player.upgrade().map(|p| p.as_ref().clone()) else {
-                    return;
-                };
-                if let Err(error) = open_player(initial, cx).await {
+                if let Err(error) = open_player(view.clone(), cx).await {
                     eprintln!("无法打开播放器窗口：{error:#}");
                     cx.update(|cx| cx.quit());
                     return;
                 }
                 while let Ok(event) = events.recv().await {
                     if matches!(event, TrayEvent::Quit) {
+                        tray_action.set(true);
                         cx.update(|cx| cx.quit());
                         break;
                     }
                     if let Some(window) = cx.update(|cx| cx.windows().first().copied()) {
                         let _ = window.update(cx, |_, window, _| {
                             if matches!(event, TrayEvent::Toggle) {
+                                tray_action.set(true);
                                 window.remove_window();
                             } else {
                                 window.activate_window();
                             }
                         });
-                    } else if let Some(p) = player.upgrade()
-                        && let Err(error) = open_player(p.as_ref().clone(), cx).await
-                    {
+                    } else if let Err(error) = open_player(view.clone(), cx).await {
                         eprintln!("无法恢复播放器窗口：{error:#}");
                     }
                 }

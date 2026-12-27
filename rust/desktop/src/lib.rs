@@ -1,4 +1,5 @@
 //! 窗口由各框架的主线程管理，托盘只通知用户意图。
+pub mod drop_files;
 mod icons;
 pub mod layout;
 pub mod library;
@@ -11,6 +12,16 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[cfg(target_os = "linux")]
+pub fn x11_window_id(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<u32> {
+    use raw_window_handle::RawWindowHandle;
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(w) => u32::try_from(w.window).ok(),
+        RawWindowHandle::Xcb(w) => Some(w.window.get()),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
@@ -59,6 +70,41 @@ impl Tray {
             return false;
         }
         self.available.load(Ordering::Acquire)
+    }
+
+    pub fn close_to_tray(&self) -> bool {
+        if !self.available() {
+            return false;
+        }
+        Self::notify_hidden();
+        true
+    }
+
+    /// 仅由关闭窗口的路径调用，主动点击托盘隐藏时无需提示。
+    pub fn notify_hidden() {
+        static HINT: std::sync::Once = std::sync::Once::new();
+        HINT.call_once(|| {
+            let _ = std::thread::Builder::new().spawn(show_tray_hint);
+        });
+    }
+}
+
+fn show_tray_hint() {
+    let Ok(dir) = player_core::Player::data_dir() else {
+        return;
+    };
+    let marker = dir.join("tray_hint_shown");
+    if std::fs::File::create_new(&marker).is_err() {
+        return;
+    }
+    if notify_rust::Notification::new()
+        .appname("MusicPlayer")
+        .summary("MusicPlayer 仍在运行")
+        .body("窗口已隐藏到系统托盘，可从托盘图标重新打开或退出。")
+        .show()
+        .is_err()
+    {
+        let _ = std::fs::remove_file(marker);
     }
 }
 

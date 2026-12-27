@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use player_core::{Command, Player, Snapshot};
-use player_desktop::{Tray, TrayEvent};
+use player_desktop::{Tray, TrayEvent, lyrics::Expansion};
 use serde::Serialize;
 use tauri::{DragDropEvent, Manager, RunEvent, State, WindowEvent};
 
@@ -49,6 +49,9 @@ async fn poll(
     let playlists_changed = last.is_none_or(|old| !Arc::ptr_eq(&old.playlists, &state.playlists));
     if !playlists_changed {
         state.playlists = Arc::default();
+    }
+    if last.and_then(|old| state.new_transfer(old)).is_none() {
+        state.transfer = None;
     }
     if !tree_changed {
         state.tree = Arc::default();
@@ -132,7 +135,7 @@ async fn poll(
 
 #[tauri::command]
 fn dispatch(player: State<'_, Weak<Player>>, command: Command) -> Result<(), &'static str> {
-    if matches!(command, Command::Import(_)) {
+    if matches!(command, Command::Import(_) | Command::ImportTo(..)) {
         return Err("请通过系统对话框或拖放添加音乐");
     }
     player.upgrade().ok_or("播放器已退出")?.send(command);
@@ -153,8 +156,8 @@ async fn pick(
     };
     if let Some(files) = files {
         let player = player.upgrade().ok_or("播放器已退出")?;
-        player.send(Command::Open(playlist));
-        player.send(Command::Import(
+        player.send(Command::ImportTo(
+            playlist,
             files.into_iter().map(|f| f.path().to_owned()).collect(),
         ));
     }
@@ -165,46 +168,44 @@ async fn pick(
 #[tauri::command]
 fn set_lyrics_open(
     window: tauri::WebviewWindow,
-    growth: State<'_, Mutex<u32>>,
+    expansion: State<'_, Mutex<Expansion>>,
     open: bool,
 ) -> Result<(), String> {
-    let mut growth = growth.lock().map_err(|_| "窗口尺寸不可用")?;
-    let resize = |previous: u32| -> tauri::Result<u32> {
-        if window.is_maximized()? || window.is_fullscreen()? {
-            return Ok(0);
-        }
-        if open && previous > 0 {
-            return Ok(previous);
-        }
-        let mut size = window.inner_size()?;
-        let scale = window.scale_factor()?;
-        let available = window
-            .current_monitor()?
-            .map_or(size.width, |m| m.work_area().size.width);
-        let extra = if open && available >= (scale * 700.) as u32 {
-            available
-                .saturating_sub(size.width)
-                .min((scale * 360.) as u32)
-        } else {
-            0
-        };
-        let previous = if size.width >= (scale * 700.) as u32 {
-            previous
-        } else {
-            0
-        };
-        let width = size
-            .width
-            .saturating_sub(previous)
-            .saturating_add(extra)
-            .max((scale * 340.) as u32);
-        if width != size.width {
-            size.width = width;
-            window.set_size(size)?;
-        }
-        Ok(extra)
+    let mut expansion = expansion.lock().map_err(|_| "窗口尺寸不可用")?;
+    resize_lyrics(&window, &mut expansion, open).map_err(|e| e.to_string())
+}
+
+fn resize_lyrics(
+    window: &tauri::WebviewWindow,
+    expansion: &mut Expansion,
+    open: bool,
+) -> tauri::Result<()> {
+    if window.is_maximized()? || window.is_fullscreen()? {
+        return Ok(());
+    }
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
     };
-    *growth = resize(*growth).map_err(|e| e.to_string())?;
+    let scale = window.scale_factor()?;
+    let area = monitor.work_area();
+    let left = area.position.to_logical::<f32>(scale).x;
+    let right = left + area.size.to_logical::<f32>(scale).width;
+    let mut size = window.inner_size()?.to_logical::<f32>(scale);
+    let pos = window
+        .outer_position()
+        .ok()
+        .map(|p| p.to_logical::<f32>(scale));
+    let mut next = *expansion;
+    let (width, moved) = next.resize(open, size.width, pos.map(|p| p.x), left..right);
+    if width != size.width {
+        size.width = width;
+        window.set_size(size)?;
+    }
+    *expansion = next;
+    if let (Some(mut pos), Some(x)) = (pos, moved) {
+        pos.x = x;
+        window.set_position(pos)?;
+    }
     Ok(())
 }
 
@@ -224,7 +225,7 @@ fn main() -> anyhow::Result<()> {
         })
         .manage(Arc::downgrade(&player))
         .manage(Mutex::new(None::<Snapshot>))
-        .manage(Mutex::new(0u32))
+        .manage(Mutex::new(Expansion::default()))
         .invoke_handler(tauri::generate_handler![
             poll,
             dispatch,
@@ -243,21 +244,37 @@ fn main() -> anyhow::Result<()> {
                 if maximized {
                     (size.width, size.height, _) = player.snapshot().window_size;
                 } else if size.width >= 700 {
-                    let stored = window.state::<Mutex<u32>>();
+                    let stored = window.state::<Mutex<Expansion>>();
                     let Ok(growth) = stored.try_lock() else {
                         return;
                     };
                     size.width = size
                         .width
-                        .saturating_sub((*growth as f64 / scale).round() as u32)
+                        .saturating_sub(growth.growth.round() as u32)
                         .max(340);
                 }
                 player.send(Command::WindowSize(size.width, size.height, maximized));
             }
-            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
-                && let Some(player) = window.state::<Weak<Player>>().upgrade()
+            if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) = event
+                && let Some(webview) = window.get_webview_window("main")
             {
-                player.send(Command::Import(paths.clone()));
+                let player = window.state::<Weak<Player>>().inner().clone();
+                let files = paths.clone();
+                let query = format!("dropPlaylist({}, {})", position.x, position.y);
+                let result = webview.eval_with_callback(query, move |result| {
+                    if let Some(player) = player.upgrade() {
+                        player_desktop::drop_files::import(
+                            &player,
+                            result.parse().ok(),
+                            files.clone(),
+                        );
+                    }
+                });
+                if result.is_err()
+                    && let Some(player) = window.state::<Weak<Player>>().upgrade()
+                {
+                    player.send(Command::Import(paths.clone()));
+                }
             }
         })
         .build(tauri::generate_context!())?;
@@ -289,6 +306,7 @@ fn main() -> anyhow::Result<()> {
             && window.hide().is_ok()
         {
             api.prevent_close();
+            Tray::notify_hidden();
         }
     });
     anyhow::ensure!(code == 0, "应用退出码 {code}");

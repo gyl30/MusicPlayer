@@ -1,4 +1,7 @@
-use crate::{Grouping, Playlist, PlaylistId, Track, TrackId};
+mod cleanup;
+pub(crate) use cleanup::CleanupPlan;
+
+use crate::{Grouping, Playlist, PlaylistId, Track, TrackId, Transfer};
 use anyhow::{Context, Result, ensure};
 use icu_collator::{
     Collator,
@@ -14,6 +17,7 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
         id: row.get(0)?,
         path: row.get(1)?,
+        unavailable: false,
         title: row.get(2)?,
         artist: row.get(3)?,
         album: row.get(4)?,
@@ -71,14 +75,15 @@ fn sort_tracks(tracks: &mut [Track], grouping: Grouping) {
 impl Library {
     pub fn open(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let db = Connection::open(dir.join("library.sqlite3"))?;
+        let mut db = Connection::open(dir.join("library.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.execute_batch("
             PRAGMA foreign_keys=ON;
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS tracks(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
-                title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL
+                title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL,
+                play_count INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL);
             CREATE TABLE IF NOT EXISTS entries(
@@ -91,6 +96,19 @@ impl Library {
             CREATE TABLE IF NOT EXISTS sessions(ui TEXT PRIMARY KEY, state TEXT NOT NULL);
             INSERT INTO lists(name) SELECT '默认列表' WHERE NOT EXISTS (SELECT 1 FROM lists);
         ")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_count: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='play_count')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_count {
+            tx.execute(
+                "ALTER TABLE tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        tx.commit()?;
         Ok(Self(db))
     }
 
@@ -155,11 +173,32 @@ impl Library {
         )?)
     }
 
+    pub fn restore_list(
+        &self,
+        track: TrackId,
+        preferred: PlaylistId,
+    ) -> Result<Option<PlaylistId>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT list FROM entries WHERE track=? ORDER BY list=? DESC, list LIMIT 1",
+                params![track, preferred],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn get(&self, id: TrackId) -> Result<Option<Track>> {
         Ok(self
             .0
             .query_row("SELECT * FROM tracks WHERE id=?", [id], track)
             .optional()?)
+    }
+
+    pub fn increment_play_count(&self, id: TrackId) -> Result<()> {
+        self.0
+            .execute("UPDATE tracks SET play_count=play_count+1 WHERE id=?", [id])?;
+        Ok(())
     }
 
     pub fn create(&self, name: &str) -> Result<PlaylistId> {
@@ -192,8 +231,9 @@ impl Library {
         Ok(())
     }
 
-    pub fn import(&mut self, list: Option<PlaylistId>, tracks: &[Track]) -> Result<()> {
+    pub fn import(&mut self, list: Option<PlaylistId>, tracks: &[Track]) -> Result<usize> {
         let tx = self.0.transaction()?;
+        let mut duplicates = 0;
         {
             let mut upsert = tx.prepare(
                 "INSERT INTO tracks(path,title,artist,album,duration) VALUES(?,?,?,?,?)
@@ -210,12 +250,15 @@ impl Library {
                     .query_row(params![t.path, t.title, t.artist, t.album, duration], |r| {
                         r.get(0)
                     })?;
-                if let Some(list) = list {
-                    append.execute([list, id])?;
+                if let Some(list) = list
+                    && append.execute([list, id])? == 0
+                {
+                    duplicates += 1;
                 }
             }
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(duplicates)
     }
 
     pub fn paths(&self) -> Result<Vec<std::path::PathBuf>> {
@@ -264,7 +307,7 @@ impl Library {
         to: PlaylistId,
         ids: Vec<TrackId>,
         before: Option<TrackId>,
-    ) -> Result<()> {
+    ) -> Result<Transfer> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -274,9 +317,13 @@ impl Library {
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         let mut seen = HashSet::new();
         let unique: Vec<_> = ids.into_iter().filter(|id| seen.insert(*id)).collect();
+        let transfer = Transfer {
+            destination: to,
+            ids: unique,
+        };
         if from == Some(to) {
             if before.is_some_and(|id| seen.contains(&id)) {
-                return Ok(());
+                return Ok(transfer);
             }
             order.retain(|id| !seen.contains(id));
         }
@@ -290,16 +337,21 @@ impl Library {
         let present: HashSet<_> = order.iter().copied().collect();
         if let Some(from) = from {
             let mut remove = tx.prepare("DELETE FROM entries WHERE list=? AND track=?")?;
-            for &id in &unique {
+            for &id in &transfer.ids {
                 ensure!(remove.execute([from, id])? == 1, "歌曲已不在源歌单");
             }
         }
         order.splice(
             at..at,
-            unique.into_iter().filter(|id| !present.contains(id)),
+            transfer
+                .ids
+                .iter()
+                .copied()
+                .filter(|id| !present.contains(id)),
         );
         replace_order(&tx, to, &order)?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(transfer)
     }
 
     pub fn sort(&mut self, list: PlaylistId) -> Result<()> {
@@ -325,6 +377,37 @@ fn replace_order(
     for (index, id) in order.iter().enumerate() {
         insert.execute(params![list, id, index as i64])?;
     }
+    Ok(())
+}
+
+#[test]
+fn old_library_keeps_play_counts_across_import_and_rescan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let legacy = Connection::open(dir.path().join("library.sqlite3"))?;
+    legacy.execute_batch(
+        "CREATE TABLE tracks(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
+         title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL);
+         INSERT INTO tracks VALUES(1,'a.wav','旧歌名','','',5000);",
+    )?;
+    drop(legacy);
+    let mut db = Library::open(dir.path())?;
+    let mut song = db.get(1)?.unwrap();
+    db.increment_play_count(1)?;
+    db.increment_play_count(42)?;
+    db.import(None, std::slice::from_ref(&song))?;
+    song.title = "新歌名".into();
+    db.rescan(&[song])?;
+    drop(db);
+    let mut db = Library::open(dir.path())?;
+    let counts: (i64, i64) =
+        db.0.query_row("SELECT count(*),sum(play_count) FROM tracks", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    assert_eq!(counts, (1, 1));
+    assert_eq!(db.get(1)?.unwrap().title, "新歌名");
+    db.remove(None, &[1])?;
+    db.increment_play_count(1)?;
+    assert!(db.get(1)?.is_none());
     Ok(())
 }
 

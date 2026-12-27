@@ -1,4 +1,4 @@
-use player_core::{Command::*, Mode, Playback, Player, Snapshot, Theme};
+use player_core::{CleanupScope, Command::*, Mode, Playback, Player, Snapshot, Theme};
 use std::{
     fs,
     path::Path,
@@ -78,6 +78,69 @@ fn library_and_playlists_share_tracks_across_windows() {
 }
 
 #[test]
+fn deleted_import_destination_never_falls_back_to_the_active_playlist() {
+    let dir = tempdir().unwrap();
+    let song = dir.path().join("拖入.wav");
+    silence(&song);
+    let player = Player::open(dir.path(), "drop").unwrap();
+    let original = player.snapshot().playlist;
+    player.send(Create("即将删除".into()));
+    let target = until(&player, |s| s.playlists.len() == 2).playlist.unwrap();
+    player.send(Open(original));
+    player.send(Delete(target));
+    player.send(ImportTo(Some(target), vec![song.clone()]));
+    let view = until(&player, |s| s.status == "找不到歌单");
+    assert_eq!(view.playlist, original);
+    assert!(view.tracks.is_empty());
+    player.send(ImportTo(None, vec![song]));
+    let library = until(&player, |s| s.playlist.is_none() && s.tracks.len() == 1);
+    assert!(library.tree[0].tracks.is_empty());
+}
+
+#[test]
+fn playlist_import_reports_skipped_duplicates() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("甲.wav");
+    let b = dir.path().join("乙.wav");
+    silence(&a);
+    silence(&b);
+    let player = Player::open(dir.path(), "import").unwrap();
+    player.send(Import(vec![a.clone()]));
+    until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    player.send(Import(vec![a.clone(), b.clone(), b]));
+    let mixed = until(&player, |s| !s.scanning && s.tracks.len() == 2);
+    assert_eq!(mixed.status, "已添加 1 首歌曲，跳过 2 首已存在的歌曲。");
+    player.send(Import(vec![a.clone()]));
+    until(&player, |s| s.status == "选择的歌曲已存在于当前歌单。");
+    player.send(Create("另一歌单".into()));
+    player.send(Import(vec![a]));
+    let added = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    assert_eq!(added.status, "");
+}
+
+#[test]
+fn library_rechecks_availability_when_reopened() {
+    let dir = tempdir().unwrap();
+    let wav = dir.path().join("重新挂载.wav");
+    silence(&wav);
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Import(vec![wav.clone()]));
+    let list = until(&player, |s| !s.scanning && s.tracks.len() == 1).playlist;
+    for available in [true, false, true] {
+        if available {
+            silence(&wav);
+        } else {
+            fs::remove_file(&wav).unwrap();
+        }
+        player.send(Open(None));
+        let view = until(&player, |s| s.playlist.is_none());
+        assert_eq!(view.tracks[0].unavailable, !available);
+        player.send(Open(list));
+        until(&player, |s| s.playlist == list);
+    }
+}
+
+#[test]
 fn recursive_import_and_cleanup_do_not_delete_files() {
     let dir = tempdir().unwrap();
     let child = dir.path().join("嵌套");
@@ -94,9 +157,120 @@ fn recursive_import_and_cleanup_do_not_delete_files() {
     player.send(Import(vec![wav.clone()]));
     until(&player, |s| s.tracks.len() == 1);
     fs::remove_file(wav).unwrap();
-    player.send(Cleanup);
-    until(&player, |s| s.tracks.is_empty());
+    player.send(PreviewCleanup(CleanupScope::Library));
+    let preview = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
+    player.send(ConfirmCleanup(preview.id));
+    player.send(Open(None));
+    until(&player, |s| s.playlist.is_none() && s.tracks.is_empty());
     assert!(child.join("bad.mp3").is_file());
+}
+
+#[test]
+fn cleanup_counts_entries_and_keeps_the_scope_across_page_changes() {
+    let dir = tempdir().unwrap();
+    let song = dir.path().join("双份.wav");
+    let other = dir.path().join("曲库专用.wav");
+    silence(&song);
+    silence(&other);
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Import(vec![song.clone()]));
+    let first = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    player.send(Create("第二个歌单".into()));
+    let second = until(&player, |s| s.playlists.len() == 2);
+    player.send(AddTo(second.playlist.unwrap(), vec![first.tracks[0].id]));
+    player.send(Open(None));
+    player.send(Import(vec![other.clone()]));
+    until(&player, |s| !s.scanning && s.tracks.len() == 2);
+    fs::remove_file(song).unwrap();
+    fs::remove_file(other).unwrap();
+    player.send(Open(first.playlist));
+    player.send(Search("无匹配".into()));
+    player.send(PreviewCleanup(CleanupScope::Playlists));
+    let preview = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
+    assert!(preview.message.contains("2 条"));
+    player.send(Open(None));
+    player.send(Search(String::new()));
+    player.send(ConfirmCleanup(preview.id));
+    let kept = until(&player, |s| s.cleanup.is_none() && s.playlist.is_none());
+    assert_eq!(kept.tracks.len(), 2);
+    player.send(Open(first.playlist));
+    let cleared = until(&player, |s| s.playlist == first.playlist);
+    assert!(cleared.tree.iter().all(|list| list.tracks.is_empty()));
+    player.send(PreviewCleanup(CleanupScope::Playlists));
+    until(&player, |s| {
+        s.cleanup.is_none() && s.status.contains("没有失效")
+    });
+}
+
+#[test]
+fn cleanup_preserves_playlist_entries_added_after_preview() {
+    let dir = tempdir().unwrap();
+    let song = dir.path().join("失效.wav");
+    silence(&song);
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Import(vec![song.clone()]));
+    let first = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    let track = first.tracks[0].id;
+    player.send(Create("第二个歌单".into()));
+    let second = until(&player, |s| s.playlists.len() == 2);
+    fs::remove_file(song).unwrap();
+
+    player.send(PreviewCleanup(CleanupScope::Playlists));
+    let preview = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
+    player.send(AddTo(second.playlist.unwrap(), vec![track]));
+    player.send(ConfirmCleanup(preview.id));
+    let result = until(&player, |s| s.cleanup.is_none());
+    assert!(result.tree[0].tracks.is_empty());
+    assert_eq!(result.tree[1].tracks.len(), 1);
+
+    player.send(PreviewCleanup(CleanupScope::Library));
+    let preview = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
+    player.send(AddTo(first.playlist.unwrap(), vec![track]));
+    player.send(ConfirmCleanup(preview.id));
+    let result = until(&player, |s| s.cleanup.is_none());
+    assert!(result.tree.iter().all(|list| list.tracks.len() == 1));
+}
+
+#[test]
+fn cleanup_rechecks_files_and_rejects_stale_confirmations() {
+    let dir = tempdir().unwrap();
+    let a = dir.path().join("失效.wav");
+    let b = dir.path().join("恢复.wav");
+    let c = dir.path().join("后来失效.wav");
+    for file in [&a, &b, &c] {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "one").unwrap();
+    player.send(Import(vec![a.clone(), b.clone(), c.clone()]));
+    let view = until(&player, |s| !s.scanning && s.tracks.len() == 3);
+    fs::remove_file(&a).unwrap();
+    fs::remove_file(&b).unwrap();
+    player.send(PreviewCleanup(CleanupScope::Playlists));
+    let old = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
+    player.send(PreviewCleanup(CleanupScope::Library));
+    let next = until(&player, |s| {
+        s.cleanup.as_ref().is_some_and(|p| p.id != old.id)
+    })
+    .cleanup
+    .unwrap();
+    assert!(next.message.contains("2 个"));
+    player.send(ConfirmCleanup(old.id));
+    player.send(Open(None));
+    let untouched = until(&player, |s| s.playlist.is_none());
+    assert_eq!(untouched.cleanup, Some(next.clone()));
+    assert_eq!(untouched.tracks.len(), 3);
+    silence(&b);
+    fs::remove_file(&c).unwrap();
+    player.send(ConfirmCleanup(next.id));
+    let result = until(&player, |s| s.cleanup.is_none());
+    assert_eq!(result.tracks.len(), 2);
+    assert!(result.tracks.iter().all(|t| t.path != a.to_str().unwrap()));
+    fs::remove_file(&b).unwrap();
+    player.send(ConfirmCleanup(next.id));
+    player.send(Open(view.playlist));
+    until(&player, |s| {
+        s.playlist == view.playlist && s.tracks.len() == 2
+    });
 }
 
 #[test]
@@ -123,6 +297,12 @@ fn session_is_durable_and_private_to_the_ui() {
 #[ignore = "需要可用的音频输出设备"]
 fn play_pause_seek_and_restore() {
     let dir = tempdir().unwrap();
+    let plays = || {
+        rusqlite::Connection::open(dir.path().join("library.sqlite3"))
+            .unwrap()
+            .query_row("SELECT play_count FROM tracks", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
     let wav = dir.path().join("测试 音频.wav");
     silence(&wav);
     fs::write(wav.with_extension("lrc"), "[00:00]第一行\n[00:04]第二行").unwrap();
@@ -143,10 +323,12 @@ fn play_pause_seek_and_restore() {
     let s = player.snapshot();
     assert_eq!(s.position_ms, 5100);
     assert_eq!(s.playback, Playback::Stopped);
+    assert_eq!(plays(), 1);
     player.send(Toggle);
     until(&player, |s| {
         s.playback == Playback::Playing && s.position_ms > 5100
     });
+    assert_eq!(plays(), 2);
     player.send(Stop);
     until(&player, |s| {
         s.playback == Playback::Stopped && s.position_ms == 0

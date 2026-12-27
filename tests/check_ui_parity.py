@@ -129,7 +129,7 @@ def exercise(ui, screen, window, folder, output):
         raise AssertionError("、".join(failures))
 
 
-def transfer(ui, screen, output):
+def transfer(ui, screen, window, output):
     database = profile_root() / "rust/library.sqlite3"
     with closing(sqlite3.connect(database)) as db:
         source = db.execute("SELECT id FROM lists").fetchone()[0]
@@ -144,6 +144,8 @@ def transfer(ui, screen, output):
         time.sleep(3)
         for action, y, count in [("copy", 330, 1), ("move", 370, 2)]:
             click(120, y)
+            time.sleep(.3)
+            highlight = capture(window).getpixel((370, y))
             xdo("mousemove", 124, y, "click", 3, "mousemove", 1190, 805)
             if ui == "egui":
                 xdo("mousemove", 176, y + (15 if count == 1 else 40))
@@ -162,6 +164,13 @@ def transfer(ui, screen, output):
             expected = original if count == 1 else original[:1] + original[2:]
             if songs(source) != expected:
                 raise AssertionError(f"{action} 源歌单内容错误")
+            xdo("key", "--delay", 100, "ctrl+f")
+            xdo("type", "01.flac" if count == 1 else "02.flac")
+            target_y = 450 if count == 1 else 370
+            wait_for(lambda: capture(window).getpixel((370, target_y)) == highlight,
+                     f"{action} 目标歌单未选中刚转入的歌曲")
+            xdo("key", "Escape")
+            time.sleep(.4)
 
 
 def check(ui, binary, output, folder):
@@ -176,7 +185,7 @@ def check(ui, binary, output, folder):
         if ui != "qt":
             click(474, 246)
             time.sleep(.5)
-            transfer(ui, screen, Path(output))
+            transfer(ui, screen, window, Path(output))
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")

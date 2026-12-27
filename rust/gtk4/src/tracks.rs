@@ -166,6 +166,9 @@ impl Tracks {
                 }
             });
             widget.add_controller(click);
+            if list.is_some() {
+                widget.add_controller(super::file_drop(&playback, list));
+            }
             if list.is_some() && state.query.is_empty() {
                 if row.id().is_some() {
                     let drag = gtk::DragSource::builder()

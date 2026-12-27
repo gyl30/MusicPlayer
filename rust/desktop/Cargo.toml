@@ -15,5 +15,7 @@ image = { workspace = true, features = ["ico"] }
 [dependencies]
 cosmic-text = { version = "0.15", default-features = false, features = ["std", "fontconfig"] }
 image.workspace = true
+notify-rust = "4.19"
 player-core.workspace = true
+raw-window-handle = "0.6"
 resvg = {version = "0.49", default-features = false}

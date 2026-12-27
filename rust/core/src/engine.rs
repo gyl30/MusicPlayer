@@ -34,9 +34,16 @@ fn window_size((w, h, maximized): (u32, u32, bool)) -> (u32, u32, bool) {
     (w.clamp(340, 16384), h.clamp(400, 16384), maximized)
 }
 
+enum Start {
+    PlayAt(u64),
+    Repeat,
+}
+
 pub struct Engine {
     pub state: Snapshot,
     db: Library,
+    cleanup: Option<library::CleanupPlan>,
+    cleanup_id: u64,
     catalog: catalog::Catalog,
     version: i64,
     ui: String,
@@ -48,6 +55,7 @@ pub struct Engine {
     scanner: Scanner,
     pending: usize,
     imported: usize,
+    duplicates: usize,
     failed: usize,
 }
 
@@ -85,6 +93,8 @@ impl Engine {
         let mut engine = Self {
             version: db.version()?,
             db,
+            cleanup: None,
+            cleanup_id: 0,
             catalog: catalog::Catalog::default(),
             ui,
             state,
@@ -101,6 +111,7 @@ impl Engine {
             scanner: Scanner::spawn()?,
             pending: 0,
             imported: 0,
+            duplicates: 0,
             failed: 0,
         };
         engine.reload(&mut Output::default())?;
@@ -149,6 +160,7 @@ impl Engine {
         if self.state.playing_list.is_some_and(deleted) {
             self.stop(audio);
         }
+        self.sync_current(audio)?;
         self.refresh_tracks_and_order()
     }
 
@@ -224,7 +236,6 @@ impl Engine {
         let version = self.db.version()?;
         if self.version != version {
             self.reload(audio)?;
-            self.sync_current(audio)?;
             self.version = version;
         }
         Ok(())
@@ -237,6 +248,15 @@ impl Engine {
                 self.stop(audio);
             }
         }
+        if self.state.playback == Playback::Stopped
+            && self.retries == 0
+            && let (Some(list), Some(track)) = (self.state.playing_list, &self.state.current)
+        {
+            self.state.playing_list = self.db.restore_list(track.id, list)?;
+            if self.state.playing_list.is_none() {
+                self.stop(audio);
+            }
+        }
         Ok(())
     }
 
@@ -246,8 +266,17 @@ impl Engine {
         }
     }
 
-    fn start(&mut self, id: TrackId, ms: u64, audio: &mut Output) -> Result<()> {
+    fn start(&mut self, id: TrackId, start: Start, audio: &mut Output) -> Result<()> {
         let track = self.db.get(id)?.context("曲目已不存在")?;
+        let ms = match start {
+            Start::PlayAt(ms) => {
+                if let Err(err) = self.db.increment_play_count(id) {
+                    eprintln!("更新播放次数失败 {err}");
+                }
+                ms
+            }
+            Start::Repeat => 0,
+        };
         self.retry = crossbeam_channel::never();
         audio.stop();
         self.state.playback = Playback::Stopped;
@@ -308,7 +337,7 @@ impl Engine {
             .queue(&self.db, self.state.playing_list, self.state.grouping)?;
         if let Some(&id) = ids.first() {
             self.order.reset(ids);
-            return self.start(id, 0, audio);
+            return self.start(id, Start::PlayAt(0), audio);
         }
         self.set_status("请先添加歌曲。".into());
         Ok(())
@@ -326,11 +355,33 @@ impl Engine {
             );
         }
         if let Some(next) = self.order.adjacent(current, self.state.mode, action) {
-            self.start(next, 0, audio)?;
+            let start = if action == Advance::Finished
+                && self.state.mode == Mode::SingleLoop
+                && next == current
+            {
+                Start::Repeat
+            } else {
+                Start::PlayAt(0)
+            };
+            self.start(next, start, audio)?;
         } else if action == Advance::Finished || self.retries > 0 {
             self.stop(audio);
         }
         Ok(())
+    }
+
+    fn open(&mut self, playlist: Option<PlaylistId>, audio: &mut Output) -> Result<()> {
+        let s = &mut self.state;
+        ensure!(
+            playlist.is_none_or(|id| s.playlists.iter().any(|p| p.id == id)),
+            "找不到歌单"
+        );
+        if playlist.is_none() && s.playlist.is_some() {
+            self.catalog.invalidate_library();
+        }
+        s.playlist = playlist;
+        self.catalog.display(&self.db, s)?;
+        self.maintain(audio)
     }
 
     fn enqueue(&mut self, paths: Vec<PathBuf>, refresh: bool) -> Result<()> {
@@ -342,6 +393,7 @@ impl Engine {
         })?;
         if self.pending == 0 {
             self.imported = 0;
+            self.duplicates = 0;
             self.failed = 0;
         }
         self.pending += 1;
@@ -356,9 +408,11 @@ impl Engine {
         }
         self.state.scanning = self.pending > 0;
         self.failed += batch.failed;
+        self.duplicates += batch.duplicates;
         if !batch.tracks.is_empty() {
             if batch.refresh {
                 self.db.rescan(&batch.tracks)?;
+                self.imported += batch.tracks.len();
                 if let Some(current) = &self.state.current
                     && batch.tracks.iter().any(|t| t.path == current.path)
                 {
@@ -366,18 +420,30 @@ impl Engine {
                     self.load_artwork();
                 }
             } else {
-                self.db.import(batch.list, &batch.tracks)?;
+                let duplicates = self.db.import(batch.list, &batch.tracks)?;
+                self.imported += batch.tracks.len() - duplicates;
+                self.duplicates += duplicates;
             }
-            self.imported += batch.tracks.len();
             self.refresh_tracks_and_order()?;
         }
-        self.set_status(if self.imported == 0 && self.failed == 0 {
-            "未找到支持的音频文件".into()
-        } else if self.failed == 0 && !self.state.scanning {
-            String::new()
-        } else {
-            format!("已处理 {} 首，失败 {} 首", self.imported, self.failed)
-        });
+        self.set_status(
+            if self.duplicates > 0 && !self.state.scanning && self.failed == 0 {
+                if self.imported == 0 {
+                    "选择的歌曲已存在于当前歌单。".into()
+                } else {
+                    format!(
+                        "已添加 {} 首歌曲，跳过 {} 首已存在的歌曲。",
+                        self.imported, self.duplicates
+                    )
+                }
+            } else if self.imported == 0 && self.failed == 0 {
+                "未找到支持的音频文件".into()
+            } else if self.failed == 0 && !self.state.scanning {
+                String::new()
+            } else {
+                format!("已处理 {} 首，失败 {} 首", self.imported, self.failed)
+            },
+        );
         Ok(())
     }
 
@@ -386,6 +452,13 @@ impl Engine {
         let s = &mut self.state;
         match command {
             Import(paths) => self.enqueue(paths, false)?,
+            ImportTo(playlist, paths) => {
+                if playlist != s.playlist {
+                    self.open(playlist, audio)?;
+                    ensure!(self.state.playlist == playlist, "目标歌单已删除");
+                }
+                self.enqueue(paths, false)?;
+            }
             RescanLibrary => self.enqueue(self.db.paths()?, true)?,
             Rescan(ids) => {
                 let mut paths = Vec::new();
@@ -406,18 +479,18 @@ impl Engine {
                 }
                 self.state.playing_list = Some(list);
                 self.reset_order()?;
-                self.start(id, 0, audio)?;
+                self.start(id, Start::PlayAt(0), audio)?;
             }
             Play(id) => {
                 self.state.playing_list = s.playlist;
                 self.reset_order()?;
-                self.start(id, 0, audio)?;
+                self.start(id, Start::PlayAt(0), audio)?;
             }
             Toggle => match s.playback {
                 Playback::Stopped => {
                     if let Some(t) = &s.current {
                         let (id, ms) = (t.id, s.position_ms);
-                        self.start(id, ms, audio)?;
+                        self.start(id, Start::PlayAt(ms), audio)?;
                     } else {
                         self.play_first(audio)?;
                     }
@@ -492,14 +565,7 @@ impl Engine {
                 s.query = trimmed.to_owned();
                 self.catalog.display(&self.db, s)?;
             }
-            Open(playlist) => {
-                ensure!(
-                    playlist.is_none_or(|id| s.playlists.iter().any(|p| p.id == id)),
-                    "找不到歌单"
-                );
-                s.playlist = playlist;
-                self.catalog.display(&self.db, s)?;
-            }
+            Open(playlist) => self.open(playlist, audio)?,
             Group(grouping) => {
                 s.grouping = grouping;
                 self.catalog.display(&self.db, s)?;
@@ -517,7 +583,8 @@ impl Engine {
                 self.reload(audio)?;
             }
             AddTo(to, ids) => {
-                self.db.transfer(None, to, ids, None)?;
+                let transfer = self.db.transfer(None, to, ids, None)?;
+                s.transfer = s.playlist.map(|_| Arc::new(transfer));
                 self.refresh_tracks_and_order()?;
             }
             MoveTo {
@@ -528,9 +595,11 @@ impl Engine {
             } => {
                 let moving_current = Some(from) == s.playing_list
                     && s.current.as_ref().is_some_and(|t| ids.contains(&t.id));
-                self.db.transfer(Some(from), to, ids, before)?;
+                let transfer = self.db.transfer(Some(from), to, ids, before)?;
+                s.transfer = Some(Arc::new(transfer));
                 self.refresh_tracks_and_order()?;
                 if moving_current {
+                    self.state.manual_step = false;
                     self.state.playing_list = Some(to);
                     self.reset_order()?;
                 }
@@ -544,16 +613,30 @@ impl Engine {
                 self.sync_current(audio)?;
                 self.refresh_tracks_and_order()?;
             }
-            Cleanup => {
-                let missing: Vec<_> = self
-                    .db
-                    .tracks(None, Grouping::None)?
-                    .into_iter()
-                    .filter(|t| Path::new(&t.path).try_exists().is_ok_and(|v| !v))
-                    .map(|t| t.id)
-                    .collect();
-                self.db.remove(None, &missing)?;
-                self.set_status(format!("清理了 {} 条失效记录", missing.len()));
+            PreviewCleanup(scope) => {
+                s.cleanup = None;
+                self.cleanup = None;
+                let plan = self.db.plan_cleanup(scope)?;
+                self.cleanup_id += 1;
+                if let Some(preview) = plan.preview(self.cleanup_id) {
+                    s.cleanup = Some(preview);
+                    self.cleanup = Some(plan);
+                } else {
+                    self.set_status(match scope {
+                        CleanupScope::Playlists => "歌单中没有失效文件。".into(),
+                        CleanupScope::Library => "音乐库中没有失效文件。".into(),
+                    });
+                }
+            }
+            ConfirmCleanup(id) => {
+                if s.cleanup.take_if(|p| p.id == id).is_none() {
+                    return Ok(());
+                }
+                let Some(plan) = self.cleanup.take() else {
+                    return Ok(());
+                };
+                let removed = self.db.cleanup(plan)?;
+                self.set_status(format!("清理了 {removed} 条失效记录"));
                 self.sync_current(audio)?;
                 self.refresh_tracks_and_order()?;
             }

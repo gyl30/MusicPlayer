@@ -69,6 +69,9 @@ def check_search(window, library):
     wait_for(lambda: selected_rows() == [0], "搜索回车未单选首曲")
     xdo("key", "--delay", 100, "shift+Down")
     wait_for(lambda: selected_rows() == [0, 1], "搜索后 Shift+↓ 应只选中前两首")
+    if not library:
+        click(22, first)
+        wait_for(lambda: not has_text(y), "未折叠搜索结果")
     xdo("key", "--delay", 100, "ctrl+f", "Right")
     before = capture(window)
     xdo("key", "--delay", 12, "9", "Return")
@@ -250,6 +253,34 @@ def check_list(window, ui):
     wait_for(distinct, "深色主题也应区分播放行和选中行")
 
 
+def check_seek(window, database):
+    click(22, 290)
+    click(120, 370, 2)
+    time.sleep(.8)
+    xdo("key", "space")
+    time.sleep(.3)
+
+    def elapsed():
+        return capture(window).crop((189, 143, 224, 165)).tobytes()
+
+    before = elapsed()
+    xdo("mousemove", 234, 154, "mousedown", 1)
+    try:
+        xdo("mousemove", 405, 154)
+        wait_for(lambda: elapsed() != before, "拖动时没有预览目标时间")
+        with closing(sqlite3.connect(database)) as db:
+            def saved():
+                row = db.execute("SELECT state FROM sessions").fetchone()
+                return row and json.loads(row[0])
+
+            state = wait_for(lambda: (s := saved()) and s["current"] and s, "未保存暂停位置", 8)
+            if state["position_ms"] > 3000:
+                raise AssertionError("拖动未松手就改变了实际播放位置")
+    finally:
+        xdo("mouseup", 1, "mousemove", 1100, 800)
+    time.sleep(.4)
+
+
 def check_notice(window):
     def footer():
         return capture(window).crop((50, 660, 490, 735)).tobytes()
@@ -283,6 +314,38 @@ def confirm_remove(ui, window, screen):
         xdo("key", "Tab", "Return")
     else:
         click(*{"iced": (151, 365), "egui": (177, 380)}[ui])
+
+
+def check_cleanup(ui, window, screen, db, paths):
+    def counts():
+        return db.execute("SELECT (SELECT count(*) FROM tracks), count(*) FROM entries").fetchone()
+
+    wait_for(lambda: counts() == (2, 2), "清理用曲目未导入")
+    paths[1].unlink()
+    for cancel in (True, False):
+        xdo("mousemove", 240, 390)
+        time.sleep(.2)
+        xdo("click", 3)
+        time.sleep(.4)
+        click(285, 436)
+        time.sleep(.6)
+        if counts() != (2, 2):
+            raise AssertionError("未确认就清理了失效记录")
+        if cancel:
+            if ui == "gtk4":
+                dialog = wait_for(lambda: gtk_dialog(window, screen), "未显示清理确认框")
+                xdo("windowfocus", dialog.id)
+            xdo("key", "Escape")
+            time.sleep(.3)
+            xdo("windowfocus", window.id)
+        elif ui == "egui":
+            click(181, 380)
+        else:
+            confirm_remove(ui, window, screen)
+    wait_for(lambda: counts() == (2, 1), "歌单清理应保留音乐库中的记录")
+    remaining = db.execute("SELECT path FROM tracks JOIN entries ON entries.track=tracks.id").fetchone()
+    if remaining != (str(paths[0]),) or not paths[0].is_file():
+        raise AssertionError("歌单清理误删有效曲目")
 
 
 def check_remove(ui, window, screen, db, case):
@@ -320,7 +383,7 @@ def check(ui, binary, case):
     root = profile_root()
     removal = case in ("remove", "stale", "switch")
     paths = [] if case == "notice" else samples(root)
-    if removal:
+    if removal or case == "cleanup":
         paths = paths[:2]
     screen = display.Display()
     app = subprocess.Popen([binary, *([] if ui == "qt" else paths)], env=player_env(root / "rust"))
@@ -332,10 +395,15 @@ def check(ui, binary, case):
             import_qt(window)
         if case in ("search-playlist", "search-library"):
             check_search(window, case == "search-library")
+        elif case == "seek":
+            check_seek(window, root / "rust/library.sqlite3")
         elif case == "boundaries":
             check_boundaries(window)
         elif case == "clipboard":
             check_clipboard(window)
+        elif case == "cleanup":
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                check_cleanup(ui, window, screen, db, paths)
         elif removal:
             database = root / "rust/library.sqlite3"
             with closing(sqlite3.connect(database)) as db:
@@ -355,6 +423,11 @@ def check(ui, binary, case):
             expected = paths[-1] if case == "boundaries" else paths[9]
             if current != (str(expected),):
                 raise AssertionError(f"应播放 {expected.stem}，实际曲目为 {current}")
+        if case == "seek":
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+                if not 18_000 <= saved["position_ms"] <= 22_000:
+                    raise AssertionError(f"松手后未跳到预览位置，实际为 {saved['position_ms']} ms")
         if removal:
             with closing(sqlite3.connect(database)) as db:
                 count = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
@@ -378,7 +451,7 @@ def main():
         binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
-        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale"]
+        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup"]
         cases.extend(["search-playlist", "search-library", "boundaries"])
         if ui == "gpui":
             cases.append("clipboard")

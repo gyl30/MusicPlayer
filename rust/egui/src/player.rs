@@ -138,11 +138,14 @@ impl App {
         } else {
             clock(s.duration_ms)
         };
+        let seek_id = ui.id().with(("meter", false));
+        let preview = ui.data(|data| data.get_temp::<f32>(seek_id));
+        let elapsed = preview.map_or(s.position_ms, |value| (value * s.duration_ms as f32) as u64);
         let pos = label(
             ui,
             pos2(left, time_y),
             Align2::LEFT_CENTER,
-            &clock(s.position_ms),
+            &clock(elapsed),
             k.font(13., false),
             k.muted,
         );
@@ -317,6 +320,24 @@ impl App {
                 .rect_stroke(r, 3, (1., k.accent), egui::StrokeKind::Inside);
         }
         let f = change.unwrap_or(frac).clamp(0., 1.);
+        let change = if volume {
+            change
+        } else if response.clicked() || response.drag_stopped() {
+            ui.data_mut(|data| data.remove::<f32>(response.id));
+            change
+        } else {
+            let old = ui.data(|data| data.get_temp::<f32>(response.id));
+            if old != change {
+                ui.data_mut(|data| match change {
+                    Some(value) => {
+                        data.insert_temp(response.id, value);
+                    }
+                    None => data.remove::<f32>(response.id),
+                });
+                ui.ctx().request_repaint();
+            }
+            None
+        };
         if !volume && k.classic {
             classic_seek(ui, k, r, f, response.hovered() || response.dragged());
             return change;

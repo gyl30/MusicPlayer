@@ -242,7 +242,7 @@ fn build(app: &gtk::Application, player: &Player) {
         let _ = tx.send(event);
     });
     window.connect_close_request(move |window| {
-        if tray.available() {
+        if tray.close_to_tray() {
             window.hide();
             glib::Propagation::Stop
         } else {
@@ -265,6 +265,10 @@ fn build(app: &gtk::Application, player: &Player) {
         }
         let state = player.snapshot();
         let old = last.as_ref();
+        if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(old, &state) {
+            let controller = player.clone();
+            dialogs::ask(&window, &label, None, move |_| controller.send(cmd.clone()));
+        }
         let restyle = old.is_none_or(|s| s.theme != state.theme);
         let maximized = window.is_maximized();
         if restyle || dimensions.2 != maximized {
@@ -414,13 +418,7 @@ fn build(app: &gtk::Application, player: &Player) {
     window.present();
 }
 
-fn install_input(
-    window: &gtk::ApplicationWindow,
-    player: &Player,
-    search: &gtk::SearchEntry,
-    tracks: &tracks::Tracks,
-    lyrics_toggle: &gtk::ToggleButton,
-) {
+fn file_drop(player: &Player, list: Option<player_core::PlaylistId>) -> gtk::DropTarget {
     let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     let controller = player.clone();
     drop.connect_drop(move |_, value, _, _| {
@@ -435,10 +433,20 @@ fn install_input(
         if paths.is_empty() {
             return false;
         }
-        controller.send(Command::Import(paths));
+        player_desktop::drop_files::import(&controller, list, paths);
         true
     });
-    window.add_controller(drop);
+    drop
+}
+
+fn install_input(
+    window: &gtk::ApplicationWindow,
+    player: &Player,
+    search: &gtk::SearchEntry,
+    tracks: &tracks::Tracks,
+    lyrics_toggle: &gtk::ToggleButton,
+) {
+    window.add_controller(file_drop(player, None));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let window_ref = window.downgrade();

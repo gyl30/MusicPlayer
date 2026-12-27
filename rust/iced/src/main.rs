@@ -64,6 +64,8 @@ enum Message {
     Select(usize),
     Activate(usize),
     Drop(usize),
+    FileDropped(window::Id, std::path::PathBuf),
+    ImportDrop(std::path::PathBuf, Option<Point>),
     Release,
     Scroll(f32),
     Modifiers(Modifiers),
@@ -86,8 +88,7 @@ enum Message {
     AdjustVolume(VolumeKey),
     BlurVolume,
     Back,
-    Window(window::Id, Option<Point>),
-    Monitor(Size),
+    LyricsWindow(window::Id, Option<Point>, Size),
     Search,
     SubmitSearch,
     SearchFocused(bool),
@@ -133,8 +134,6 @@ struct App {
     dragging: Option<usize>,
     modifiers: Modifiers,
     cursor: Point,
-    window: Option<(window::Id, Option<Point>)>,
-    screen: Option<Size>,
     offset: f32,
     size: Size,
     maximized: bool,
@@ -142,7 +141,7 @@ struct App {
     lyric_scroll: Scroll,
     wheel: player_desktop::transport::Wheel,
     animate_lyrics: bool,
-    width_growth: f32,
+    expansion: player_desktop::lyrics::Expansion,
     seek: Option<f64>,
     title_start: Instant,
 }
@@ -173,8 +172,6 @@ impl App {
             dragging: None,
             modifiers: Modifiers::default(),
             cursor: Point::ORIGIN,
-            window: None,
-            screen: None,
             offset: 0.,
             size: Size::new(w as f32, h as f32),
             maximized,
@@ -182,7 +179,7 @@ impl App {
             lyric_scroll: Scroll::default(),
             wheel: Default::default(),
             animate_lyrics: false,
-            width_growth: 0.,
+            expansion: Default::default(),
             seek: None,
             title_start: Instant::now(),
         }
@@ -190,12 +187,6 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         use iced::Event;
         let events = event::listen_with(|event, status, id| match event {
-            Event::Window(window::Event::Opened { position, .. }) => {
-                Some(Message::Window(id, position))
-            }
-            Event::Window(window::Event::Moved(position)) => {
-                Some(Message::Window(id, Some(position)))
-            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
             | Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                 if status == event::Status::Captured =>
@@ -203,9 +194,7 @@ impl App {
                 Some(Message::MenuAnchor)
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::Cursor(position)),
-            Event::Window(window::Event::FileDropped(file)) => {
-                Some(Message::Send(Command::Import(vec![file])))
-            }
+            Event::Window(window::Event::FileDropped(file)) => Some(Message::FileDropped(id, file)),
             Event::Window(window::Event::CloseRequested) => Some(Message::Close),
             Event::Window(window::Event::Resized(size)) => Some(Message::Resize(size)),
             Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
@@ -413,7 +402,7 @@ impl App {
     fn handle(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::Close => {
-                return if self.tray.available() {
+                return if self.tray.close_to_tray() {
                     self.set_hidden(true)
                 } else {
                     iced::exit()
@@ -441,6 +430,11 @@ impl App {
                 if next.current.as_ref().map(|t| t.id) != self.state.current.as_ref().map(|t| t.id)
                 {
                     self.title_start = Instant::now();
+                }
+                if let Some((label, cmd)) =
+                    player_desktop::library::cleanup_prompt(Some(&self.state), &next)
+                {
+                    self.popup = Popup::Confirm(label, cmd);
                 }
                 let update = self.library.sync(Some(&self.state), &next);
                 if update.rebuilt {
@@ -662,12 +656,6 @@ impl App {
                 };
                 return self.send(cmd);
             }
-            Message::Window(id, position) => {
-                self.window = Some((id, position));
-                return window::monitor_size(id)
-                    .and_then(|size| Task::done(Message::Monitor(size)));
-            }
-            Message::Monitor(size) => self.screen = Some(size),
             Message::LyricsWheel(delta) | Message::VolumeWheel(delta) => {
                 let now = Instant::now();
                 let y = match delta {
@@ -704,33 +692,30 @@ impl App {
             Message::Lyrics => {
                 self.popup = Popup::Closed;
                 self.lyrics = !self.lyrics;
+                if !self.maximized {
+                    return window::oldest().and_then(|id| {
+                        window::position(id).then(move |pos| {
+                            window::monitor_size(id).and_then(move |screen| {
+                                Task::done(Message::LyricsWindow(id, pos, screen))
+                            })
+                        })
+                    });
+                }
+            }
+            Message::LyricsWindow(id, pos, screen) => {
+                let (width, moved) = self.expansion.resize(
+                    self.lyrics,
+                    self.size.width,
+                    pos.map(|p| p.x),
+                    0.0..screen.width,
+                );
                 let mut tasks = vec![];
-                if !self.maximized
-                    && let Some((id, pos)) = self.window
-                    && let Some(screen) = self.screen
-                    && screen.width >= BESIDE_MIN_WIDTH
-                {
-                    let delta = if self.lyrics {
-                        self.width_growth =
-                            (screen.width - self.size.width).clamp(0., LYRICS_PANEL_WIDTH);
-                        self.width_growth
-                    } else if self.size.width >= BESIDE_MIN_WIDTH {
-                        -self.width_growth
-                    } else {
-                        0.
-                    };
-                    if delta != 0. {
-                        let target = Size::new(self.size.width + delta, self.size.height);
-                        if let Some(mut pos) = pos
-                            && pos.x >= 0.
-                            && pos.x < screen.width
-                            && pos.x + target.width > screen.width
-                        {
-                            pos.x = screen.width - target.width;
-                            tasks.push(window::move_to(id, pos));
-                        }
-                        tasks.push(window::resize(id, target));
-                    }
+                if let (Some(mut pos), Some(x)) = (pos, moved) {
+                    pos.x = x;
+                    tasks.push(window::move_to(id, pos));
+                }
+                if width != self.size.width {
+                    tasks.push(window::resize(id, Size::new(width, self.size.height)));
                 }
                 return Task::batch(tasks);
             }
@@ -747,14 +732,35 @@ impl App {
                 }
                 self.library.toggle(i, &self.state);
             }
+            Message::FileDropped(id, path) => {
+                return window::scale_factor(id).then(move |scale| {
+                    let path = path.clone();
+                    window::run(id, move |window| {
+                        let point = player_desktop::drop_files::position(window, scale)
+                            .map(|(x, y)| Point::new(x, y));
+                        Message::ImportDrop(path, point)
+                    })
+                });
+            }
+            Message::ImportDrop(path, point) => {
+                let row = self.song_at(point.unwrap_or(self.cursor)).map(|(i, _)| i);
+                player_desktop::drop_files::import(
+                    &self.player,
+                    self.library.drop_target(row),
+                    vec![path],
+                );
+            }
             Message::Drop(i) => {
                 if let Some(from) = self.dragging.take() {
                     if from == i {
                         if !self.modifiers.command() && !self.modifiers.shift() {
                             self.select(i, false, false);
                         }
-                    } else if let Some(cmd) = self.library.reorder(from, i, false) {
-                        return self.send(cmd);
+                    } else {
+                        let after = self.song_at(self.cursor) == Some((i, true));
+                        if let Some(cmd) = self.library.reorder(from, i, after) {
+                            return self.send(cmd);
+                        }
                     }
                 }
             }
@@ -781,7 +787,9 @@ impl App {
         } else {
             dialog.pick_files()
         };
-        files.map_or_else(Task::none, |files| self.send(Command::Import(files)))
+        files.map_or_else(Task::none, |files| {
+            self.send(Command::ImportTo(self.library.source(), files))
+        })
     }
 }
 fn same_cover(next: &Snapshot, prev: &Snapshot) -> bool {

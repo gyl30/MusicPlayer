@@ -30,6 +30,10 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn invalidate_library(&mut self) {
+        self.library = None;
+    }
+
     fn library(&mut self, db: &Library, grouping: Grouping) -> Result<&TrackList> {
         if self
             .library
@@ -40,7 +44,10 @@ impl Catalog {
                 grouping,
                 db.tracks(None, grouping)?
                     .into_iter()
-                    .map(Arc::new)
+                    .map(|mut track| {
+                        track.unavailable = !std::path::Path::new(&track.path).is_file();
+                        Arc::new(track)
+                    })
                     .collect(),
             ));
             self.search.remove(&None);

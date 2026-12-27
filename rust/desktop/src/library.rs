@@ -20,7 +20,9 @@ impl Row {
             list,
             song: Some(t.clone()),
             striped: index % 2 == 1,
-            duration: if t.duration_ms == 0 {
+            duration: if t.unavailable {
+                "失效".into()
+            } else if t.duration_ms == 0 {
                 "--:--".into()
             } else {
                 clock(t.duration_ms)
@@ -134,6 +136,18 @@ impl Library {
 
     /// GTK 需要在替换行之前从原生控件读回原来的选择。
     pub fn prepare(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> bool {
+        if previous.is_some_and(|old| old.query != state.query) {
+            self.search_collapsed.clear();
+        }
+        if let Some(transfer) = previous.and_then(|old| state.new_transfer(old)) {
+            self.source = Some(transfer.destination);
+            self.selected = transfer.ids.iter().copied().collect();
+            self.anchor = transfer.ids.first().copied().map(Target::Track);
+            self.cursor = self.anchor.map(|target| Cursor {
+                target,
+                index: None,
+            });
+        }
         let expanded = self.follow_playback(state);
         let changed = previous.is_none_or(|old| {
             old.playlist.is_some() != state.playlist.is_some()
@@ -306,6 +320,13 @@ impl Library {
         self.source
     }
 
+    pub fn drop_target(&self, index: Option<usize>) -> Option<PlaylistId> {
+        index
+            .and_then(|i| self.rows.get(i))
+            .and_then(|r| r.list)
+            .or(self.source)
+    }
+
     pub fn selected(&self, index: usize) -> bool {
         self.rows.get(index).is_some_and(|r| {
             r.list == self.source
@@ -459,6 +480,14 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
     }
+}
+
+pub fn cleanup_prompt(old: Option<&Snapshot>, state: &Snapshot) -> Option<(String, Command)> {
+    let preview = state.cleanup.as_ref()?;
+    if old.and_then(|s| s.cleanup.as_ref()) == Some(preview) {
+        return None;
+    }
+    Some((preview.message.clone(), Command::ConfirmCleanup(preview.id)))
 }
 
 pub fn removal_prompt(source: Option<PlaylistId>, count: usize) -> String {
@@ -628,7 +657,11 @@ impl Library {
         }
         entries.push((
             "清理失效文件".into(),
-            Confirm("确认清理失效文件".into(), Command::Cleanup),
+            Send(Command::PreviewCleanup(if state.playlist.is_some() {
+                player_core::CleanupScope::Playlists
+            } else {
+                player_core::CleanupScope::Library
+            })),
         ));
         entries
     }
@@ -689,6 +722,30 @@ mod tests {
             playlists: Arc::new(lists),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn transfer_selects_destination_once_and_keeps_hidden_songs_inactive() {
+        let old = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &old);
+        lib.toggle(0, &old);
+        lib.select(1, false, false);
+        let mut new = old.clone();
+        new.transfer = Some(Arc::new(player_core::Transfer {
+            destination: 2,
+            ids: vec![1, 3],
+        }));
+        new.tree = Arc::new((*old.tree).clone());
+        lib.sync(Some(&old), &new);
+        assert!(!lib.selected(1));
+        assert!(lib.selection().is_empty());
+        lib.toggle(4, &new);
+        assert_eq!(lib.selection(), [1, 3]);
+        assert!(lib.selected(5) && lib.selected(7));
+        lib.select(6, false, false);
+        lib.sync(Some(&new), &new);
+        assert_eq!(lib.selection(), [2]);
     }
 
     #[test]
@@ -912,6 +969,29 @@ mod tests {
     }
 
     #[test]
+    fn drop_uses_the_visible_branch_and_inserts_on_the_chosen_side() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(0, &state);
+        lib.select(1, false, false);
+        assert_eq!(lib.drop_target(Some(4)), Some(2));
+        lib.toggle(4, &state);
+        assert_eq!(lib.drop_target(Some(5)), Some(2));
+        assert_eq!(lib.drop_target(None), Some(1));
+        assert_eq!(lib.drop_target(Some(99)), Some(1));
+        for (to, after, before) in [
+            (4, true, None),
+            (5, false, Some(1)),
+            (5, true, Some(2)),
+            (7, true, None),
+        ] {
+            assert!(matches!(lib.reorder(1, to, after),
+                Some(Command::MoveTo { from: 1, to: 2, before: at, .. }) if at == before));
+        }
+    }
+
+    #[test]
     fn context_and_drag_only_target_visible_tracks_in_the_clicked_playlist() {
         let state = snapshot();
         let filtered = first_track_only(&state);
@@ -956,6 +1036,13 @@ mod tests {
         lib.sync(None, &state);
         assert_eq!(lib.rows.len(), 8);
         lib.toggle(0, &state);
+        let previous = state.clone();
+        lib.sync(Some(&previous), &state);
+        assert!(!lib.rows[0].expanded);
+        state.query = "乙".into();
+        lib.sync(Some(&previous), &state);
+        assert!(lib.rows[0].expanded);
+        assert!(lib.rows[4].expanded);
         state.query.clear();
         lib.sync(None, &state);
         assert!(lib.rows[0].expanded);

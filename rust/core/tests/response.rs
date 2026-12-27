@@ -27,7 +27,8 @@ fn daily_response() {
         "
         INSERT INTO lists VALUES(2,'通勤');
         WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<20000)
-        INSERT INTO tracks SELECT i, '/music/'||i||'.wav', '曲目 '||i,
+        INSERT INTO tracks(id,path,title,artist,album,duration)
+        SELECT i, '/music/'||i||'.wav', '曲目 '||i,
             'Artist '||(i%100), 'Album '||(i%300), 180000 FROM ids;
         INSERT INTO entries SELECT 1+(id-1)/10000,id,id FROM tracks;
     ",

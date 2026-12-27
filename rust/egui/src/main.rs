@@ -59,7 +59,7 @@ fn main() -> anyhow::Result<()> {
                 title_start: 0.,
                 last_click: None,
                 lyrics: false,
-                width_growth: 0.,
+                expansion: Default::default(),
                 lyric_scroll: Default::default(),
                 wheel: Default::default(),
                 dialog: None,
@@ -96,7 +96,7 @@ struct App {
     cover: Option<CoverArt>,
     theme: Option<Theme>,
     lyrics: bool,
-    width_growth: f32,
+    expansion: player_desktop::lyrics::Expansion,
     lyric_scroll: player_desktop::lyrics::Scroll,
     wheel: player_desktop::transport::Wheel,
 }
@@ -105,7 +105,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         use egui::ViewportCommand as Window;
         if ctx.input(|i| i.viewport().close_requested())
-            && self.tray.as_ref().is_some_and(Tray::available)
+            && self.tray.as_ref().is_some_and(Tray::close_to_tray)
         {
             ctx.send_viewport_cmd(Window::CancelClose);
             ctx.send_viewport_cmd(Window::Visible(false));
@@ -129,7 +129,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.request_repaint_after(Duration::from_millis(150));
         let state = self.player.snapshot();
@@ -138,6 +138,11 @@ impl eframe::App for App {
             k.apply(&ctx);
             self.theme = Some(state.theme);
             self.cover = None;
+        }
+        if let Some((label, cmd)) =
+            player_desktop::library::cleanup_prompt(self.previous.as_ref(), &state)
+        {
+            self.dialog = Some(library::Dialog::Confirm(label, cmd));
         }
         self.reveal = self.library.sync(self.previous.as_ref(), &state).reveal;
         if let Some(ref data) = state.cover {
@@ -161,9 +166,16 @@ impl eframe::App for App {
         } else {
             self.cover = None;
         }
+        let mut dropped = Vec::new();
         if !egui::Popup::is_any_open(&ctx) {
             self.context.1.clear();
             if self.dialog.is_none() {
+                dropped = ctx.input_mut(|i| {
+                    std::mem::take(&mut i.raw.dropped_files)
+                        .into_iter()
+                        .filter_map(|f| f.path)
+                        .collect()
+                });
                 self.handle_input(&ctx, &state);
             }
         }
@@ -209,10 +221,25 @@ impl eframe::App for App {
                     w - 2. * k.margin,
                     size.y - y - k.margin,
                 )));
-                if self.lyrics && !beside {
+                let row = if self.lyrics && !beside {
                     self.lines(&mut body, &state, k);
+                    None
                 } else {
-                    self.library(&mut body, &state, k);
+                    let point = if dropped.is_empty() {
+                        None
+                    } else {
+                        player_desktop::drop_files::position(frame, ctx.pixels_per_point())
+                            .map(|(x, y)| egui::pos2(x, y))
+                            .or_else(|| ctx.pointer_hover_pos())
+                    };
+                    self.library(&mut body, &state, k, point)
+                };
+                if !dropped.is_empty() {
+                    player_desktop::drop_files::import(
+                        &self.player,
+                        self.library.drop_target(row),
+                        dropped,
+                    );
                 }
                 if state.scanning || !state.status.is_empty() {
                     let status = if state.status.is_empty() {
@@ -257,43 +284,22 @@ impl App {
             }
         });
         let size = ctx.content_rect().size();
-        if let Some(screen) = monitor
-            && screen.x >= BESIDE_MIN_WIDTH
-        {
-            let change = if self.lyrics {
-                self.width_growth = (screen.x - size.x).clamp(0., LYRICS_PANEL_WIDTH);
-                self.width_growth
-            } else if size.x >= BESIDE_MIN_WIDTH {
-                -self.width_growth
-            } else {
-                0.
-            };
-            if change != 0. {
-                let target = size + vec2(change, 0.);
-                if let Some(mut pos) = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min))
-                    && pos.x >= 0.
-                    && pos.x < screen.x
-                    && pos.x + target.x > screen.x
-                {
-                    pos.x = screen.x - target.x;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+        if let Some(screen) = monitor {
+            let pos = ctx.input(|i| i.viewport().outer_rect.map(|r| r.min));
+            let (width, moved) =
+                self.expansion
+                    .resize(self.lyrics, size.x, pos.map(|p| p.x), 0.0..screen.x);
+            if let (Some(mut pos), Some(x)) = (pos, moved) {
+                pos.x = x;
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            }
+            if width != size.x {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(width, size.y)));
             }
         }
     }
 
     fn handle_input(&mut self, ctx: &egui::Context, s: &Snapshot) {
-        let dropped: Vec<_> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            self.player.send(Command::Import(dropped));
-        }
         // 快速组合键可能在一帧内按下并释放，用按键事件携带的修饰键判断。
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             self.open_search(ctx);
