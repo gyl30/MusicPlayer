@@ -15,13 +15,13 @@ from fuzz_ui import COLORS, MENU, saved
 from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
 
 
-def wait_for(condition, reason, timeout=5):
+def wait_for(condition, reason, timeout=5, interval=0.08):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = condition()
         if result:
             return result
-        time.sleep(0.08)
+        time.sleep(interval)
     raise AssertionError(reason)
 
 
@@ -131,17 +131,38 @@ def check_lyrics(ui, window, theme, song):
     return theme, 0, 80
 
 
+def check_first_mute(window):
+    window.configure(x=0, y=0)
+    window.set_input_focus(X.RevertToParent, X.CurrentTime)
+
+    def first_frame():
+        image = capture(window)
+        if image.size == (540, 740) and image.getpixel((515, 112)) == COLORS["Light"]:
+            return image
+
+    first = wait_for(first_frame, "未绘制初始窗口", interval=.005)
+    click(425, 191)
+    red, _, blue = first.getpixel((470, 191))
+    if blue - red < 90:
+        raise AssertionError("首帧音量条未在常规布局位置显示")
+    return "Light", 0, 0
+
+
 def check(ui, binary, case):
     root = profile_root()
-    song = sample_song() if case != "layout" else None
+    song = sample_song() if case in ("Xp", "Mac") else None
     args = [binary, song] if song and ui != "qt" else [binary]
     screen = display.Display()
     player = subprocess.Popen(args, env=player_env(root / "rust"))
     try:
-        window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
-        xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
-        time.sleep(0.8)
-        expected = check_lyrics(ui, window, case, song) if song else check_layout(ui, window)
+        interval = .005 if case == "first-mute" else .08
+        window = wait_for(lambda: visible_player(screen), "播放器未启动", 12, interval)
+        if case == "first-mute":
+            expected = check_first_mute(window)
+        else:
+            xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
+            time.sleep(0.8)
+            expected = check_lyrics(ui, window, case, song) if song else check_layout(ui, window)
         close_player(screen, window)
         if player.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
@@ -167,7 +188,10 @@ def main():
         parser.error("请用 --qt 指定 Qt 可执行文件")
     for ui in targets:
         binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
-        for case in (["layout", "Xp", "Mac"] if args.lyrics else ["layout"]):
+        cases = ["layout", "Xp", "Mac"] if args.lyrics else ["layout"]
+        if ui == "gtk4":
+            cases.append("first-mute")
+        for case in cases:
             run_isolated(__file__, ui, binary.resolve(strict=True), case)
 
 

@@ -13,7 +13,7 @@ use gtk::{
 };
 use gtk4 as gtk;
 use player_core::{Command, Player, Snapshot, Theme};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
@@ -90,14 +90,14 @@ fn build(app: &gtk::Application, player: &Player) {
     let left = gtk::Box::new(Vertical, 0);
     left.add_css_class("left");
     left.set_hexpand(true);
+    content.append(&left);
     let viewport = gtk::ScrolledWindow::builder()
-        .child(&left)
+        .child(&content)
         .hexpand(true)
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    content.append(&viewport);
-    root.append(&content);
+    root.append(&viewport);
     let mut transport = transport::mount(&left, player);
     let tools = gtk::Box::new(Horizontal, 6);
     tools.add_css_class("tools");
@@ -174,8 +174,11 @@ fn build(app: &gtk::Application, player: &Player) {
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    scroll.add_css_class("tracks");
+    scroll.set_overlay_scrolling(false);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&scroll));
+    let update_scroll_buttons = tracks::scroll_buttons(&overlay, &scroll);
     overlay.set_vexpand(true);
     let stack = gtk::Stack::new();
     stack.set_hhomogeneous(false);
@@ -194,7 +197,7 @@ fn build(app: &gtk::Application, player: &Player) {
     let add_button = add.clone();
     let entry = search.clone();
     import.connect_clicked(move |_| {
-        if entry.text().is_empty() {
+        if entry.text().trim().is_empty() {
             add_button.emit_clicked();
         } else {
             entry.set_text("");
@@ -209,7 +212,6 @@ fn build(app: &gtk::Application, player: &Player) {
     status.set_halign(gtk::Align::Center);
     status.set_visible(false);
     overlay.add_overlay(&status);
-    let mut status_until = std::time::Instant::now();
     let mut update_lyrics = lyrics::mount(&content, &stack, &lyrics_toggle, player);
     for tab in [&library, &playlists, &find] {
         let toggle = lyrics_toggle.clone();
@@ -292,23 +294,13 @@ fn build(app: &gtk::Application, player: &Player) {
         if restyle || opening || old.is_none_or(|s| s.lyrics.is_empty() != state.lyrics.is_empty())
         {
             open = lyrics_toggle.is_active();
-            set_icon(
-                &lyrics_toggle,
-                state.theme,
-                if open {
-                    "lyrics-active"
-                } else if state.lyrics.is_empty() {
-                    "lyrics-unavailable"
-                } else {
-                    "lyrics"
-                },
-                20,
-            );
-            lyrics_toggle.set_tooltip_text(Some(if open {
-                "隐藏歌词"
-            } else {
-                "显示歌词"
-            }));
+            let available = !state.lyrics.is_empty();
+            let control = player_desktop::transport::lyrics_button(available, open);
+            set_icon(&lyrics_toggle, state.theme, control.icon, 20);
+            lyrics_toggle.update_property(&[gtk::accessible::Property::Label(control.label)]);
+            lyrics_toggle.set_tooltip_text(Some(player_desktop::transport::lyrics_tooltip(
+                available, open,
+            )));
         }
         if old.is_none_or(|s| s.playlist != state.playlist) {
             if state.playlist.is_some() {
@@ -322,10 +314,17 @@ fn build(app: &gtk::Application, player: &Player) {
         }
         let growth = update_lyrics(&window, &state, old);
         let width = window.width();
-        let sidebar = if open && width >= 700 { 360 } else { 0 };
-        let compact = player_desktop::layout::compact((width - sidebar) as f32, state.theme);
+        let layout_width = if width == 0 {
+            window.default_width()
+        } else {
+            width
+        };
+        let sidebar = if open && layout_width >= 700 { 360 } else { 0 };
+        let compact = player_desktop::layout::compact((layout_width - sidebar) as f32, state.theme);
         transport(&state, old, compact);
-        if width - sidebar - 20 < 460 {
+        let list_width =
+            layout_width - sidebar - 2 * player_desktop::layout::margin(state.theme) as i32;
+        if list_width < 460 {
             left.add_css_class("narrow");
         } else {
             left.remove_css_class("narrow");
@@ -346,13 +345,9 @@ fn build(app: &gtk::Application, player: &Player) {
                 player.send(Command::WindowSize(size.0, size.1, size.2));
             }
         }
-        let row_height =
-            if width - sidebar - 20 < 460 && !matches!(state.theme, Theme::Xp | Theme::Mac) {
-                34.
-            } else {
-                40.
-            };
-        if let Some(text) = tracks.update(&state, width - sidebar - 20 >= 800)
+        update_scroll_buttons(state.theme);
+        let row_height = if list_width < 460 { 34. } else { 40. };
+        if let Some(text) = tracks.update(&state, list_width >= 800, &view)
             && let Some(layout) = player_desktop::layout::Hint::fit(
                 text,
                 !state.query.is_empty(),
@@ -376,18 +371,17 @@ fn build(app: &gtk::Application, player: &Player) {
         } else {
             hint.hide();
         }
-        if !state.status.is_empty()
-            && old.is_none_or(|s| s.status != state.status)
-            && !state.status.ends_with("失败 0 首")
-        {
+        if old.is_none_or(|s| s.status != state.status) {
             status.set_label(&state.status);
             status.set_tooltip_text(Some(&state.status));
-            status_until = std::time::Instant::now() + Duration::from_secs(3);
+            status.set_visible(!state.status.is_empty());
         }
-        status.set_visible(status_until > std::time::Instant::now());
         last = Some(state);
         glib::ControlFlow::Continue
     };
+    if refresh().is_break() {
+        return;
+    }
     let task = glib::spawn_future_local(async move {
         while updates.recv().await.is_ok() && refresh().is_continue() {}
     });
@@ -432,6 +426,11 @@ fn install_input(
         let Some(window) = window_ref.upgrade() else {
             return glib::Propagation::Proceed;
         };
+        if gtk::prelude::GtkWindowExt::focus(&window)
+            .is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
+        {
+            return glib::Propagation::Proceed;
+        }
         let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         if ctrl && key == Key::f {
             if window.width() < 700 {
@@ -458,7 +457,7 @@ fn install_input(
                 Key::Left => player.send(Command::Seek(
                     player.snapshot().position_ms.saturating_sub(5000),
                 )),
-                Key::Delete => dialogs::remove(&window, player.clone(), tracks.ids()),
+                Key::Delete => dialogs::remove(&window, player.clone(), tracks.selected_tracks()),
                 _ => return glib::Propagation::Proceed,
             }
         }

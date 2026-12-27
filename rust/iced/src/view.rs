@@ -1,7 +1,7 @@
 use crate::navigation::Target;
 use crate::{
-    App, LINE_HEIGHT, Message, Popup, frame,
-    skin::{flat, font},
+    App, Message, Popup, frame,
+    skin::{flat, font, rgb},
 };
 use iced::{
     Center, Color, Element, Fill, Point, Radians, Theme, border, color,
@@ -14,7 +14,23 @@ use iced::{
     },
 };
 use player_core::{Command, Theme as Skin};
-use player_desktop::library::Menu;
+use player_desktop::{
+    library::{Choice, Menu},
+    transport,
+};
+
+const TOOLBAR_HEIGHT: f32 = 40.;
+const LYRICS_WIDTH: f32 = crate::LYRICS_PANEL_WIDTH - 10.;
+const LYRICS_TOP: f32 = 14.;
+const SEARCH_HEIGHT: f32 = 39.;
+
+pub(super) struct PanelLayout {
+    beside: bool,
+    width: f32,
+    bottom: f32,
+    pub list: iced::Size,
+    pub lyrics: iced::Size,
+}
 
 impl App {
     pub fn theme(&self) -> Theme {
@@ -33,23 +49,55 @@ impl App {
             },
         )
     }
+
+    pub(super) fn panel_layout(&self) -> PanelLayout {
+        let k = self.art.skin;
+        let beside = self.lyrics && self.size.width >= crate::BESIDE_MIN_WIDTH;
+        let width = self.size.width
+            - if beside {
+                crate::LYRICS_PANEL_WIDTH
+            } else {
+                0.
+            };
+        let compact = player_desktop::layout::compact(width, k.theme);
+        let bottom = k.margin;
+        let height = self.size.height
+            - k.top
+            - self.controls_height(compact)
+            - TOOLBAR_HEIGHT
+            - bottom
+            - if self.search { SEARCH_HEIGHT } else { 0. };
+        let list = iced::Size::new(width - 2. * k.margin, height);
+        let mut lyrics = if beside {
+            iced::Size::new(LYRICS_WIDTH, self.size.height - k.top - LYRICS_TOP - bottom)
+        } else {
+            list
+        };
+        if k.classic {
+            lyrics.width -= 2.;
+            lyrics.height -= 2.;
+        }
+        PanelLayout {
+            beside,
+            width,
+            bottom,
+            list,
+            lyrics,
+        }
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let k = self.art.skin;
-        let beside = self.lyrics && self.size.width >= 700.;
-        let w = self.size.width - if beside { 360. } else { 0. };
+        let PanelLayout {
+            beside,
+            width: w,
+            bottom,
+            list,
+            lyrics,
+        } = self.panel_layout();
         let margin = k.margin;
-        let height = self.size.height - k.top;
-        let (controls, controls_height) = self.controls(w);
-        let tools_height = if player_desktop::layout::compact(w, k.theme) {
-            36.
-        } else {
-            40.
-        };
-        let bottom = if k.classic { margin } else { 1. };
-        let mut list_height = height - controls_height - tools_height - bottom;
-        let mut body = column![controls, self.toolbar(w, tools_height)].width(w);
+        let mut body = column![self.controls(w), self.toolbar(w)].width(w);
         if self.search {
-            list_height -= 39.;
             let query = text_input("搜索歌曲（Esc 关闭）", &self.query)
                 .id("search")
                 .on_input(|q| Message::Send(Command::Search(q)))
@@ -80,42 +128,34 @@ impl App {
             body = body.push(
                 container(input)
                     .padding(padding::horizontal(margin))
-                    .height(39),
-            );
-        }
-        if self.state.scanning || !self.state.status.is_empty() {
-            list_height -= 20.;
-            body = body.push(
-                container(
-                    text(&self.state.status)
-                        .size(13)
-                        .color(k.muted)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(padding::horizontal(margin))
-                .height(20),
+                    .height(SEARCH_HEIGHT),
             );
         }
         body = body.push(
             container(if self.lyrics && !beside {
-                self.lines(height - 230.)
+                self.lines(lyrics.height)
             } else {
-                self.tracks(w - 2. * margin, list_height)
+                self.tracks(list)
             })
             .height(Fill)
             .padding(padding::horizontal(margin).bottom(bottom)),
         );
-        let mut layout = row![body].height(Fill);
+        let mut layout = stack![body].width(Fill).height(Fill);
         if beside {
-            let panel = container(self.lines(height))
-                .padding(padding::left(9).right(21))
-                .width(359)
+            let panel = container(self.lines(lyrics.height))
+                .padding(padding::top(LYRICS_TOP).bottom(bottom))
+                .width(LYRICS_WIDTH)
                 .height(Fill);
             let divider = container(space())
                 .width(1)
                 .height(Fill)
                 .style(move |_| container::background(k.border));
-            layout = layout.push(divider).push(panel);
+            layout = layout.push(
+                container(row![divider, panel])
+                    .padding(padding::right(margin))
+                    .align_right(Fill)
+                    .height(Fill),
+            );
         }
         let tint = self.art.tint;
         let root = container(column![self.title_bar(), layout])
@@ -134,6 +174,25 @@ impl App {
                 style.border(border::width(if k.theme == Skin::Xp { 3 } else { 1 }).color(k.border))
             });
         let mut layers = stack![root];
+        if !self.state.status.is_empty() {
+            let notice = container(
+                text(&self.state.status)
+                    .size(13)
+                    .color(k.fg)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([7, 12])
+            .style(move |_| {
+                container::background(if k.classic { Color::WHITE } else { k.tab })
+                    .border(border::rounded(6))
+            });
+            layers = layers.push(
+                container(notice)
+                    .center_x(Fill)
+                    .align_bottom(Fill)
+                    .padding(12),
+            );
+        }
         if !self.maximized {
             layers = layers.push(frame::edges());
         }
@@ -143,7 +202,7 @@ impl App {
         layers.into()
     }
 
-    fn toolbar(&self, w: f32, height: f32) -> Element<'_, Message> {
+    fn toolbar(&self, w: f32) -> Element<'_, Message> {
         let s = &self.state;
         let k = self.art.skin;
         let tab = |title: &'static str, width: u32, playlist: bool| {
@@ -154,7 +213,7 @@ impl App {
                 Target::Library
             };
             let focused = self.focus == Some(target);
-            let color = if s.theme == Skin::Xp {
+            let color = if s.theme == Skin::Xp || k.classic && !active {
                 k.fg
             } else if active {
                 k.active
@@ -164,7 +223,11 @@ impl App {
             let widget = button(
                 container(text(title).font(font(!k.classic)).size(13).color(color))
                     .center_x(width)
-                    .center_y(28),
+                    .center_y(match k.theme {
+                        Skin::Xp => 30,
+                        Skin::Mac => 27,
+                        _ => 28,
+                    }),
             )
             .padding(0)
             .on_press_maybe(target.message(self))
@@ -174,10 +237,22 @@ impl App {
                     style.background = Some(k.tab.into());
                 }
                 if k.classic {
-                    if !active {
-                        style.background = Some(color!(0xf6f6f6).into());
+                    let (top, bottom, edge) = match (k.theme, active) {
+                        (Skin::Xp, true) => (0xe68b2c, 0xfcfcfe, 0x919b9c),
+                        (Skin::Xp, false) => (0xffffff, 0xecebe5, 0x919b9c),
+                        (_, true) => (0x5e6670, 0x727c88, 0x4a5058),
+                        (_, false) => (0xfdfdfd, 0xd3d3d3, 0x8e8e8e),
+                    };
+                    let mut fill = Linear::new(Radians::PI)
+                        .add_stop(0., rgb(top))
+                        .add_stop(1., rgb(bottom));
+                    if k.theme == Skin::Xp && active {
+                        fill = fill
+                            .add_stop(0.10, color!(0xe68b2c))
+                            .add_stop(0.11, color!(0xfcfcfe));
                     }
-                    style.border = border::rounded(3).width(1).color(color!(0x969696));
+                    style.background = Some(fill.into());
+                    style.border = border::rounded(3).width(1).color(rgb(edge));
                 } else {
                     style.border = border::rounded(14);
                 }
@@ -188,13 +263,8 @@ impl App {
             });
             mouse_area(widget).on_right_press(Message::Menu(Menu::Context(None)))
         };
-        let lyrics = if self.lyrics {
-            "lyrics-active"
-        } else if s.lyrics.is_empty() {
-            "lyrics-unavailable"
-        } else {
-            "lyrics"
-        };
+        let available = !s.lyrics.is_empty();
+        let lyrics = transport::lyrics_button(available, self.lyrics);
         let controls = row![
             self.art.button(
                 "search",
@@ -213,10 +283,10 @@ impl App {
                 self.focus == Some(Target::Add)
             ),
             self.art.button(
-                lyrics,
+                lyrics.icon,
                 20,
                 32.,
-                "歌词",
+                transport::lyrics_tooltip(available, self.lyrics),
                 Target::Lyrics.message(self),
                 self.focus == Some(Target::Lyrics)
             ),
@@ -231,9 +301,9 @@ impl App {
         ]
         .spacing(6);
         let line = row![
-            tab("音乐库", 68, false),
-            space().width(5),
-            tab("歌单", 54, true),
+            tab("音乐库", if k.classic { 69 } else { 67 }, false),
+            space().width(6),
+            tab("歌单", if k.classic { 56 } else { 54 }, true),
             space().width(Fill),
             controls
         ]
@@ -241,7 +311,7 @@ impl App {
         container(line)
             .padding(padding::horizontal(k.margin))
             .width(w)
-            .height(height)
+            .height(TOOLBAR_HEIGHT)
             .into()
     }
 
@@ -250,18 +320,69 @@ impl App {
         let mut items = Column::new().spacing(3);
         let mut anchor = None;
         let mut height = (self.size.height - 20.).min(360.);
+        let context = matches!(
+            self.popup,
+            Popup::Menu {
+                kind: Menu::Context(_),
+                ..
+            }
+        );
+        let vertical = if context { 5 } else { 7 };
+        let horizontal = if context { 19 } else { 10 };
+        let size = if context { 13 } else { 14 };
+        let disabled = match k.theme {
+            Skin::Light => color!(0x8895a7),
+            Skin::Dark => color!(0x8a9aae),
+            Skin::Xp => color!(0x8a877b),
+            Skin::Mac => color!(0x8a8a8a),
+        };
         let action = |caption: String, msg| {
-            button(text(caption).size(14).wrapping(text::Wrapping::None))
+            button(text(caption).size(size).wrapping(text::Wrapping::None))
                 .on_press(msg)
                 .style(flat)
                 .width(Fill)
-                .padding([7, 10])
+                .padding([vertical, horizontal])
         };
         let width = match &self.popup {
-            Popup::Menu(..) | Popup::Import(_) => {
+            Popup::Menu { .. } | Popup::Import(_) => {
                 let entries = self.menu_actions();
-                height = height.min(entries.len() as f32 * 36. + 12.);
-                for (i, (name, msg)) in entries.into_iter().enumerate() {
+                let song_menu = context
+                    && matches!(
+                        entries.first(),
+                        Some((_, Message::Choose(Choice::Submenu(_))))
+                    )
+                    && self.state.playlist.is_some();
+                let rows = entries
+                    .iter()
+                    .map(|(_, msg)| match msg {
+                        Message::Choose(Choice::Separator) => 4.,
+                        _ if context => 30.,
+                        _ => 36.,
+                    })
+                    .sum::<f32>();
+                height = height.min(rows + 12.);
+                for (i, (mut name, msg)) in entries.into_iter().enumerate() {
+                    if let Message::Choose(choice) = &msg {
+                        if matches!(choice, Choice::Separator) {
+                            items = items.push(iced::widget::rule::horizontal(1));
+                            continue;
+                        }
+                        if matches!(choice, Choice::Submenu(_)) {
+                            name.push_str("    ›");
+                        }
+                        if !choice.enabled() {
+                            items = items.push(
+                                container(
+                                    text(name)
+                                        .size(size)
+                                        .color(disabled)
+                                        .wrapping(text::Wrapping::None),
+                                )
+                                .padding([vertical, horizontal]),
+                            );
+                            continue;
+                        }
+                    }
                     let focused = self.menu_index == Some(i);
                     items = items.push(action(name, msg).style(move |theme, status| {
                         let mut style = flat(theme, status);
@@ -271,16 +392,22 @@ impl App {
                         style
                     }));
                 }
-                if let Popup::Menu(_, p) = self.popup {
-                    anchor = Some(p);
-                    192.
+                if let Popup::Menu { anchor: pos, .. } = self.popup {
+                    anchor = Some(pos);
+                    if song_menu {
+                        134.
+                    } else if context && matches!(self.popup, Popup::Menu { submenu: None, .. }) {
+                        168.
+                    } else {
+                        192.
+                    }
                 } else {
                     222.
                 }
             }
             Popup::Confirm(name, _) => {
                 items = items
-                    .push(text(format!("{name}？音乐文件将保留。")).size(15))
+                    .push(text(name.as_str()).size(15))
                     .push(action("确定".into(), Message::Confirm));
                 300.
             }
@@ -318,7 +445,11 @@ impl App {
                     } else {
                         Color::WHITE
                     })
-                    .border(border::rounded(8).width(1).color(k.border))
+                    .border(
+                        border::rounded(if context { 0 } else { 8 })
+                            .width(1)
+                            .color(k.border),
+                    )
                 }),
         );
         let top: Element<Message> = if let Some(Point { x, y }) = anchor {
@@ -344,34 +475,58 @@ impl App {
 
     fn lines(&self, height: f32) -> Element<'_, Message> {
         let k = self.art.skin;
+        let inset = if k.classic { 1. } else { 0. };
+        container(self.lyric_content(height))
+            .padding(inset)
+            .style(move |_| k.panel())
+            .into()
+    }
+
+    fn lyric_content(&self, height: f32) -> Element<'_, Message> {
+        let k = self.art.skin;
         if self.state.lyrics.is_empty() {
-            return container(text("暂无歌词").color(k.muted))
+            return container(text("没有歌词").size(16).color(k.muted))
+                .padding(padding::top(2))
                 .center(Fill)
                 .into();
         }
-        let pad = ((height + 60. - self.state.lyrics.len() as f32 * LINE_HEIGHT) / 2.).max(0.);
-        let mut lines = Column::new().width(Fill).push(space().height(pad));
-        for (i, line) in self.state.lyrics.iter().enumerate() {
+        let layout = &self.lyric_scroll.layout;
+        let side = if k.classic { 0. } else { 10. };
+        let mut lines = Column::new()
+            .width(Fill)
+            .padding(padding::horizontal(side))
+            .push(space().height(layout.leading(height).max(0.)));
+        for (i, line) in layout.rows.iter().enumerate() {
             let active = self.state.line == Some(i);
-            let label = text(&line.text)
-                .size(if active { 20 } else { 16 })
-                .font(font(active))
+            let label = text(line.text(active))
+                .size(layout.font(active))
+                .line_height(iced::Pixels(line.line_height(active)))
+                .align_x(Center)
+                .font(k.caption_font(active))
                 .color(if active { k.lyric_text } else { k.muted })
                 .wrapping(text::Wrapping::None);
             lines = lines.push(
-                button(container(label).center_x(Fill).center_y(LINE_HEIGHT))
+                button(container(label).center_x(Fill).center_y(line.height))
                     .padding(0)
                     .style(move |theme, status| {
                         let mut style = flat(theme, status);
                         if active {
                             style.background = Some(k.lyric_background.into());
                         }
+                        if k.classic {
+                            style.border = border::rounded(0);
+                        }
                         style
                     })
-                    .on_press(Message::Send(Command::Seek(line.ms))),
+                    .on_press(Message::LyricsSeek(i)),
             );
         }
-        scrollable(lines)
+        let contents = mouse_area(lines.push(space().height(layout.trailing(height).max(0.))))
+            .on_scroll(Message::LyricsWheel);
+        scrollable(contents)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::hidden(),
+            ))
             .id("lyrics")
             .height(Fill)
             .width(Fill)

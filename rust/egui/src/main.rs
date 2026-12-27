@@ -3,16 +3,22 @@ mod library;
 mod player;
 mod skin;
 
-use eframe::egui::{
-    self, Align2, Color32, Frame, Key, Modifiers, ScrollArea, Sense, Ui, UiBuilder, vec2,
-};
+use eframe::egui::{self, Align2, Frame, Key, Modifiers, Sense, Ui, UiBuilder, vec2};
 use player_core::{Command, Player, Snapshot, Theme};
-use player_desktop::{Tray, TrayEvent, library::Library, tint::cover_tint};
+use player_desktop::{
+    Tray, TrayEvent,
+    library::{Entries, Library, removal_prompt},
+    tint::cover_gradient,
+};
 use skin::{Skin, area, label};
 use std::{
     sync::{Arc, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+const WINDOW_MIN_WIDTH: f32 = 340.;
+const LYRICS_PANEL_WIDTH: f32 = 360.;
+const BESIDE_MIN_WIDTH: f32 = WINDOW_MIN_WIDTH + LYRICS_PANEL_WIDTH;
 
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
@@ -23,7 +29,7 @@ fn main() -> anyhow::Result<()> {
             .with_decorations(false)
             .with_maximized(maximized)
             .with_inner_size([w as f32, h as f32])
-            .with_min_inner_size([340., 400.]),
+            .with_min_inner_size([WINDOW_MIN_WIDTH, 400.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -46,6 +52,7 @@ fn main() -> anyhow::Result<()> {
                 cover: None,
                 library: Library::default(),
                 previous: None,
+                reveal: None,
                 search: false,
                 window_size,
                 title: String::new(),
@@ -53,13 +60,21 @@ fn main() -> anyhow::Result<()> {
                 last_click: None,
                 lyrics: false,
                 width_growth: 0.,
-                last_line: None,
+                lyric_scroll: Default::default(),
+                wheel: Default::default(),
                 dialog: None,
+                context: (None, Vec::new()),
                 theme: None,
             }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+struct CoverArt {
+    bytes: Arc<Vec<u8>>,
+    image: egui::TextureHandle,
+    gradient: Option<egui::TextureHandle>,
 }
 
 struct App {
@@ -70,17 +85,20 @@ struct App {
     query: String,
     library: Library,
     previous: Option<Snapshot>,
+    reveal: Option<usize>,
     search: bool,
     window_size: (u32, u32, bool),
     title: String,
     title_start: f64,
     last_click: Option<(egui::Id, f64)>,
     dialog: Option<library::Dialog>,
-    cover: Option<(Arc<Vec<u8>>, egui::TextureHandle, Color32)>,
+    context: (Option<player_core::PlaylistId>, Entries),
+    cover: Option<CoverArt>,
     theme: Option<Theme>,
     lyrics: bool,
     width_growth: f32,
-    last_line: Option<usize>,
+    lyric_scroll: player_desktop::lyrics::Scroll,
+    wheel: player_desktop::transport::Wheel,
 }
 
 impl eframe::App for App {
@@ -121,39 +139,40 @@ impl eframe::App for App {
             self.theme = Some(state.theme);
             self.cover = None;
         }
-        if self.previous.as_ref().is_none_or(|s| {
-            !Arc::ptr_eq(&s.tracks, &state.tracks)
-                || !Arc::ptr_eq(&s.tree, &state.tree)
-                || s.playlist != state.playlist
-                || s.playing_list != state.playing_list
-                || s.current.as_ref().map(|t| t.id) != state.current.as_ref().map(|t| t.id)
-                || s.grouping != state.grouping
-                || s.query != state.query
-        }) {
-            self.library.rebuild(&state);
-        }
+        self.reveal = self.library.sync(self.previous.as_ref(), &state).reveal;
         if let Some(ref data) = state.cover {
             if self
                 .cover
                 .as_ref()
-                .is_none_or(|(old, _, _)| !Arc::ptr_eq(old, data))
+                .is_none_or(|art| !Arc::ptr_eq(&art.bytes, data))
             {
-                let [r, g, b] = cover_tint(state.theme, data);
-                self.cover = skin::texture(&ctx, "cover", data)
-                    .map(|tex| (data.clone(), tex, Color32::from_rgb(r, g, b)));
+                self.cover = skin::texture(&ctx, "cover", data).map(|image| CoverArt {
+                    bytes: data.clone(),
+                    image,
+                    gradient: cover_gradient(state.theme, data).map(|ramp| {
+                        let pixels = egui::ColorImage::from_rgba_unmultiplied(
+                            [1, ramp.height() as usize],
+                            &ramp,
+                        );
+                        ctx.load_texture("cover-gradient", pixels, egui::TextureOptions::NEAREST)
+                    }),
+                });
             }
         } else {
             self.cover = None;
         }
-        if self.dialog.is_none() {
-            self.handle_input(&ctx, &state);
+        if !egui::Popup::is_any_open(&ctx) {
+            self.context.1.clear();
+            if self.dialog.is_none() {
+                self.handle_input(&ctx, &state);
+            }
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(k.bg))
             .show(ui, |ui| {
                 let size = ui.max_rect().size();
-                let beside = self.lyrics && size.x >= 700.;
-                let w = size.x - if beside { 360. } else { 0. };
+                let beside = self.lyrics && size.x >= BESIDE_MIN_WIDTH;
+                let w = size.x - if beside { LYRICS_PANEL_WIDTH } else { 0. };
                 let maximized = ui.input(|i| i.viewport().maximized == Some(true));
                 let new_size = if maximized || self.lyrics {
                     (self.window_size.0, self.window_size.1, maximized)
@@ -165,16 +184,22 @@ impl eframe::App for App {
                     self.player
                         .send(Command::WindowSize(new_size.0, new_size.1, new_size.2));
                 }
-                frame::frame(ui, k, self.cover.as_ref().map(|c| c.2));
+                frame::frame(
+                    ui,
+                    k,
+                    self.cover.as_ref().and_then(|art| art.gradient.as_ref()),
+                );
                 let center = self.controls(ui, &state, k, w);
                 let y = self.toolbar(ui, &state, k, w, center);
                 if beside {
-                    ui.painter().vline(w - 0.5, k.top..=size.y, (1., k.border));
+                    let panel_left = w - (k.margin - 10.);
+                    ui.painter()
+                        .vline(panel_left + 0.5, k.top..=size.y, (1., k.border));
                     let mut lines = ui.new_child(UiBuilder::new().max_rect(area(
-                        w + 9.,
-                        k.top,
-                        330.,
-                        size.y - k.top - 1.,
+                        panel_left,
+                        k.top + 14.,
+                        LYRICS_PANEL_WIDTH - 10.,
+                        size.y - k.top - 14. - k.margin,
                     )));
                     self.lines(&mut lines, &state, k);
                 }
@@ -182,7 +207,7 @@ impl eframe::App for App {
                     k.margin,
                     y,
                     w - 2. * k.margin,
-                    size.y - y - if k.classic { k.margin } else { 1. },
+                    size.y - y - k.margin,
                 )));
                 if self.lyrics && !beside {
                     self.lines(&mut body, &state, k);
@@ -208,9 +233,8 @@ impl eframe::App for App {
                         toast.max_rect().center(),
                         Align2::CENTER_CENTER,
                         status,
-                        13.,
+                        k.font(13., false),
                         k.fg,
-                        false,
                     );
                 }
             });
@@ -222,7 +246,8 @@ impl eframe::App for App {
 impl App {
     fn toggle_lyrics(&mut self, ctx: &egui::Context) {
         self.lyrics = !self.lyrics;
-        self.last_line = None;
+        self.lyric_scroll
+            .reset(self.previous.as_ref().and_then(|s| s.line));
         let monitor = ctx.input(|i| {
             let v = i.viewport();
             if v.maximized == Some(true) || v.fullscreen == Some(true) {
@@ -233,12 +258,12 @@ impl App {
         });
         let size = ctx.content_rect().size();
         if let Some(screen) = monitor
-            && screen.x >= 700.
+            && screen.x >= BESIDE_MIN_WIDTH
         {
             let change = if self.lyrics {
-                self.width_growth = (screen.x - size.x).clamp(0., 360.);
+                self.width_growth = (screen.x - size.x).clamp(0., LYRICS_PANEL_WIDTH);
                 self.width_growth
-            } else if size.x >= 688. {
+            } else if size.x >= BESIDE_MIN_WIDTH {
                 -self.width_growth
             } else {
                 0.
@@ -281,7 +306,20 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let list_visible = !self.lyrics || ctx.content_rect().width() >= BESIDE_MIN_WIDTH;
         ctx.input_mut(|i| {
+            if list_visible {
+                for key in [Key::ArrowDown, Key::ArrowUp] {
+                    let extend = i.consume_key(Modifiers::SHIFT, key);
+                    if extend || i.consume_key(Modifiers::NONE, key) {
+                        self.reveal = self.library.navigate(key == Key::ArrowDown, extend);
+                        if self.reveal.is_some() && self.library.source() != s.playlist {
+                            self.player.send(Command::Open(self.library.source()));
+                        }
+                        return;
+                    }
+                }
+            }
             let command = if i.key_pressed(Key::Space) {
                 Command::Toggle
             } else if i.consume_key(Modifiers::COMMAND, Key::ArrowLeft) {
@@ -293,20 +331,19 @@ impl App {
             } else if i.key_pressed(Key::ArrowRight) {
                 Command::Seek((s.position_ms + 5000).min(s.duration_ms))
             } else if i.key_pressed(Key::Enter)
-                && let Some(cmd) = self
-                    .library
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .find(|(i, _)| self.library.selected(*i))
-                    .and_then(|(_, row)| row.play())
+                && let Some(cmd) = self.library.play_selected()
             {
                 cmd
             } else if i.consume_key(Modifiers::COMMAND, Key::A) {
                 self.library.select_all();
                 return;
             } else if i.key_pressed(Key::Delete) && !self.library.selection().is_empty() {
-                self.dialog = Some(library::Dialog::Remove(self.library.selection()));
+                let source = self.library.source();
+                let ids = self.library.selection();
+                self.dialog = Some(library::Dialog::Confirm(
+                    removal_prompt(source, ids.len()),
+                    Command::Remove(source, ids),
+                ));
                 return;
             } else {
                 return;
@@ -316,46 +353,90 @@ impl App {
     }
 
     fn lines(&mut self, ui: &mut Ui, s: &Snapshot, k: Skin) {
+        let bounds = k.panel(ui);
+        ui.set_clip_rect(bounds.intersect(ui.clip_rect()));
         if s.lyrics.is_empty() {
-            ui.centered_and_justified(|ui| ui.weak("暂无歌词"));
+            label(
+                ui,
+                bounds.center(),
+                Align2::CENTER_CENTER,
+                "没有歌词",
+                k.font(16., false),
+                k.muted,
+            );
             return;
         }
-        let pad = ((ui.available_height() + 60. - s.lyrics.len() as f32 * 46.) / 2.).max(0.);
-        ui.spacing_mut().item_spacing.y = 0.;
-        ScrollArea::vertical().id_salt("lines").show(ui, |ui| {
-            ui.add_space(pad);
-            for (i, line) in s.lyrics.iter().enumerate() {
-                let active = s.line == Some(i);
-                let (r, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::click());
-                if active || response.hovered() {
-                    ui.painter().rect_filled(
-                        r,
-                        8,
-                        if active {
-                            k.lyric_background
-                        } else {
-                            k.fg.gamma_multiply(0.06)
-                        },
-                    );
+        self.lyric_scroll.reflow(s, bounds.width(), bounds.height());
+        let now = Instant::now();
+        if ui.rect_contains_pointer(bounds) {
+            ui.input(|input| {
+                for event in &input.events {
+                    if let egui::Event::MouseWheel { delta, unit, .. } = event {
+                        if delta.y == 0.
+                            || (*unit == egui::MouseWheelUnit::Line && !self.wheel.accept(delta.y))
+                        {
+                            continue;
+                        }
+                        let step = match unit {
+                            egui::MouseWheelUnit::Line => 60.,
+                            egui::MouseWheelUnit::Page => bounds.height(),
+                            egui::MouseWheelUnit::Point => 1.,
+                        };
+                        self.lyric_scroll.wheel(-delta.y * step, now);
+                    }
                 }
+            });
+        }
+        if self.lyric_scroll.step(s.line, now) {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        }
+        let offset = self.lyric_scroll.offset();
+        let layout = &self.lyric_scroll.layout;
+        let top = bounds.top() + layout.leading(bounds.height()) - offset;
+        let mut seek = None;
+        for i in layout.visible(bounds.height(), offset) {
+            let row = &layout.rows[i];
+            let line = &s.lyrics[i];
+            let active = s.line == Some(i);
+            let r = area(bounds.left(), top + row.top, bounds.width(), row.height);
+            let response = ui
+                .interact(r, ui.id().with(("lyric", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &line.text)
+            });
+            if active || response.hovered() {
+                ui.painter().rect_filled(
+                    r.shrink2(vec2(if k.classic { 0. } else { 10. }, 0.)),
+                    if k.classic { 0 } else { 8 },
+                    if active {
+                        k.lyric_background
+                    } else {
+                        k.fg.gamma_multiply(0.06)
+                    },
+                );
+            }
+            let size = layout.font(active);
+            let text = row.text(active);
+            let step = row.line_height(active);
+            let first = r.center().y - (text.lines().count() as f32 - 1.) * step / 2.;
+            for (n, part) in text.lines().enumerate() {
                 label(
                     ui,
-                    r.center(),
+                    egui::pos2(r.center().x, first + n as f32 * step),
                     Align2::CENTER_CENTER,
-                    &line.text,
-                    if active { 20. } else { 16. },
+                    part,
+                    k.font(size, active),
                     if active { k.lyric_text } else { k.muted },
-                    active,
                 );
-                if response.clicked() {
-                    self.player.send(Command::Seek(line.ms));
-                }
-                if active && self.last_line != s.line {
-                    response.scroll_to_me(Some(egui::Align::Center));
-                }
             }
-        });
-        self.last_line = s.line;
+            if response.clicked() {
+                seek = Some((i, line.ms));
+            }
+        }
+        if let Some((index, ms)) = seek {
+            self.lyric_scroll.reset(Some(index));
+            self.player.send(Command::Seek(ms));
+        }
     }
 }

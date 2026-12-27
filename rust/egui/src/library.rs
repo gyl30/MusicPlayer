@@ -6,24 +6,30 @@ use eframe::egui::{
     self, Align2, Button, Color32, Popup, ScrollArea, Sense, StrokeKind, TextEdit, Ui, UiBuilder,
     pos2, vec2,
 };
-use player_core::{Command, Grouping, PlaylistId, Snapshot, Theme, TrackId};
-use player_desktop::library::Row;
+use player_core::{Command, Grouping, PlaylistId, Snapshot, Theme};
+use player_desktop::{
+    library::{Choice, Entries, Menu, Row},
+    transport,
+};
 
 pub enum Dialog {
     Name(Option<PlaylistId>, String),
-    Delete(PlaylistId, String),
-    Cleanup,
-    Remove(Vec<TrackId>),
+    Confirm(String, Command),
 }
 
 impl App {
     pub fn toolbar(&mut self, ui: &mut Ui, s: &Snapshot, k: Skin, w: f32, y: f32) -> f32 {
+        let (library, playlist, height) = match k.theme {
+            Theme::Xp => (69., 56., 30.),
+            Theme::Mac => (69., 56., 27.),
+            _ => (67., 54., 28.),
+        };
         for (list, text, x, width) in [
-            (false, "音乐库", k.margin, 68.),
-            (true, "歌单", k.margin + 73., 54.),
+            (false, "音乐库", k.margin, library),
+            (true, "歌单", k.margin + library + 6., playlist),
         ] {
             let active = list == s.playlist.is_some();
-            let rect = area(x, y - 14., width, 28.);
+            let rect = area(x, (y - height / 2.).floor(), width, height);
             let r = ui.interact(rect, ui.id().with(text), Sense::click());
             if k.classic || active || r.hovered() {
                 let bg = if active {
@@ -36,15 +42,22 @@ impl App {
                 ui.painter()
                     .rect_filled(rect, if k.classic { 3 } else { 14 }, bg);
                 if k.classic {
+                    let (top, bottom, edge) = match (k.theme, active) {
+                        (Theme::Xp, true) => (0xfcfcfe, 0xfcfcfe, 0x919b9c),
+                        (Theme::Xp, false) => (0xffffff, 0xecebe5, 0x919b9c),
+                        (_, true) => (0x5e6670, 0x727c88, 0x4a5058),
+                        (_, false) => (0xfdfdfd, 0xd3d3d3, 0x8e8e8e),
+                    };
+                    crate::skin::gradient(ui, rect.shrink(1.), rgb(top), rgb(bottom));
                     ui.painter()
-                        .rect_stroke(rect, 3, (1., rgb(0x969696)), StrokeKind::Inside);
+                        .rect_stroke(rect, 3, (1., rgb(edge)), StrokeKind::Inside);
                 }
                 if k.theme == Theme::Xp && active {
                     ui.painter()
-                        .hline(rect.x_range(), rect.top() + 1., (3., rgb(0xff8a00)));
+                        .hline(rect.x_range(), rect.top() + 1., (3., rgb(0xe68b2c)));
                 }
             }
-            let color = if k.theme == Theme::Xp {
+            let color = if k.theme == Theme::Xp || k.classic && !active {
                 k.fg
             } else if active {
                 k.active
@@ -56,9 +69,8 @@ impl App {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 text,
-                13.,
+                k.font(13., !k.classic),
                 color,
-                !k.classic,
             );
             k.focus(ui, &r, text);
             if r.clicked() && !active {
@@ -72,7 +84,7 @@ impl App {
                 }
             }
             if active {
-                r.context_menu(|ui| self.manage(ui, s, None));
+                self.context_menu(&r, s, None);
             }
         }
         let right = w - k.margin - 16.;
@@ -88,16 +100,18 @@ impl App {
         }
         let add = k.button(ui, "add", "添加音乐", pos2(right - 76., y), 20);
         Popup::menu(&add).show(|ui| self.add_menu(ui, s));
-        let lyrics = if self.lyrics {
-            "lyrics-active"
-        } else if s.lyrics.is_empty() {
-            "lyrics-unavailable"
-        } else {
-            "lyrics"
-        };
-        if k.button_with_id(ui, "lyrics", lyrics, "歌词", pos2(right - 38., y), 20)
-            .clicked()
-            && (self.lyrics || !s.lyrics.is_empty())
+        let available = !s.lyrics.is_empty();
+        let lyrics = transport::lyrics_button(available, self.lyrics);
+        if k.button_with_id(
+            ui,
+            "lyrics",
+            lyrics.icon,
+            lyrics.label,
+            pos2(right - 38., y),
+            20,
+        )
+        .on_hover_text(transport::lyrics_tooltip(available, self.lyrics))
+        .clicked()
         {
             self.toggle_lyrics(ui.ctx());
         }
@@ -113,11 +127,7 @@ impl App {
                 }
             }
         });
-        let body = y + if player_desktop::layout::compact(w, k.theme) {
-            20.
-        } else {
-            24.
-        };
+        let body = y + 24.;
         if !self.search {
             return body;
         }
@@ -144,7 +154,6 @@ impl App {
             )
             .changed()
         {
-            self.library.clear();
             self.player.send(Command::Search(self.query.clone()));
         }
         if !self.query.is_empty()
@@ -161,7 +170,6 @@ impl App {
     pub fn close_search(&mut self, ctx: &egui::Context) {
         self.search = false;
         self.query.clear();
-        self.library.clear();
         ctx.memory_mut(|m| m.surrender_focus("search".into()));
         self.player.send(Command::Search(String::new()));
     }
@@ -204,131 +212,95 @@ impl App {
         }
     }
 
-    fn manage(&mut self, ui: &mut Ui, s: &Snapshot, list: Option<PlaylistId>) {
-        if let Some(p) = s.playlists.iter().find(|p| Some(p.id) == list) {
-            for (name, folder) in [("添加文件…", false), ("添加文件夹…", true)] {
-                if ui.button(name).clicked() {
-                    ui.close();
-                    self.pick(folder, list);
+    fn context_menu(&mut self, hit: &egui::Response, s: &Snapshot, index: Option<usize>) {
+        if hit.secondary_clicked() {
+            let row = index.and_then(|i| self.library.rows.get(i));
+            let list = row.and_then(|r| r.list);
+            let mut entries = self.library.menu(s, Menu::Context(index));
+            if let Some(play) = row.and_then(|r| r.play()) {
+                entries.push((String::new(), Choice::Separator));
+                entries.push(("播放".into(), Choice::Send(play)));
+                let ids = self.library.selection();
+                entries.push((
+                    "重新读取所选歌曲信息".into(),
+                    Choice::Send(Command::Rescan(ids.clone())),
+                ));
+                if let Some(from) = list {
+                    entries.push((
+                        "移到当前歌单末尾".into(),
+                        Choice::Send(Command::MoveTo {
+                            from,
+                            to: from,
+                            ids,
+                            before: None,
+                        }),
+                    ));
                 }
             }
-            if ui.button("排序歌单").clicked() {
-                self.player.send(Command::Open(list));
-                self.player.send(Command::Sort);
-                ui.close();
+            if s.playlist.is_none() {
+                entries.push(("新建歌单".into(), Choice::Edit(None)));
             }
-            if ui.button("重命名").clicked() {
-                self.dialog = Some(Dialog::Name(list, p.name.clone()));
-                ui.close();
-            }
-            if s.playlists.len() > 1 && ui.button("删除歌单").clicked() {
-                self.dialog = Some(Dialog::Delete(p.id, p.name.clone()));
-                ui.close();
-            }
+            self.context = (list, entries);
         }
-        if s.playlist.is_none() {
-            ui.menu_button("分组", |ui| {
-                for (g, name) in [
-                    (Grouping::None, "不分组"),
-                    (Grouping::Artist, "按歌手分组"),
-                    (Grouping::Album, "按专辑分组"),
-                ] {
-                    if ui.selectable_label(g == s.grouping, name).clicked() {
-                        self.player.send(Command::Group(g));
-                        ui.close();
-                    }
-                }
-            });
-            if ui.button("重新读取全部歌曲信息").clicked() {
-                self.player.send(Command::RescanLibrary);
-                ui.close();
-            }
-        }
-        if ui.button("新建歌单").clicked() {
-            self.dialog = Some(Dialog::Name(None, String::new()));
-            ui.close();
-        }
-        if ui.button("清理失效文件").clicked() {
-            self.dialog = Some(Dialog::Cleanup);
-            ui.close();
-        }
-    }
-    fn actions(&mut self, ui: &mut Ui, s: &Snapshot) {
-        let ids = self.library.selection();
-        if let Some(id) = ids.first()
-            && ui.button("播放").clicked()
-        {
-            self.player.send(Command::Play(*id));
-            ui.close();
-        }
-        if s.playlists.iter().any(|p| Some(p.id) != s.playlist) {
-            ui.menu_button("添加到歌单", |ui| {
-                for p in s.playlists.iter().filter(|p| Some(p.id) != s.playlist) {
-                    if ui.button(&p.name).clicked() {
-                        self.player.send(Command::AddTo(p.id, ids.clone()));
-                        ui.close();
-                    }
-                }
-            });
-        }
-        if s.playlist.is_some() {
-            ui.menu_button("移动到", |ui| {
-                for p in s.playlists.iter() {
-                    let label = if Some(p.id) == s.playlist {
-                        "当前歌单末尾"
-                    } else {
-                        &p.name
-                    };
-                    if ui.button(label).clicked() {
-                        self.player.send(Command::MoveTo(p.id, ids.clone(), None));
-                        self.library.clear();
-                        ui.close();
-                    }
-                }
-            });
-        }
-        if ui.button("重新读取歌曲信息").clicked() {
-            self.player.send(Command::Rescan(ids.clone()));
-            ui.close();
-        }
-        if ui
-            .button(if s.playlist.is_some() {
-                "从歌单移除"
-            } else {
-                "从音乐库删除"
+        let k = Skin::new(s.theme);
+        let frame = egui::Frame::new()
+            .inner_margin(5)
+            .fill(match s.theme {
+                Theme::Dark => rgb(0x212327),
+                Theme::Mac => rgb(0xfafafa),
+                _ => Color32::WHITE,
             })
-            .clicked()
-        {
-            self.dialog = Some(Dialog::Remove(ids));
-            ui.close();
-        }
-        if s.playlist.is_none() {
-            ui.separator();
-            self.manage(ui, s, None);
-        }
+            .stroke((1., k.border));
+        Popup::context_menu(hit).frame(frame).show(|ui| {
+            let Some(choice) = actions(ui, &self.context.1) else {
+                return;
+            };
+            match choice {
+                Choice::Files | Choice::Folder => {
+                    self.pick(matches!(choice, Choice::Folder), self.context.0)
+                }
+                Choice::Send(cmd) => {
+                    if matches!(cmd, Command::MoveTo { .. } | Command::Group(_)) {
+                        self.library.clear();
+                    }
+                    self.player.send(cmd);
+                }
+                Choice::Edit(id) => {
+                    let name = s
+                        .playlists
+                        .iter()
+                        .find(|p| Some(p.id) == id)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    self.dialog = Some(Dialog::Name(id, name));
+                }
+                Choice::Confirm(prompt, cmd) => self.dialog = Some(Dialog::Confirm(prompt, cmd)),
+                Choice::Disabled | Choice::Separator | Choice::Submenu(_) => {}
+            }
+        });
     }
 
     pub fn library(&mut self, ui: &mut Ui, s: &Snapshot, k: Skin) {
-        let bounds = ui.max_rect();
-        if k.classic {
-            ui.painter().rect(
-                bounds,
-                0,
-                Color32::WHITE,
-                (1., rgb(0x93a6c1)),
-                StrokeKind::Inside,
-            );
-        }
+        let width = ui.max_rect().width();
+        let bounds = k.panel(ui);
         let count = self.library.rows.len();
-        let height = if bounds.width() >= 460. { 40. } else { 34. };
+        let height = if width >= 460. { 40. } else { 34. };
 
         let mut toggle = None;
         let mut rows = ui.new_child(UiBuilder::new().max_rect(bounds));
         rows.spacing_mut().item_spacing.y = 0.;
-        let body = ScrollArea::vertical()
+        k.scroll_style(&mut rows);
+        let mut body = ScrollArea::vertical()
+            .scroll_bar_rect(k.scroll_track(bounds))
             .auto_shrink([false, true])
             .id_salt(("library", s.playlist.is_some(), &s.query))
             .show_rows(&mut rows, height, count, |ui, range| {
+                if let Some(i) = self.reveal.take() {
+                    let top = ui.max_rect().top() + (i as f32 - range.start as f32) * height;
+                    let rect =
+                        egui::Rect::from_min_size(pos2(bounds.left(), top), vec2(1., height));
+                    ui.scroll_to_rect(rect, None);
+                }
                 for i in range {
                     let row = &self.library.rows[i];
                     let (r, hit) = ui.allocate_exact_size(
@@ -336,19 +308,23 @@ impl App {
                         Sense::click_and_drag(),
                     );
                     let selected = self.library.selected(i);
-                    paint_row(ui, &hit, k, row, s, selected, i);
+                    paint_row(ui, &hit, k, row, s, selected, width);
                     if hit.has_focus() {
                         ui.painter()
                             .rect_stroke(r, 4, (2., k.lyric_text), StrokeKind::Inside);
                     }
                     let list = row.list;
-                    let header = row.track.is_none();
+                    let header = row.id().is_none();
                     let play = row.play();
                     if hit.clicked()
                         || ((hit.secondary_clicked() || hit.drag_started()) && !selected)
                     {
                         let mods = ui.input(|i| i.modifiers);
-                        self.library.select(i, mods.command, mods.shift);
+                        self.library.select(
+                            i,
+                            hit.clicked() && mods.command,
+                            hit.clicked() && mods.shift,
+                        );
                         if list != s.playlist {
                             self.player.send(Command::Open(list));
                         }
@@ -376,13 +352,7 @@ impl App {
                     {
                         toggle = Some(i);
                     }
-                    hit.context_menu(|ui| {
-                        if header {
-                            self.manage(ui, s, list)
-                        } else {
-                            self.actions(ui, s)
-                        }
-                    });
+                    self.context_menu(&hit, s, Some(i));
                     if list.is_some() {
                         if hit.drag_started() && !header {
                             hit.dnd_set_drag_payload(i);
@@ -399,12 +369,12 @@ impl App {
                         if let Some(from) = hit.dnd_release_payload::<usize>()
                             && let Some(cmd) = self.library.reorder(*from, i, after)
                         {
-                            self.player.send(Command::Open(self.library.source()));
                             self.player.send(cmd);
                         }
                     }
                 }
             });
+        k.classic_scrollbar(ui, bounds, &mut body, height);
         if let Some(i) = toggle {
             self.library.toggle(i, s);
         }
@@ -414,8 +384,8 @@ impl App {
             bounds.width(),
             (bounds.bottom() - body.inner_rect.bottom()).max(0.),
         );
-        ui.interact(blank, ui.id().with("blank"), Sense::CLICK)
-            .context_menu(|ui| self.manage(ui, s, None));
+        let blank = ui.interact(blank, ui.id().with("blank"), Sense::CLICK);
+        self.context_menu(&blank, s, None);
         if let Some(text) = self.library.empty_hint(s)
             && let Some(hint) = player_desktop::layout::Hint::fit(
                 text,
@@ -424,7 +394,7 @@ impl App {
                 bounds.height(),
             )
         {
-            let button = if self.query.is_empty() {
+            let button = if s.query.is_empty() {
                 "添加音乐"
             } else {
                 "清空搜索"
@@ -435,9 +405,8 @@ impl App {
                 pos2(bounds.center().x, y),
                 Align2::CENTER_CENTER,
                 hint.text,
-                13.,
+                k.font(13., false),
                 k.muted,
-                false,
             );
             if !hint.button {
                 return;
@@ -446,7 +415,7 @@ impl App {
                 area(bounds.center().x - 37., y + 21., 74., 36.),
                 Button::new(button),
             );
-            if self.query.is_empty() {
+            if s.query.is_empty() {
                 Popup::menu(&hit).show(|ui| self.add_menu(ui, s));
             } else if hit.clicked() {
                 self.close_search(ui.ctx());
@@ -475,17 +444,9 @@ impl App {
                         None => Command::Create(text.clone()),
                     })
                 }
-                Dialog::Cleanup => {
-                    ui.label("确认清理失效文件？");
-                    Some(Command::Cleanup)
-                }
-                Dialog::Delete(id, name) => {
-                    ui.label(format!("删除歌单「{name}」？音乐文件将保留。"));
-                    Some(Command::Delete(*id))
-                }
-                Dialog::Remove(ids) => {
-                    ui.label(format!("移除所选的 {} 首歌曲？音乐文件将保留。", ids.len()));
-                    Some(Command::Remove(ids.clone()))
+                Dialog::Confirm(prompt, cmd) => {
+                    ui.label(prompt.as_str());
+                    Some(cmd.clone())
                 }
             };
             ui.horizontal(|ui| {
@@ -510,6 +471,34 @@ impl App {
     }
 }
 
+fn actions(ui: &mut Ui, entries: &Entries) -> Option<Choice> {
+    ui.spacing_mut().interact_size.y = 26.;
+    ui.spacing_mut().button_padding.x = 10.;
+    let mut selected = None;
+    for (name, choice) in entries {
+        match choice {
+            Choice::Separator => {
+                ui.separator();
+            }
+            Choice::Submenu(targets) => {
+                ui.add_enabled_ui(choice.enabled(), |ui| {
+                    ui.menu_button(name, |ui| selected = actions(ui, targets));
+                });
+            }
+            _ => {
+                if ui
+                    .add_enabled(choice.enabled(), Button::new(name))
+                    .clicked()
+                {
+                    selected = Some(choice.clone());
+                    ui.close();
+                }
+            }
+        }
+    }
+    selected
+}
+
 fn paint_row(
     ui: &mut Ui,
     hit: &egui::Response,
@@ -517,35 +506,30 @@ fn paint_row(
     row: &Row,
     s: &Snapshot,
     selected: bool,
-    i: usize,
+    width: f32,
 ) {
-    let playing = row.track.is_some()
-        && row.track == s.current.as_ref().map(|t| t.id)
-        && (row.list.is_none() || row.list == s.playing_list);
-    let selected = selected || playing;
+    let playing = row.is_current(s);
+    let colors = k.song(playing, selected);
     let r = hit.rect;
-    let size = if r.width() >= 460. { 15. } else { 13. };
+    let size = if width >= 460. { 15. } else { 13. };
     let rect = if k.classic {
-        r.shrink2(vec2(1., 0.))
+        r
     } else {
         r.shrink2(vec2(4., 1.5))
     };
-    if selected
-        || hit.hovered()
-        || k.theme == Theme::Mac && i.is_multiple_of(2) && row.track.is_some()
-    {
-        let bg = if selected {
-            k.selected
-        } else if k.classic {
-            rgb(0xf1f5fa)
-        } else {
-            k.fg.gamma_multiply(0.06)
-        };
+    if colors.background.is_some() || hit.hovered() || k.theme == Theme::Mac && row.striped {
+        let bg = colors.background.unwrap_or_else(|| {
+            if k.classic {
+                rgb(0xf1f5fa)
+            } else {
+                k.fg.gamma_multiply(0.06)
+            }
+        });
         ui.painter()
             .rect_filled(rect, if k.classic { 0 } else { 8 }, bg);
     }
-    let y = r.center().y - 1.;
-    if row.track.is_none() {
+    let y = r.center().y - if k.classic { 1. } else { 2. };
+    if row.id().is_none() {
         if row.expandable {
             k.icon(
                 ui,
@@ -562,21 +546,19 @@ fn paint_row(
             ui,
             pos2(r.left() + 22., y),
             Align2::LEFT_CENTER,
-            &row.title,
-            size,
+            row.title(),
+            k.font(size, true),
             k.muted,
-            true,
         );
     } else {
-        let color = if playing || selected { k.active } else { k.fg };
+        let color = colors.title;
         let duration = label(
             ui,
-            pos2(r.right() - 12., y),
+            pos2(r.right() - 12., r.center().y),
             Align2::RIGHT_CENTER,
             &row.duration,
-            size,
-            if playing || selected { color } else { k.muted },
-            playing,
+            k.font(size, playing),
+            colors.duration,
         );
         let grouping = if row.list.is_none() {
             s.grouping
@@ -589,32 +571,31 @@ fn paint_row(
             } else {
                 10.
             };
-        let right = duration.left() - 10.;
-        let wide = r.width() >= 800.;
+        let right = r.right() - 12. - (duration.width() + 24.).max(64.);
+        let wide = width >= 800.;
         let details = (x + right) / 2.;
-        let muted = if selected && k.classic {
-            color
-        } else {
-            k.muted
-        };
-        let mut column = |left: f32, end: f32, text: &str, color: Color32, bold: bool| {
-            let rect = area(left, r.top(), (end - left).max(0.), r.height());
-            let mut clip = ui.new_child(UiBuilder::new().max_rect(rect));
-            clip.set_clip_rect(rect.intersect(ui.clip_rect()));
-            label(
-                &clip,
-                pos2(left, y),
-                Align2::LEFT_CENTER,
-                text,
-                size,
-                color,
-                bold,
-            )
+        let muted = colors.detail;
+        let column = |left: f32, end: f32, text: &str, color: Color32, bold: bool| {
+            let width = (end - left).max(0.);
+            let mut job =
+                egui::text::LayoutJob::simple_singleline(text.into(), k.font(size, bold), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+            let galley = ui.painter().layout_job(job);
+            let rect = Align2::LEFT_CENTER.anchor_size(pos2(left, y), galley.size());
+            let only_ellipsis = galley.elided
+                && galley
+                    .rows
+                    .first()
+                    .is_none_or(|line| line.glyphs.len() <= 1);
+            if rect.width() <= width && (left == x || !only_ellipsis) {
+                ui.painter().galley(rect.min, galley, color);
+            }
+            rect
         };
         let name = column(
             x,
             if wide { details - 16. } else { right },
-            &row.title,
+            row.title(),
             color,
             playing,
         );
@@ -628,7 +609,7 @@ fn paint_row(
                     } else {
                         right
                     },
-                    &row.artist,
+                    row.artist(),
                     muted,
                     false,
                 );
@@ -641,13 +622,13 @@ fn paint_row(
                         details
                     },
                     right,
-                    &row.album,
+                    row.album(),
                     muted,
                     false,
                 );
             }
         } else if grouping != Grouping::Artist && name.right() + 10. < right {
-            column(name.right() + 10., right, &row.artist, muted, false);
+            column(name.right() + 10., right, row.artist(), muted, false);
         }
     }
 }

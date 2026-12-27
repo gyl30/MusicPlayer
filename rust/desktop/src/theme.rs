@@ -11,6 +11,7 @@ pub struct Palette<C> {
     pub accent: C,
     pub tab: C,
     pub selected: C,
+    pub row_selection: C,
     pub border: C,
     pub lyric_text: C,
     pub lyric_background: C,
@@ -52,6 +53,12 @@ impl<C> Palette<C> {
             tab,
             selected,
             border,
+            row_selection: rgb(match theme {
+                Theme::Light => 0xe6e8ec,
+                Theme::Dark => 0x2f3238,
+                Theme::Xp => 0x316ac5,
+                Theme::Mac => 0x2f6fcc,
+            }),
             lyric_text: rgb(lyric_text),
             lyric_background: rgb(lyric_background),
             top: match theme {
@@ -61,6 +68,40 @@ impl<C> Palette<C> {
             },
             margin: crate::layout::margin(theme),
             classic: matches!(theme, Theme::Xp | Theme::Mac),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SongColors<C> {
+    pub background: Option<C>,
+    pub title: C,
+    pub detail: C,
+    pub duration: C,
+}
+
+impl<C: Copy> Palette<C> {
+    pub fn song(&self, playing: bool, selected: bool) -> SongColors<C> {
+        let background = match (playing, selected) {
+            (true, true) => Some(self.selected),
+            (true, false) => Some(self.lyric_background),
+            (false, true) => Some(self.row_selection),
+            (false, false) => None,
+        };
+        let inverse = selected && self.classic;
+        let title = if inverse {
+            self.active
+        } else if playing {
+            self.lyric_text
+        } else {
+            self.fg
+        };
+        let detail = if inverse { self.active } else { self.muted };
+        SongColors {
+            background,
+            title,
+            detail,
+            duration: if playing { title } else { detail },
         }
     }
 }
@@ -81,6 +122,22 @@ mod tests {
         0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
     #[test]
+    fn playback_and_selection_have_distinct_backgrounds() {
+        for theme in [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac] {
+            let p = Palette::new(theme, |v| v);
+            let colors = [(false, false), (true, false), (false, true), (true, true)]
+                .map(|(playing, selected)| p.song(playing, selected).background);
+            assert_eq!(
+                colors
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                4
+            );
+        }
+    }
+
+    #[test]
     fn lyrics_and_secondary_text_contrast() {
         for theme in [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac] {
             let p = Palette::new(theme, |v| v);
@@ -88,6 +145,7 @@ mod tests {
                 (p.lyric_text, p.lyric_background),
                 (p.muted, p.bg),
                 (p.active, p.selected),
+                (p.song(false, true).detail, p.row_selection),
             ] {
                 let (a, b) = (luminance(fg), luminance(bg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);

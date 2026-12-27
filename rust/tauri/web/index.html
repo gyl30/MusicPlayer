@@ -52,6 +52,13 @@
       </div>
       <div id="panel">
         <main id="tracks" tabindex="0" role="tree" aria-label="曲目列表" aria-multiselectable="true"></main>
+        <div id="scrollbar" hidden>
+          <button id="scroll-up" aria-label="向上滚动"><img data-icon="scroll-up" alt=""></button>
+          <div id="rail">
+            <input type="range" id="scroll-position" min="0" value="0" aria-label="滚动歌曲列表" aria-controls="tracks" aria-orientation="vertical">
+          </div>
+          <button id="scroll-down" aria-label="向下滚动"><img data-icon="scroll-down" alt=""></button>
+        </div>
         <div id="hint" hidden><p></p><button></button></div>
       </div>
     </section>

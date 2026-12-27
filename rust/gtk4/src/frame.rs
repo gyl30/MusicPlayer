@@ -52,10 +52,10 @@ pub fn mount(root: &gtk::Box, window: &gtk::ApplicationWindow) -> impl Fn(Theme,
         } else {
             gtk::Align::Start
         });
-        brand.set_margin_end(if mac { 55 } else { 0 });
+        brand.set_margin_end(if mac { 71 } else { 0 });
         let size = match theme {
-            Theme::Mac => 14,
-            Theme::Xp => 18,
+            Theme::Mac => 12,
+            Theme::Xp => 16,
             _ => 24,
         };
         set_icon(

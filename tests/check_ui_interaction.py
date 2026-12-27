@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""用隔离窗口核对键盘扩选、搜索焦点、播放标记和重复提示。"""
+import argparse
+from contextlib import closing
+import json
+import sqlite3
+from pathlib import Path
+import subprocess
+import sys
+import time
+import wave
+
+from Xlib import display
+from check_ui_layout import capture, click, wait_for
+from fuzz_ui import MENU
+from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
+
+
+def samples(root):
+    folder = root / "audio"
+    folder.mkdir()
+    for i in range(18):
+        with wave.open(str(folder / f"sample-{i:02}.wav"), "wb") as song:
+            song.setparams((1, 2, 8000, 0, "NONE", ""))
+            song.writeframes(bytes(16_000 * (3 if i == 0 else 30)))
+    return sorted(folder.glob("*.wav"))
+
+
+def check_list(window, ui):
+    if ui == "qt":
+        click(437, 246)
+        xdo("key", "Down", "Down", "Return")
+        time.sleep(.7)
+        xdo("type", str(profile_root() / "audio"))
+        xdo("key", "Return")
+        time.sleep(1)
+        xdo("windowfocus", window.id)
+
+    def ink(box):
+        return sum(max(pixel) < 165 for pixel in capture(window).crop(box).getdata())
+
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("key", "space", "space")
+    time.sleep(.45)
+    if ink((35, 354, 210, 468)) > 10:
+        raise AssertionError("空白搜索不应展开折叠的歌单")
+    xdo("key", "Escape")
+    click(22, 290)
+    wait_for(lambda: ink((35, 514, 230, 545)) > 45, "未展开歌单")
+    click(120, 330)
+
+    def backgrounds():
+        image = capture(window)
+        return [image.getpixel((25, y)) for y in range(330, 570, 40)]
+
+    def selection(count):
+        colors = backgrounds()
+        return colors[0] != colors[-1] and colors == [colors[0]] * count + [colors[-1]] * (6 - count)
+
+    wait_for(lambda: selection(1), "第一行未选中")
+    for key, n in (("Down", 2), ("Down", 3), ("Up", 2)):
+        xdo("key", "--delay", 100, "shift+" + key)
+        wait_for(lambda: selection(n), f"Shift+{key} 后应选中前 {n} 首")
+    selected = backgrounds()[0]
+
+    def visible_selection(start, end):
+        image = capture(window)
+        return sum(max(abs(a - b) for a, b in zip(image.getpixel((25, y)), selected)) < 6
+                   for y in range(start, end)) >= 20
+
+    xdo("key", "--delay", 90, *(["Down"] * 14))
+    wait_for(lambda: visible_selection(440, 738), "方向键移出首屏后，选中行应仍然可见")
+    xdo("key", "--delay", 90, *(["Up"] * 15))
+    wait_for(lambda: visible_selection(275, 490), "返回首屏后，选中行应仍然可见")
+    xdo("mousemove", 150, 450, "click", "--repeat", 6, 4, "mousemove", 1100, 800)
+    time.sleep(.4)
+    artist = (190, 99, 360, 128)
+    before = capture(window).crop(artist)
+    click(120, 330, 2)
+    wait_for(lambda: capture(window).crop(artist) != before and ink(artist) > 60,
+             "缺少歌手时应显示未知歌手")
+    playing_selected, _, normal_third = backgrounds()[:3]
+    click(120, 410)
+
+    def distinct():
+        colors = backgrounds()[:3]
+        return all(max(abs(a - b) for a, b in zip(c, other)) > 8
+                   for i, c in enumerate(colors) for other in colors[:i])
+
+    wait_for(distinct, "播放行、普通行、选中行应有不同背景")
+    playing, _, selected = backgrounds()[:3]
+    if playing == playing_selected:
+        raise AssertionError("播放行选中时应有独立的背景色")
+    wait_for(lambda: backgrounds()[1:3] == [playing, selected],
+             "自然播到第二首时，应保留第三首的选区和列表位置", 7)
+    xdo("key", "--delay", 100, "ctrl+Left")
+    wait_for(lambda: backgrounds()[0] == playing_selected and backgrounds()[2] == normal_third,
+             "手动切回第一首时，选区应跟随播放行")
+    click(120, 410)
+    xdo("key", "Tab")
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "zz-no-match")
+    wait_for(lambda: ink((25, 311, 480, 465)) < 10 and ink((110, 470, 440, 580)) > 80,
+             "按钮获焦后 Ctrl+F 输入应显示无匹配提示")
+    xdo("key", "--delay", 100, "ctrl+a")
+    xdo("type", "sample-03")
+    wait_for(lambda: ink((35, 356, 210, 385)) > 60 and ink((35, 397, 210, 468)) < 10,
+             "Ctrl+A 应替换搜索词并只保留匹配的一行")
+    xdo("key", "--delay", 100, "ctrl+a", "BackSpace")
+    wait_for(lambda: ink((35, 434, 210, 464)) > 60, "清空搜索词后应恢复展开的歌单")
+    xdo("key", "Escape")
+    wait_for(lambda: ink((35, 514, 230, 545)) > 45, "关闭搜索后列表未恢复")
+    click(513, 246)
+    x, y, gap = MENU[ui]
+    click(x, y + gap)
+    wait_for(lambda: max(backgrounds()[1]) < 100, "未切到深色主题")
+    click(120, 410)
+    wait_for(distinct, "深色主题也应区分播放行和选中行")
+
+
+def check_notice(window):
+    def footer():
+        return capture(window).crop((50, 660, 490, 735)).tobytes()
+
+    idle = footer()
+    for attempt in range(2):
+        click(270, 191)
+        wait_for(lambda: footer() != idle, "空歌单每次点播放都应有提示", 2)
+        if attempt == 0:
+            time.sleep(2.5)
+            click(270, 191)
+            time.sleep(1.8)
+            if footer() == idle:
+                raise AssertionError("连续点击时，旧计时器不应提前清除新提示")
+        wait_for(lambda: footer() == idle, "提示未自动消失", 6)
+
+
+def gtk_dialog(window, screen):
+    return next((w for w in screen.screen().root.query_tree().children
+                 if w.id != window.id and w.get_attributes().map_state == 2
+                 and w.get_geometry().width > 100), None)
+
+
+def confirm_remove(ui, window, screen):
+    if ui == "gtk4":
+        target = wait_for(lambda: gtk_dialog(window, screen), "移除确认框未出现")
+        xdo("windowfocus", target.id, "key", "Tab", "Return")
+    elif ui in ("slint", "gpui"):
+        xdo("key", "Down", "Return")
+    elif ui == "tauri":
+        xdo("key", "Tab", "Return")
+    else:
+        click(*{"iced": (151, 365), "egui": (177, 380)}[ui])
+
+
+def check_remove(ui, window, screen, db, case):
+    stale = case != "remove"
+    wait_for(lambda: db.execute("SELECT count(*) FROM entries").fetchone()[0] == 2,
+             "临时歌单未就绪")
+    db.execute("PRAGMA foreign_keys=ON")
+    source = db.execute("SELECT id FROM lists").fetchone()[0]
+    click(22, 290)
+    click(120, 330)
+    if case != "switch":
+        xdo("key", "Delete")
+    with db:
+        backup = db.execute("INSERT INTO lists(name) VALUES('备份')").lastrowid
+        db.execute("INSERT INTO entries SELECT ?,track,position FROM entries WHERE list=?",
+                   (backup, source))
+        if stale:
+            db.execute("DELETE FROM lists WHERE id=?", (source,))
+    if stale:
+        def switched_to_library():
+            row = db.execute("SELECT state FROM sessions").fetchone()
+            return row and json.loads(row[0])["playlist"] is None
+
+        wait_for(switched_to_library, "播放器尚未从已删除的歌单切到音乐库", 9)
+    if case == "switch":
+        xdo("key", "Delete")
+        time.sleep(.5)
+        if gtk_dialog(window, screen):
+            raise AssertionError("歌单选区被带到了音乐库")
+    else:
+        confirm_remove(ui, window, screen)
+
+
+def check(ui, binary, case):
+    root = profile_root()
+    removal = case in ("remove", "stale", "switch")
+    paths = [] if case == "notice" else samples(root)
+    if removal:
+        paths = paths[:2]
+    screen = display.Display()
+    app = subprocess.Popen([binary, *([] if ui == "qt" else paths)], env=player_env(root / "rust"))
+    try:
+        window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
+        xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
+        time.sleep(1)
+        if removal:
+            database = root / "rust/library.sqlite3"
+            with closing(sqlite3.connect(database)) as db:
+                check_remove(ui, window, screen, db, case)
+            time.sleep(.5)
+        elif case == "list":
+            check_list(window, ui)
+        else:
+            check_notice(window)
+        close_player(screen, window)
+        if app.wait(timeout=8):
+            raise RuntimeError("播放器退出异常")
+        if removal:
+            with closing(sqlite3.connect(database)) as db:
+                count = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
+                lists = db.execute("SELECT count(*) FROM entries GROUP BY list ORDER BY list").fetchall()
+            if count != 2 or lists != ([(1,), (2,)] if case == "remove" else [(2,)]):
+                raise AssertionError(f"移除操作改变了错误的目标，曲库 {count} 首，各歌单 {lists}")
+        print(ui, case, "通过", flush=True)
+    finally:
+        if app.poll() is None:
+            app.kill()
+            app.wait()
+        screen.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qt", type=Path)
+    parser.add_argument("--ui", choices=MENU, action="append")
+    args = parser.parse_args()
+    for ui in args.ui or [u for u in MENU if u != "qt" or args.qt]:
+        binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
+        if not binary:
+            parser.error("Qt 需要 --qt 指定可执行文件")
+        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale"]
+        if ui == "gtk4":
+            cases.append("switch")
+        for case in cases:
+            run_isolated(__file__, ui, binary.resolve(strict=True), case)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        check(*sys.argv[2:])
+    else:
+        main()

@@ -1,35 +1,52 @@
 use crate::{
     App, Message,
-    skin::{flat, font},
+    skin::{elide, flat, font, measure},
 };
 use iced::{
-    Center, Color, Element, Fill, border, color, mouse, padding,
-    widget::{
-        Column, button, column, container, mouse_area, rich_text, row, scrollable, space, span,
-        stack, text,
-    },
+    Center, Color, Element, Fill,
+    advanced::text::Paragraph as _,
+    border, color, mouse, padding,
+    widget::{Column, button, column, container, mouse_area, row, scrollable, space, stack, text},
 };
 use player_core::{Command, Grouping, Theme};
 use player_desktop::library::Menu;
 
 impl App {
-    pub fn tracks(&self, width: f32, available: f32) -> Element<'_, Message> {
+    pub fn row_height(width: f32) -> f32 {
+        if width >= 460. { 40. } else { 34. }
+    }
+
+    pub fn tracks(&self, size: iced::Size) -> Element<'_, Message> {
         let count = self.library.rows.len();
-        let height = if width >= 460. { 40. } else { 34. };
+        let width = size.width;
+        let height = Self::row_height(width);
         let page = (self.size.height / height).ceil() as usize;
         let start = ((self.offset / height) as usize)
             .saturating_sub(3)
             .min(count.saturating_sub(page));
         let end = count.min(start + page + 6);
+        let k = self.art.skin;
+        let frame = if k.classic { 1. } else { 0. };
+        let scrollbar = if count as f32 * height > size.height - 2. * frame {
+            k.scroll_width()
+        } else {
+            0.
+        };
         let mut rows = Column::new()
             .width(Fill)
             .push(space().height(start as f32 * height));
         for i in start..end {
-            rows = rows.push(self.entry(i, width, height));
+            rows = rows.push(self.entry(i, width, height, scrollbar + 2. * frame));
         }
         rows = rows.push(space().height((count - end) as f32 * height));
-        let k = self.art.skin;
         let contents = scrollable(rows)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(scrollbar)
+                    .scroller_width((scrollbar - 2.).max(0.))
+                    .spacing(0),
+            ))
+            .style(move |theme, status| k.scroll_style(theme, status))
             .id("library")
             .on_scroll(|v| Message::Scroll(v.absolute_offset().y))
             .height(Fill)
@@ -37,14 +54,8 @@ impl App {
         let panel = container(contents)
             .width(Fill)
             .height(Fill)
-            .style(move |_| {
-                if k.classic {
-                    container::background(Color::WHITE)
-                        .border(border::width(1).color(color!(0x93a6c1)))
-                } else {
-                    container::Style::default()
-                }
-            });
+            .padding(frame)
+            .style(move |_| k.panel());
         let mut layers =
             stack![mouse_area(panel).on_right_press(Message::Menu(Menu::Context(None)))];
         if let Some(message) = self.library.empty_hint(&self.state)
@@ -52,10 +63,10 @@ impl App {
                 message,
                 !self.state.query.is_empty(),
                 count as f32 * height,
-                available,
+                size.height,
             )
         {
-            let (title, msg) = if self.query.is_empty() {
+            let (title, msg) = if self.state.query.is_empty() {
                 ("添加音乐", Message::Menu(Menu::Import))
             } else {
                 ("清空搜索", Message::Send(Command::Search(String::new())))
@@ -93,15 +104,19 @@ impl App {
         layers.into()
     }
 
-    fn entry<'a>(&'a self, i: usize, width: f32, height: f32) -> Element<'a, Message> {
+    fn entry<'a>(
+        &'a self,
+        i: usize,
+        width: f32,
+        height: f32,
+        scrollbar: f32,
+    ) -> Element<'a, Message> {
         let k = self.art.skin;
         let r = &self.library.rows[i];
-        let size = if width >= 460. { 15 } else { 13 };
-        let playing = r.track.is_some()
-            && r.track == self.state.current.as_ref().map(|t| t.id)
-            && (r.list.is_none() || r.list == self.state.playing_list);
-        let selected = playing || self.library.selected(i);
-        let contents: Element<_> = if r.track.is_none() {
+        let size = if width >= 460. { 15. } else { 13. };
+        let playing = r.is_current(&self.state);
+        let colors = k.song(playing, self.library.selected(i));
+        let contents: Element<_> = if r.id().is_none() {
             let arrow: Element<_> = if r.expandable {
                 let name = if r.expanded {
                     "chevron-down"
@@ -121,93 +136,111 @@ impl App {
             };
             row![
                 arrow,
-                text(&r.title)
+                text(elide(r.title(), size, true, width - scrollbar - 98., false))
                     .font(font(true))
                     .size(size)
                     .color(k.muted)
                     .wrapping(text::Wrapping::None)
             ]
+            .padding(padding::bottom(if k.classic { 0 } else { 2 }))
             .align_y(Center)
             .height(height)
             .into()
         } else {
-            let color = if playing || selected { k.active } else { k.fg };
             let grouping = if r.list.is_none() {
                 self.state.grouping
             } else {
                 Grouping::None
             };
-            let artist = if grouping == Grouping::Artist {
-                ""
+            let inset = if k.classic { 0. } else { 4. };
+            let left = if r.list.is_some() || grouping != Grouping::None {
+                34.
             } else {
-                r.artist.as_str()
+                10.
             };
-            let muted = if selected && k.classic {
-                color
-            } else {
-                k.muted
+            let time_width = (measure(&r.duration, 15., true).min_width() + 24.).max(64.);
+            let available = (width - scrollbar - left - time_width - 12.).max(0.);
+            let cell = |value: &str, color, bold, width: f32, detail| {
+                text(elide(value, size, bold, width, detail))
+                    .font(font(bold))
+                    .size(size)
+                    .color(color)
+                    .wrapping(text::Wrapping::None)
             };
             let title: Element<_> = if width >= 800. {
-                let cell = |value: &'a str, portion, c, bold| {
-                    container(
-                        text(value)
-                            .size(size)
-                            .font(font(bold))
-                            .color(c)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .clip(true)
-                    .width(iced::Length::FillPortion(portion))
+                let half = (available / 2.).floor();
+                let part = if grouping == Grouping::None {
+                    (available - half) / 2.
+                } else {
+                    available - half
                 };
-                let mut cells = row![cell(&r.title, 2, color, playing)].spacing(16);
-                let part = if grouping == Grouping::None { 1 } else { 2 };
+                let mut cells = row![
+                    cell(r.title(), colors.title, playing, half - 16., false).width(half - 16.)
+                ]
+                .spacing(16);
                 if grouping != Grouping::Artist {
-                    cells = cells.push(cell(artist, part, muted, false));
+                    let w = if grouping == Grouping::None {
+                        part - 16.
+                    } else {
+                        part
+                    };
+                    cells = cells.push(cell(r.artist(), colors.detail, false, w, true).width(w));
                 }
                 if grouping != Grouping::Album {
-                    cells = cells.push(cell(&r.album, part, muted, false));
+                    cells =
+                        cells.push(cell(r.album(), colors.detail, false, part, true).width(part));
                 }
                 cells.into()
             } else {
-                rich_text::<Message, _, _, _>([
-                    span(&r.title).font(font(playing)).color(color),
-                    span("   "),
-                    span(artist).color(muted),
-                ])
-                .size(size)
-                .wrapping(text::Wrapping::None)
-                .into()
+                let title = elide(r.title(), size, playing, available, false);
+                let detail_width = available - measure(&title, size, playing).min_width() - 10.;
+                let mut cells = row![
+                    text(title)
+                        .font(font(playing))
+                        .size(size)
+                        .color(colors.title)
+                        .wrapping(text::Wrapping::None)
+                ];
+                if grouping != Grouping::Artist && detail_width > 0. {
+                    cells = cells
+                        .push(cell(r.artist(), colors.detail, false, detail_width, true))
+                        .spacing(10);
+                }
+                cells.into()
             };
             let duration = text(&r.duration)
                 .size(size)
-                .font(font(playing))
-                .color(if playing || selected { color } else { k.muted });
-            let cells = row![container(title).width(Fill).clip(true), duration]
-                .spacing(8)
-                .align_y(Center);
-            let line =
-                container(cells)
-                    .padding(
-                        padding::left(if r.list.is_some() || grouping != Grouping::None {
-                            30
+                .font(k.caption_font(playing))
+                .wrapping(text::Wrapping::None)
+                .color(colors.duration);
+            let cells = row![
+                container(title).width(available).clip(true),
+                space().width(Fill),
+                duration
+            ]
+            .align_y(Center);
+            let line = container(cells)
+                .padding(
+                    padding::left(left - inset)
+                        .right(12. - inset)
+                        .bottom(if k.classic { 0 } else { 2 }),
+                )
+                .center_y(if k.classic { height } else { height - 3. })
+                .style(move |_| {
+                    if let Some(bg) = colors.background {
+                        container::background(bg).border(border::rounded(if k.classic {
+                            0
                         } else {
-                            6
-                        })
-                        .right(8),
-                    )
-                    .center_y(if k.classic { height } else { height - 3. })
-                    .style(move |_| {
-                        if selected {
-                            container::background(k.selected)
-                                .border(border::rounded(if k.classic { 0 } else { 8 }))
-                        } else if k.theme == Theme::Mac && i.is_multiple_of(2) {
-                            container::background(color!(0xf1f5fa))
-                        } else {
-                            container::Style::default()
-                        }
-                    });
+                            8
+                        }))
+                    } else if k.theme == Theme::Mac && r.striped {
+                        container::background(color!(0xf1f5fa))
+                    } else {
+                        container::Style::default()
+                    }
+                });
             container(line)
-                .padding(padding::horizontal(if k.classic { 1 } else { 4 }))
+                .padding(padding::horizontal(inset))
                 .center_y(height)
                 .into()
         };

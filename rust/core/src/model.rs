@@ -83,6 +83,8 @@ pub struct Snapshot {
     pub query: String,
     pub current: Option<Track>,
     pub playing_list: Option<PlaylistId>,
+    /// 当前曲目是否由用户主动切换。自然播放下一首时保留正在编辑的选区。
+    pub manual_step: bool,
     pub playback: Playback,
     pub position_ms: u64,
     pub duration_ms: u64,
@@ -95,6 +97,25 @@ pub struct Snapshot {
     pub cover: Option<Arc<Vec<u8>>>,
     pub status: String,
     pub scanning: bool,
+}
+
+impl Snapshot {
+    pub fn stepped_in_playlist(&self, old: &Self) -> bool {
+        self.manual_step
+            && self.playlist.is_some()
+            && self.playing_list.is_some()
+            && (self.playing_list != old.playing_list
+                || self.current.as_ref().map(|t| t.id) != old.current.as_ref().map(|t| t.id))
+    }
+
+    /// 仅用于播放区，保留原始标签供分组、排序和搜索使用。
+    pub fn artist_label(&self) -> &str {
+        match &self.current {
+            None => "本地音乐",
+            Some(track) if track.artist.trim().is_empty() => "未知歌手",
+            Some(track) => &track.artist,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,10 +141,15 @@ pub enum Command {
     Create(String),
     Rename(PlaylistId, String),
     Delete(PlaylistId),
-    Remove(Vec<TrackId>),
+    Remove(Option<PlaylistId>, Vec<TrackId>),
     AddTo(PlaylistId, Vec<TrackId>),
-    MoveTo(PlaylistId, Vec<TrackId>, Option<TrackId>),
-    Sort,
+    MoveTo {
+        from: PlaylistId,
+        to: PlaylistId,
+        ids: Vec<TrackId>,
+        before: Option<TrackId>,
+    },
+    Sort(PlaylistId),
     Cleanup,
     Rescan(Vec<TrackId>),
     RescanLibrary,
@@ -155,5 +181,24 @@ impl Theme {
             Self::Xp => "XP 风格",
             Self::Mac => "Mac 风格",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artist_fallback_preserves_the_original_tags() {
+        let mut snapshot = Snapshot::default();
+        assert_eq!(snapshot.artist_label(), "本地音乐");
+        snapshot.current = Some(Track {
+            artist: "  ".into(),
+            ..Default::default()
+        });
+        assert_eq!(snapshot.artist_label(), "未知歌手");
+        assert_eq!(snapshot.current.as_ref().unwrap().artist, "  ");
+        snapshot.current.as_mut().unwrap().artist = "歌手".into();
+        assert_eq!(snapshot.artist_label(), "歌手");
     }
 }

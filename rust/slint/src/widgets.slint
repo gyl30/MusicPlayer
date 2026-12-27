@@ -7,13 +7,15 @@ export global Colors {
     out property <bool> classic: xp || mac;
     out property <color> page: dark ? #141518 : xp ? #ece9d8 : mac ? #e8e8e8 : #fbfbfc;
     out property <color> surface: dark ? #25272c : #fff;
-    out property <color> ink: dark ? #f2f2f4 : classic ? #000 : #1d1f23;
-    out property <color> muted: dark ? #afb4be : classic ? #505050 : #5c6370;
-    out property <color> accent: dark ? #5eafff : xp ? #189810 : mac ? #307adc : #117af8;
-    out property <color> active: dark ? #89c6ff : classic ? #fff : #005dd4;
-    out property <color> tint: dark ? #1f3348 : #e3eefc;
-    out property <color> selection: dark ? #24415e : classic ? #1d4e9d : #d0e2fa;
-    out property <color> edge: dark ? #32353a : xp ? #0054e3 : mac ? #606060 : #d9dce1;
+    out property <color> ink: dark ? #f1f2f4 : classic ? #000 : #1d1f23;
+    out property <color> muted: dark ? #aeb3bb : classic ? #4d4d4d : #5b616b;
+    out property <color> accent: dark ? #61acfa : xp ? #109810 : mac ? #397ad6 : #1478e8;
+    out property <color> active: dark ? #8cc3ff : classic ? #fff : #0d5dbc;
+    out property <color> row-hover: dark ? #25272b : xp ? #eff3fb : mac ? #e3ecf7 : #eff0f3;
+    out property <color> tint: dark ? #1e3348 : #e3eefc;
+    out property <color> selection: dark ? #25425f : classic ? #1d4e9d : #cfe2fa;
+    out property <color> menu-disabled: dark ? #8a9aae : xp ? #8a877b : mac ? #8a8a8a : #8895a7;
+    out property <color> edge: dark ? #303339 : xp ? #0054e3 : mac ? #606060 : #d9dce1;
 }
 
 export component Label inherits Text {
@@ -35,18 +37,23 @@ export component Tool inherits Rectangle {
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
     width: 32px; height: 32px;
-    border-radius: Colors.classic ? 3px : icon == "" ? 14px : 6px;
-    background: hit.pressed ? Colors.selection : hit.has-hover ? Colors.tint : active ? Colors.mac ? #707a86 : Colors.xp ? #fafcfe : Colors.tint : Colors.classic && icon == "" ? @linear-gradient(180deg, #fff, #ededed) : transparent;
+    border-radius: Colors.mac ? 4px : Colors.xp ? 3px : icon == "" ? 14px : 6px;
+    border-bottom-left-radius: Colors.xp && icon == "" ? 0px : self.border-radius;
+    border-bottom-right-radius: self.border-bottom-left-radius;
+    background: hit.pressed ? Colors.selection : hit.has-hover && !active ? Colors.tint :
+        active ? Colors.mac ? @linear-gradient(180deg,#5e6670,#6b747f 15%,#727c88) : Colors.xp ? #fcfcfe : Colors.tint :
+        icon != "" ? transparent : Colors.mac ? @linear-gradient(180deg,#fdfdfd,#d3d3d3) :
+        Colors.xp ? @linear-gradient(180deg,#fff,#ecebe5) : transparent;
     border-width: Colors.classic && icon == "" ? 1px : 0px;
-    border-color: Colors.muted;
+    border-color: Colors.xp ? #919b9c : active ? #4a5058 : #8e8e8e;
     if root.icon == "" && Colors.xp && root.active: Rectangle {
-        y: 0; height: 3px; background: #f69222;
+        y: 0; height: 3px; background: #e68b2c; border-top-left-radius: 3px; border-top-right-radius: 3px;
     }
     if root.icon == "": Label {
         text: root.label;
         horizontal-alignment: center;
-        font-weight: 700;
-        color: root.active ? Colors.xp ? Colors.ink : Colors.active : Colors.muted;
+        font-weight: Colors.classic ? 400 : 700;
+        color: root.active ? Colors.xp ? Colors.ink : Colors.active : Colors.classic ? Colors.ink : Colors.muted;
     }
     if root.icon != "" && (!root.traffic-light || hit.has-hover): Image {
         source: Colors.icon(Colors.theme, root.icon, root.side);
@@ -77,7 +84,9 @@ export component TitleBar inherits Rectangle {
     in property <bool> maximized;
     callback window-action(string);
     height: Colors.xp ? 32px : Colors.mac ? 30px : 40px;
-    background: Colors.xp ? @linear-gradient(180deg, #307af1, #0052c8) : Colors.mac ? @linear-gradient(180deg, #d4d4d4, #aaa) : transparent;
+    background: Colors.xp ? @linear-gradient(180deg,#3c8cf6,#2d74ea 8%,#1462dd 18%,#0a5ad8 55%,#0853cf 88%,#0640ae)
+        : Colors.mac ? @linear-gradient(180deg,#e4e4e4,#cfcfcf 5%,#a7a7a7) : transparent;
+    if Colors.mac: Rectangle { y: parent.height - 1px; height: 1px; background: #515151; }
     Image {
         x: Colors.mac ? parent.width / 2 - 48px : 13px;
         width: 20px; height: 20px;
@@ -87,7 +96,7 @@ export component TitleBar inherits Rectangle {
         x: Colors.mac ? parent.width / 2 - 22px : 39px;
         width: 108px;
         text: "MusicPlayer";
-        color: Colors.xp ? white : Colors.ink;
+        color: Colors.xp ? white : Colors.mac ? #1e1e1e : Colors.ink;
         font-size: Colors.xp ? 15px : 13px;
         font-weight: Colors.mac ? 400 : 700;
     }
@@ -104,50 +113,134 @@ export component TitleBar inherits Rectangle {
         traffic-light: Colors.mac;
         border-radius: Colors.mac ? 7px : 3px;
         border-width: Colors.classic ? 1px : 0px;
-        border-color: Colors.mac ? (#0007) : white;
-        background: Colors.mac ? (i == 0 ? #ffbe3d : i == 1 ? #87cf57 : #ee5843) :
-                    Colors.xp ? @linear-gradient(135deg,i == 2 ? #ff985f : #669afa,i == 2 ? #cb2d09 : #0a3fc7) : transparent;
+        border-color: Colors.mac ? (i == 0 ? #94661a : i == 1 ? #3e7429 : #8c2a22) : white;
+        background: Colors.mac ? (i == 0 ? #f7b93c : i == 1 ? #7cc853 : #ee5b4e)
+            : Colors.xp ? @linear-gradient(135deg, i == 2 ? #ee9c80 : #7daaf8,
+                i == 2 ? #d9572f : #3a72e6 45%, i == 2 ? #b53a13 : #1c4fc9) : transparent;
         label: i == 0 ? "最小化" : i == 1 ? "最大化" : "关闭";
         clicked => { root.window-action(action); }
     }
 }
 
+export enum VolumeStep { up, down, home, end }
+
 export component Meter inherits Rectangle {
     in property <float> value;
     in property <bool> seek;
     callback changed-value(float);
+    callback adjust(VolumeStep);
     height: 22px;
     private property <float> fraction: clamp(hit.mouse-x / max(1px, self.width), 0, 1);
     private property <float> current: hit.pressed ? fraction : clamp(value, 0, 1);
+    private property <bool> classic: Colors.classic && root.seek;
+    accessible-role: slider;
+    accessible-label: seek ? "播放进度" : "音量";
+    accessible-value: current * 100;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: seek ? 1 : 5;
+    accessible-action-increment => { if root.seek { root.changed-value(min(1, root.value + 0.01)); } else { root.adjust(up); } }
+    accessible-action-decrement => { if root.seek { root.changed-value(max(0, root.value - 0.01)); } else { root.adjust(down); } }
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: Colors.accent;
+    border-radius: 3px;
+    keyboard := FocusScope {
+        enabled: !root.seek;
+        key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.alt || e.modifiers.shift || e.modifiers.meta { return reject; }
+            if e.text == Key.UpArrow || e.text == Key.RightArrow { root.adjust(up); }
+            else if e.text == Key.DownArrow || e.text == Key.LeftArrow { root.adjust(down); }
+            else if e.text == Key.Home { root.adjust(home); }
+            else if e.text == Key.End { root.adjust(end); }
+            else { return reject; }
+            return accept;
+        }
+    }
     Rectangle {
-        height: 4px;
-        border-radius: 2px;
-        background: Colors.dark ? #ffffff33 : #00000020;
+        height: root.classic ? 6px : 4px;
+        border-radius: root.classic ? Colors.mac ? 3px : 0px : 2px;
+        border-width: root.classic ? 1px : 0px;
+        border-color: Colors.mac ? #9a9a9a : #9d9a8b;
+        background: root.classic ? Colors.mac ? @linear-gradient(180deg,#b4b4b4,#d2d2d2 40%,#e2e2e2) : white
+                                 : Colors.dark ? #ffffff33 : #00000020;
         Rectangle {
             x: 0; width: root.current * parent.width;
-            border-radius: 2px;
-            background: Colors.accent;
+            border-radius: parent.border-radius;
+            border-width: parent.border-width;
+            border-color: Colors.mac ? #2e61a0 : #1e7a1e;
+            background: !root.classic ? Colors.accent : Colors.xp ? @linear-gradient(180deg,#8fe08f,#2fae2f,#1e8e1e)
+                : @linear-gradient(180deg,#a9cff5,#5c9ae0,#3b78be);
         }
     }
     if root.seek: Rectangle {
         x: (parent.width - self.width) * root.current;
-        width: 12px; height: 12px;
-        border-radius: Colors.xp ? 2px : 6px;
-        border-width: Colors.xp ? 1px : 0px;
-        border-color: Colors.muted;
-        background: Colors.xp ? white : Colors.accent;
+        width: Colors.xp ? 10px : Colors.mac ? 14px : 12px;
+        height: Colors.xp ? 16px : self.width;
+        border-radius: Colors.xp ? 2px : self.width / 2;
+        border-width: Colors.classic ? 1px : 0px;
+        border-color: Colors.xp ? hit.has-hover ? #e59700 : #5b7a95 : hit.has-hover ? #123a6e : #2a5890;
+        background: Colors.xp ? @linear-gradient(180deg,#fff,#ecebe6 80%,#c9c3b5)
+            : Colors.mac ? #7db5f0 : Colors.accent;
     }
     hit := TouchArea {
         mouse-cursor: pointer;
         moved => { if self.pressed && !root.seek {root.changed-value(root.fraction);} }
         scroll-event(e) => {
             if root.seek || e.delta-y == 0px {return reject;}
-            root.changed-value(clamp(root.value + (e.delta-y > 0px ? 0.05 : -0.05), 0, 1));
+            root.adjust(e.delta-y > 0px ? VolumeStep.up : VolumeStep.down);
             return accept;
         }
         pointer-event(e) => {
-            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
+            if e.button != PointerEventButton.left { return; }
+            if e.kind == PointerEventKind.down && !root.seek { keyboard.focus(); root.changed-value(root.fraction); }
+            if e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
         }
+    }
+}
+
+export component SongScrollBar inherits Rectangle {
+    in property <length> extent;
+    in-out property <length> offset;
+    in property <length> step;
+    width: Colors.mac ? 15px : Colors.xp ? 16px : 8px;
+    visible: self.extent > self.height && self.height > 34px;
+    background: Colors.mac ? @linear-gradient(90deg,#d6d6d6,#f6f6f6 30%,#fff) : Colors.xp ? #f7f7f2 : transparent;
+    private property <length> start: Colors.xp ? 16px : 0px;
+    private property <length> track: self.height - (Colors.mac ? 34px : Colors.xp ? 32px : 0px);
+    private property <length> range: max(1px,self.extent - self.height);
+    private property <length> inset: Colors.classic ? 1px : 0px;
+    private property <length> page: floor(self.height / self.step) * self.step;
+    private property <length> travel: max(1px,self.track - thumb.height - 2 * self.inset);
+    function move-to(value:length) { root.offset = clamp(value,-root.range,0px); }
+    TouchArea {
+        clicked => { root.move-to(root.offset + (self.mouse-y < thumb.y ? root.height : -root.height)); }
+        scroll-event(e) => { root.move-to(root.offset + e.delta-y); return accept; }
+    }
+    thumb := Rectangle {
+        width: root.width - 2px;
+        private property <length> span: floor(root.track / 1px * root.page / max(1px,root.extent)) * 1px;
+        height: max(0px,min(root.track - 2 * root.inset,max(Colors.classic ? 28px : 36px, self.span - 2 * root.inset)));
+        y: root.start + root.inset - root.offset / root.range * root.travel;
+        border-radius: Colors.mac ? 6px : Colors.xp ? 2px : 3px;
+        border-width: Colors.classic ? 1px : 0px;
+        border-color: Colors.mac ? #3767a8 : #9ab0e8;
+        background: Colors.mac ? @linear-gradient(90deg,#6ba5e8,#b9d8f8 30%,#6faaec 55%,#3e7fd0)
+            : Colors.xp ? @linear-gradient(90deg,#d2defc,#c1d3fb,#adc3f4) : Colors.dark ? #454a52 : #cdd1d7;
+        TouchArea {
+            moved => {
+                if self.pressed { root.move-to(root.offset - (self.mouse-y - self.pressed-y) / root.travel * root.range); }
+            }
+        }
+    }
+    for down in [false,true]: Rectangle {
+        visible: Colors.classic;
+        y: down ? root.height - self.height : Colors.mac ? root.height - 34px : 0px;
+        height: Colors.mac ? 17px : 16px;
+        border-width: 1px;
+        border-color: Colors.mac ? #b0b0b0 : #9ab0e8;
+        background: Colors.mac ? @linear-gradient(90deg,#fff,#d9d9d9) : @linear-gradient(90deg,#d2defc,#adc3f4);
+        Image { width: 9px; height: 9px; source: Colors.icon(Colors.theme,down ? "scroll-down" : "scroll-up",9); }
+        TouchArea { clicked => { root.move-to(root.offset + (down ? -root.step : root.step)); } }
     }
 }
 

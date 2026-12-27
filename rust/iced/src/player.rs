@@ -1,16 +1,32 @@
-use crate::navigation::Target;
-use crate::{App, Message, skin::font};
-use iced::{
-    Center, Color, Element, Fill, Size,
-    advanced::{Text, graphics::text::Paragraph, text::Paragraph as _},
-    border, color,
-    widget::{column, container, image, mouse_area, pin, row, slider, space, stack, text},
+use crate::{
+    App, Message,
+    skin::{font, measure},
 };
-use player_core::{Command, Theme, clock};
+use crate::{
+    meter::{Bar, Meter},
+    navigation::Target,
+};
+use iced::{
+    Center, Color, Element, Fill,
+    advanced::text::Paragraph as _,
+    border, color,
+    widget::{column, container, image, mouse_area, pin, row, space, stack, text},
+};
+use player_core::{Theme, clock};
 use player_desktop::library::Menu;
 
 impl App {
-    pub fn controls(&self, w: f32) -> (Element<'_, Message>, f32) {
+    pub fn controls_height(&self, compact: bool) -> f32 {
+        if compact {
+            193.
+        } else if self.art.skin.classic {
+            188.
+        } else {
+            190.
+        }
+    }
+
+    pub fn controls(&self, w: f32) -> Element<'_, Message> {
         let k = self.art.skin;
         let s = &self.state;
         let compact = player_desktop::layout::compact(w, k.theme);
@@ -41,7 +57,7 @@ impl App {
         };
         let track = s.current.as_ref();
         let title = track.map_or("欢迎使用", |t| &t.title);
-        let artist = track.map_or("本地音乐", |t| &t.artist);
+        let artist = s.artist_label();
         let album = track.map_or("", |t| &t.album);
         let title_size = if compact {
             19.
@@ -60,21 +76,14 @@ impl App {
             } else {
                 99.
             };
-        let y = top
-            + if compact {
-                141.
-            } else if k.classic {
-                134.
-            } else {
-                136.
-            };
-        let height = y + if compact { 36. } else { 40. };
+        let height = self.controls_height(compact);
+        let y = height - if compact { 36. } else { 40. };
         let title = marquee(
             title,
             title_size,
             width,
             if k.theme == Theme::Xp {
-                color!(0x062577)
+                color!(0x0a246a)
             } else {
                 k.fg
             },
@@ -101,10 +110,13 @@ impl App {
         ]
         .width(width);
         let position = self.seek.unwrap_or(s.position_ms as f64);
-        let progress = slider(0.0..=s.duration_ms.max(1) as f64, position, Message::Slider)
-            .on_release(Message::Seek)
-            .style(move |_, _| k.meter(false))
-            .height(20);
+        let progress = Element::new(Bar(
+            k,
+            Meter::Seek {
+                position,
+                duration: s.duration_ms,
+            },
+        ));
         let start = text(clock(position as u64)).size(13).color(k.muted);
         let end = text(if s.duration_ms == 0 {
             "--:--".to_owned()
@@ -130,19 +142,16 @@ impl App {
         };
         let controls_left = if compact { w / 2. - 80. } else { x };
         let buttons = self.transport(compact, right - controls_left);
-        (
-            stack![
-                space().width(w).height(height),
-                pin(art).position([left, top]),
-                pin(meta).position([x, top]),
-                pin(seek).position([x, progress_y - 10.]),
-                pin(buttons).position([controls_left, y - if compact { 20. } else { 22. }])
-            ]
-            .width(w)
-            .height(height)
-            .into(),
-            height,
-        )
+        stack![
+            space().width(w).height(height),
+            pin(art).position([left, top]),
+            pin(meta).position([x, top + if compact || k.classic { 0. } else { 1. }]),
+            pin(seek).position([x, progress_y - 10.]),
+            pin(buttons).position([controls_left, y - if compact { 20. } else { 22. }])
+        ]
+        .width(w)
+        .height(height)
+        .into()
     }
 
     fn transport(&self, compact: bool, width: f32) -> Element<'_, Message> {
@@ -179,15 +188,19 @@ impl App {
         ]
         .spacing(if compact { 2 } else { 6 })
         .align_y(Center);
-        let volume = slider(0..=100, s.volume, |v| Message::Send(Command::Volume(v)))
-            .width(if compact { 38 } else { 78 })
-            .height(22)
-            .style(move |_, _| k.meter(true));
+        let volume = Element::new(Bar(
+            k,
+            Meter::Volume {
+                width: if compact { 38. } else { 78. },
+                value: s.volume,
+                focused: self.focus == Some(Target::Volume),
+            },
+        ));
         row![
             controls,
             space().width(Fill),
             action(t.mute.icon, t.mute.label, Target::Mute),
-            space().width(if compact { 4 } else { 6 }),
+            space().width(3),
             volume
         ]
         .width(width - 1.)
@@ -204,17 +217,7 @@ fn marquee(value: &str, size: f32, width: f32, color: Color, seconds: f32) -> El
     } else {
         41.
     };
-    let paragraph = Paragraph::with_text(Text {
-        content: value,
-        bounds: Size::new(width, height),
-        size: size.into(),
-        font: font(true),
-        line_height: Default::default(),
-        align_x: Default::default(),
-        align_y: iced::alignment::Vertical::Top,
-        shaping: text::Shaping::Advanced,
-        wrapping: text::Wrapping::None,
-    });
+    let paragraph = measure(value, size, true);
     let overflow = (paragraph.min_width() - width).max(0.);
     let span = overflow + 50.;
     let offset = (span - ((seconds * 35.) % (2. * span) - span).abs() - 25.).clamp(0., overflow);

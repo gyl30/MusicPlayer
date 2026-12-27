@@ -1,28 +1,46 @@
-use crate::skin::{Skin, area, gradient, label, rgb};
+use crate::skin::{Skin, area, label, ramp, rgb};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Rect, ResizeDirection as D, Sense, StrokeKind, Ui,
     ViewportCommand as Win, pos2, vec2,
 };
 use player_core::Theme;
 
-pub fn frame(ui: &Ui, skin: Skin, tint: Option<Color32>) {
+pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
     let r = ui.max_rect();
     let width = r.width();
     let xp = skin.theme == Theme::Xp;
     let mac = skin.theme == Theme::Mac;
     let maximized = ui.input(|i| i.viewport().maximized == Some(true));
-    if let Some(color) = tint
-        && !skin.classic
-    {
-        gradient(ui, area(0., 0., width, r.height() * 0.55), color, skin.bg);
+    if let Some(gradient) = tint {
+        egui::Image::new(gradient).paint_at(ui, area(0., 0., width, r.height() * 0.55));
     }
-    if skin.classic {
-        gradient(
+    if xp {
+        ramp(
             ui,
-            area(0., 0., width, skin.top),
-            if xp { rgb(0x307ff6) } else { rgb(0xdadada) },
-            if xp { rgb(0x0452c4) } else { rgb(0xa6a6a6) },
+            area(3., 3., width - 6., skin.top - 3.),
+            false,
+            &[
+                (0., rgb(0x3c8cf6)),
+                (0.08, rgb(0x2d74ea)),
+                (0.18, rgb(0x1462dd)),
+                (0.55, rgb(0x0a5ad8)),
+                (0.88, rgb(0x0853cf)),
+                (1., rgb(0x0640ae)),
+            ],
         );
+    } else if mac {
+        ramp(
+            ui,
+            area(1., 1., width - 2., skin.top - 2.),
+            false,
+            &[
+                (0., rgb(0xe4e4e4)),
+                (0.05, rgb(0xcfcfcf)),
+                (1., rgb(0xa7a7a7)),
+            ],
+        );
+        ui.painter()
+            .hline(1. ..=width - 1., skin.top - 0.5, (1., rgb(0x515151)));
     }
     ui.painter().rect_stroke(
         r,
@@ -47,12 +65,11 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<Color32>) {
     skin.icon(ui, "app_icon", pos2(x, y), 22);
     label(
         ui,
-        pos2(x + 16., y),
+        pos2(x + 16., if skin.classic { y + 1. } else { y }),
         Align2::LEFT_CENTER,
         "MusicPlayer",
-        if xp { 15. } else { 13. },
+        skin.font(if xp { 15. } else { 13. }, !mac),
         if xp { Color32::WHITE } else { skin.fg },
-        !mac,
     );
     let (start, end) = if mac {
         (79., width - 6.)
@@ -107,9 +124,9 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<Color32>) {
         if mac {
             ui.painter().circle(
                 center,
-                7.,
-                rgb([0xe65942, 0x82c947, 0xffbb31][i]),
-                (1., rgb(0x747474)),
+                6.5,
+                rgb([0xee5b4e, 0x7cc853, 0xf7b93c][i]),
+                (1., rgb([0x8c2a22, 0x3e7429, 0x94661a][i])),
             );
         } else {
             if xp {

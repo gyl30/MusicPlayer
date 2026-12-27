@@ -14,30 +14,38 @@ pub enum Advance {
 pub struct Order {
     original: Vec<TrackId>,
     shuffled: Vec<TrackId>,
-    detached: Option<usize>,
+    removed_position: Option<usize>,
 }
 
 impl Order {
     pub fn reset(&mut self, ids: Vec<TrackId>) {
         self.original = ids;
         self.shuffled.clear();
-        self.detached = None;
+        self.removed_position = None;
+    }
+
+    pub fn reset_shuffle(&mut self) {
+        self.shuffled.clear();
     }
 
     pub fn update(&mut self, ids: Vec<TrackId>, current: TrackId, library: bool) {
         if ids == self.original {
             return;
         }
+        if !library && ids.contains(&current) {
+            self.reset(ids);
+            return;
+        }
         let available: HashSet<_> = ids.iter().copied().collect();
         // 音乐库播放时沿用建队时的分组顺序，移除的歌曲不再进入下一轮。
         // 当前曲目可能在上次更新就已移除，后续删除仍要扣除分界点前消失的曲目。
-        self.detached = if available.contains(&current) {
+        self.removed_position = if available.contains(&current) {
             None
         } else {
             self.original
                 .iter()
                 .position(|t| *t == current)
-                .or(self.detached)
+                .or(self.removed_position)
                 .map(|i| {
                     self.original[..i]
                         .iter()
@@ -78,7 +86,10 @@ impl Order {
         {
             return Some(current);
         }
-        let shuffle = mode == Mode::Shuffle;
+        if self.removed_position.is_some() && self.original.contains(&current) {
+            self.removed_position = None;
+        }
+        let shuffle = mode == Mode::Shuffle && self.removed_position.is_none();
         if shuffle && self.shuffled.is_empty() {
             self.shuffle(current, true);
         }
@@ -88,7 +99,7 @@ impl Order {
             &self.original
         };
         let index = order.iter().position(|t| *t == current);
-        let before = index.or(self.detached).unwrap_or(0).min(n);
+        let before = index.or(self.removed_position).unwrap_or(0).min(n);
         let pos = if action == Advance::Previous {
             before.checked_sub(1)
         } else {
@@ -196,8 +207,11 @@ mod properties {
 
             let next = remaining.iter().copied().find(|id| *id > current);
             let prev = remaining.iter().rev().copied().find(|id| *id < current);
-            for mode in [Mode::Sequential, Mode::SingleLoop, Mode::ListLoop] {
-                let (prev, next) = if mode == Mode::ListLoop {
+            for mode in [Mode::Sequential, Mode::SingleLoop, Mode::ListLoop, Mode::Shuffle] {
+                if mode == Mode::Shuffle && remaining.contains(&current) {
+                    continue;
+                }
+                let (prev, next) = if matches!(mode, Mode::ListLoop | Mode::Shuffle) {
                     (prev.or(remaining.last().copied()), next.or(remaining.first().copied()))
                 } else {
                     (prev, next)

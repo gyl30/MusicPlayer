@@ -20,6 +20,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 lofty = "0.26"
 rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-mkv", "symphonia-alac"] }
 image.workspace = true
+icu_casemap = "2.4"
 icu_collator = "2.4"
 icu_locale_core = "2.4"
 md-5 = "0.11"

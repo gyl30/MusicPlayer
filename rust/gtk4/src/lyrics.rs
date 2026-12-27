@@ -1,7 +1,76 @@
 use super::gtk;
-use gtk::{glib, pango, prelude::*};
+use gtk::{gdk, glib, pango, prelude::*};
 use player_core::{Command, Player, Snapshot};
-use std::sync::Arc;
+use player_desktop::lyrics::HOLD;
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Instant};
+
+// GDK X11 缓存上次请求的尺寸，用户手动缩窗后再请求相同尺寸会被忽略。
+#[cfg(target_os = "linux")]
+fn repeat_x11_width(window: &gtk::ApplicationWindow, width: i32) -> anyhow::Result<()> {
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
+
+    let Some(surface) = window.surface().and_downcast::<gdk4_x11::X11Surface>() else {
+        return Ok(());
+    };
+    let xid = u32::try_from(surface.xid())?;
+    let pixels = u32::try_from(i64::from(width) * i64::from(surface.scale_factor()))?;
+    let (connection, _) = x11rb::connect(Some(surface.display().name().as_str()))?;
+    connection
+        .configure_window(xid, &ConfigureWindowAux::new().width(pixels))?
+        .check()?;
+    Ok(())
+}
+
+fn follow(
+    panel: &gtk::ScrolledWindow,
+    lyrics: &gtk::ListBox,
+    hold: Rc<Cell<Option<Instant>>>,
+    current: Rc<Cell<Option<usize>>>,
+) {
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let adjustment = panel.vadjustment();
+    let manual = hold.clone();
+    wheel.connect_scroll(move |_, _, dy| {
+        manual.set(Some(Instant::now() + HOLD));
+        adjustment.set_value(adjustment.value() + dy * 60.);
+        glib::Propagation::Stop
+    });
+    panel.add_controller(wheel);
+    let lyrics = lyrics.clone();
+    panel.add_tick_callback(move |panel, _| {
+        let adjustment = panel.vadjustment();
+        let height = adjustment.page_size();
+        if height <= 180. {
+            lyrics.add_css_class("short");
+        } else {
+            lyrics.remove_css_class("short");
+        }
+        let inset = |row: Option<gtk::Widget>| {
+            let row_height = row.map_or(0, |row| row.allocation().height());
+            ((height - f64::from(row_height)) / 2.).max(0.) as i32
+        };
+        let top = inset(lyrics.first_child());
+        let bottom = inset(lyrics.last_child());
+        if lyrics.margin_top() != top || lyrics.margin_bottom() != bottom {
+            lyrics.set_margin_top(top);
+            lyrics.set_margin_bottom(bottom);
+        } else if !hold.get().is_some_and(|until| Instant::now() < until)
+            && let Some(row) = lyrics.row_at_index(current.get().unwrap_or_default() as i32)
+        {
+            let rect = row.allocation();
+            let center = f64::from(top + rect.y()) + f64::from(rect.height()) / 2.;
+            let distance = center - height / 2. - adjustment.value();
+            let delta = if distance.abs() <= 0.5 {
+                distance
+            } else {
+                distance * 0.1
+            };
+            adjustment.set_value(adjustment.value() + delta);
+        }
+        glib::ControlFlow::Continue
+    });
+}
 
 pub fn mount(
     content: &gtk::Box,
@@ -13,9 +82,13 @@ pub fn mount(
     let lyrics = gtk::ListBox::new();
     lyrics.add_css_class("lyrics");
     lyrics.set_selection_mode(gtk::SelectionMode::None);
+    let hold = Rc::new(Cell::new(None));
+    let current = Rc::new(Cell::new(None));
+    let manual = hold.clone();
     let controller = player.clone();
     lyrics.connect_row_activated(move |_, row| {
         if let Some(line) = controller.snapshot().lyrics.get(row.index() as usize) {
+            manual.set(None);
             controller.send(Command::Seek(line.ms));
         }
     });
@@ -23,8 +96,10 @@ pub fn mount(
         .child(&lyrics)
         .hexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::External)
         .visible(false)
         .build();
+    follow(&right, &lyrics, hold.clone(), current.clone());
     let content = content.clone();
     let stack = stack.clone();
     content.append(&right);
@@ -32,13 +107,15 @@ pub fn mount(
     let mut beside = true;
     let mut show_lyrics = false;
     let mut growth = 0;
+    #[cfg(target_os = "linux")]
+    let mut last_request = None;
     move |window, state, last| {
         let opening = show_lyrics != lyrics_toggle.is_active();
         if opening {
             show_lyrics = lyrics_toggle.is_active();
             if !window.is_maximized() && !window.is_fullscreen() {
                 let width = window.width();
-                if show_lyrics {
+                let target = if show_lyrics {
                     let space = window
                         .surface()
                         .and_then(|s| s.display().monitor_at_surface(&s))
@@ -48,12 +125,20 @@ pub fn mount(
                     } else {
                         0
                     };
-                    window.set_default_size(width + growth, window.height());
+                    width + growth
                 } else {
-                    // 用户已缩到单栏时保留现有宽度，同时更新下次展开的起点。
-                    let target = if width >= 700 { width - growth } else { width };
-                    window.set_default_size(target, window.height());
-                    growth = 0;
+                    let shrink = std::mem::take(&mut growth);
+                    if width >= 700 { width - shrink } else { width }
+                };
+                if target != width {
+                    let size = (target, window.height());
+                    window.set_default_size(size.0, size.1);
+                    #[cfg(target_os = "linux")]
+                    if last_request.replace(size) == Some(size)
+                        && let Err(error) = repeat_x11_width(window, target)
+                    {
+                        glib::g_debug!("MusicPlayer", "X11 调整歌词窗口宽度失败：{error}");
+                    }
                 }
             }
         }
@@ -71,37 +156,47 @@ pub fn mount(
             }
             beside = wide;
         }
-        right.set_width_request(if wide { 360 } else { -1 });
+        right.set_width_request(if wide { 350 } else { -1 });
+        right.set_margin_top(if wide { 14 } else { 0 });
+        right.set_margin_bottom(if wide { 10 } else { 0 });
+        right.set_margin_end(if wide { 10 } else { 0 });
         right.set_visible(show_lyrics);
-        let height = if wide {
-            window.height() - 42
-        } else {
-            stack.height()
-        };
-        let padding = (height - 78).max(0) / 2;
-        let adjusted = lyrics.margin_top() != padding;
-        lyrics.set_margin_top(padding);
-        lyrics.set_margin_bottom(padding);
+        current.set(state.line);
         let changed = last.is_none_or(|old| !Arc::ptr_eq(&old.lyrics, &state.lyrics));
+        if opening || changed {
+            hold.set(None);
+        }
         if changed {
             while let Some(child) = lyrics.first_child() {
                 lyrics.remove(&child);
             }
             if state.lyrics.is_empty() {
-                lyrics.append(&gtk::Label::new(Some("暂无歌词")));
+                lyrics.append(&gtk::Label::new(Some("没有歌词")));
+                lyrics.row_at_index(0).unwrap().set_activatable(false);
             }
             for line in state.lyrics.iter() {
-                let text = gtk::Label::builder()
-                    .label(&line.text)
-                    .wrap(true)
-                    .wrap_mode(pango::WrapMode::WordChar)
-                    .justify(gtk::Justification::Center)
-                    .build();
-                text.add_css_class("line");
-                lyrics.append(&text);
+                let label = || {
+                    gtk::Label::builder()
+                        .label(&line.text)
+                        .wrap(true)
+                        .wrap_mode(pango::WrapMode::WordChar)
+                        .justify(gtk::Justification::Center)
+                        .build()
+                };
+                let row = gtk::Overlay::new();
+                let measure = label();
+                measure.set_accessible_role(gtk::AccessibleRole::Presentation);
+                measure.add_css_class("measure");
+                measure.set_opacity(0.);
+                row.set_child(Some(&measure));
+                row.add_overlay(&label());
+                row.connect_get_child_position(|row, _| {
+                    Some(gdk::Rectangle::new(0, 0, row.width(), row.height()))
+                });
+                lyrics.append(&row);
             }
         }
-        if adjusted || opening || changed || last.is_some_and(|old| old.line != state.line) {
+        if changed || last.is_some_and(|old| old.line != state.line) {
             if let Some(old) = last
                 .and_then(|s| s.line)
                 .and_then(|n| lyrics.row_at_index(n as i32))
@@ -110,12 +205,6 @@ pub fn mount(
             }
             if let Some(row) = state.line.and_then(|n| lyrics.row_at_index(n as i32)) {
                 row.add_css_class("active");
-                if show_lyrics {
-                    let adjustment = right.vadjustment();
-                    glib::idle_add_local_once(move || {
-                        adjustment.set_value(f64::from(row.allocation().y()));
-                    });
-                }
             }
         }
         if window.width() >= 700 { growth } else { 0 }

@@ -1,0 +1,364 @@
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
+use player_core::{Line, Snapshot, Theme};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+pub const HOLD: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub top: f32,
+    pub height: f32,
+    normal: Caption,
+    active: Caption,
+}
+
+#[derive(Clone, Debug)]
+struct Caption {
+    text: Arc<str>,
+    line_height: f32,
+    height: f32,
+}
+
+impl Row {
+    fn caption(&self, active: bool) -> &Caption {
+        if active { &self.active } else { &self.normal }
+    }
+
+    pub fn text(&self, active: bool) -> &str {
+        &self.caption(active).text
+    }
+
+    pub fn line_height(&self, active: bool) -> f32 {
+        self.caption(active).line_height
+    }
+
+    fn center(&self) -> f32 {
+        self.top + self.height / 2.
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub rows: Vec<Row>,
+    source: Arc<Vec<Line>>,
+    width: f32,
+    compact: bool,
+    theme: Theme,
+}
+
+impl Layout {
+    pub fn font(&self, active: bool) -> f32 {
+        match (self.compact, active) {
+            (true, false) => 13.,
+            (false, true) => 20.,
+            _ => 16.,
+        }
+    }
+
+    pub fn update(&mut self, state: &Snapshot, width: f32, height: f32) -> bool {
+        let width = (width - 40.).floor().max(1.);
+        let compact = height <= 180.;
+        if Arc::ptr_eq(&self.source, &state.lyrics)
+            && self.width == width
+            && self.compact == compact
+            && self.theme == state.theme
+        {
+            return false;
+        }
+        self.source = state.lyrics.clone();
+        self.width = width;
+        self.compact = compact;
+        self.theme = state.theme;
+        self.rows.clear();
+        if self.source.is_empty() {
+            return true;
+        }
+
+        thread_local! { static FONTS: RefCell<FontSystem> = RefCell::new(FontSystem::new()); }
+        FONTS.with_borrow_mut(|fonts| {
+            let family = match self.theme {
+                Theme::Xp | Theme::Mac => Family::Name("Noto Sans"),
+                _ => Family::Name("DejaVu Sans"),
+            };
+            let mut normal =
+                Typesetter::new(fonts, family, self.font(false), width, Weight::NORMAL);
+            let mut active = Typesetter::new(fonts, family, self.font(true), width, Weight::BOLD);
+            let gap = if compact { 8. } else { 16. };
+            let mut top = 0.;
+            for line in self.source.iter() {
+                let bold = active.wrap(fonts, &line.text);
+                let mut regular = normal.wrap(fonts, &line.text);
+                if regular.text == bold.text {
+                    regular.text = bold.text.clone();
+                }
+                let height = bold.height.max(regular.height) + gap;
+                self.rows.push(Row {
+                    top,
+                    height,
+                    active: bold,
+                    normal: regular,
+                });
+                top += height;
+            }
+        });
+        true
+    }
+
+    pub fn leading(&self, height: f32) -> f32 {
+        (height - self.rows.first().map_or(0., |row| row.height)) / 2.
+    }
+
+    pub fn trailing(&self, height: f32) -> f32 {
+        (height - self.rows.last().map_or(0., |row| row.height)) / 2.
+    }
+
+    pub fn target(&self, line: Option<usize>) -> f32 {
+        self.rows
+            .get(line.unwrap_or_default())
+            .map_or(0., |r| r.center() - self.rows[0].center())
+    }
+
+    pub fn max_offset(&self) -> f32 {
+        self.target(self.rows.len().checked_sub(1))
+    }
+
+    pub fn visible(&self, height: f32, offset: f32) -> Range<usize> {
+        let top = offset - self.leading(height);
+        let start = self.rows.partition_point(|row| row.top + row.height <= top);
+        let end = self.rows.partition_point(|row| row.top < top + height);
+        start..end
+    }
+}
+
+struct Typesetter<'a> {
+    buffer: Buffer,
+    attrs: Attrs<'a>,
+}
+
+impl<'a> Typesetter<'a> {
+    fn new(
+        fonts: &mut FontSystem,
+        family: Family<'a>,
+        size: f32,
+        width: f32,
+        weight: Weight,
+    ) -> Self {
+        let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.5));
+        buffer.set_size(fonts, Some(width), None);
+        buffer.set_wrap(fonts, Wrap::WordOrGlyph);
+        Self {
+            buffer,
+            attrs: Attrs::new().family(family).weight(weight),
+        }
+    }
+
+    fn wrap(&mut self, fonts: &mut FontSystem, text: &str) -> Caption {
+        self.buffer
+            .set_text(fonts, text, &self.attrs, Shaping::Advanced, None);
+        let mut output = String::with_capacity(text.len());
+        let mut start = 0;
+        let mut breaks = 0;
+        for run in self.buffer.layout_runs().skip(1) {
+            if let Some(at) = run.glyphs.iter().map(|g| g.start).min()
+                && at > start
+                && at < text.len()
+            {
+                output.push_str(text[start..at].trim_end());
+                output.push('\n');
+                start = at;
+                breaks += 1;
+            }
+        }
+        output.push_str(&text[start..]);
+        let line_height = self
+            .buffer
+            .lines
+            .iter()
+            .filter_map(|line| line.layout_opt())
+            .flatten()
+            .map(|line| line.max_ascent + line.max_descent)
+            .fold(self.buffer.metrics().font_size, f32::max)
+            .ceil();
+        let height = (line_height * (breaks + 1) as f32 / 2.).ceil() * 2.;
+        Caption {
+            text: output.into(),
+            line_height,
+            height,
+        }
+    }
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Scroll {
+    pub layout: Layout,
+    offset: f32,
+    resume: Option<Instant>,
+    last_frame: Option<Instant>,
+}
+
+impl Scroll {
+    pub fn reflow(&mut self, state: &Snapshot, width: f32, height: f32) -> bool {
+        let changed = self.layout.update(state, width, height);
+        if changed {
+            self.reset(state.line);
+        }
+        changed
+    }
+
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    pub fn reset(&mut self, line: Option<usize>) {
+        self.offset = self.layout.target(line);
+        self.resume = None;
+        self.last_frame = None;
+    }
+
+    pub fn wheel(&mut self, delta: f32, now: Instant) {
+        self.offset = (self.offset + delta).clamp(0., self.layout.max_offset());
+        self.resume = Some(now + HOLD);
+    }
+
+    /// 返回是否还需要刷新，包括手动滚动后的等待时间。
+    pub fn step(&mut self, line: Option<usize>, now: Instant) -> bool {
+        if self.resume.is_some_and(|deadline| now < deadline) {
+            return true;
+        }
+        let target = self.layout.target(line);
+        let distance = target - self.offset;
+        if distance.abs() <= 0.5 {
+            self.reset(line);
+            return false;
+        }
+        let elapsed = self
+            .resume
+            .take()
+            .or(self.last_frame)
+            .map_or(0.016, |t| now.saturating_duration_since(t).as_secs_f32());
+        self.offset += distance * (1. - 0.9_f32.powf(elapsed / 0.016));
+        self.last_frame = Some(now);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lyrics(lines: &[&str]) -> Snapshot {
+        Snapshot {
+            lyrics: Arc::new(
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| Line {
+                        ms: i as u64 * 1000,
+                        text: (*text).into(),
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn wraps_recenter_and_keep_one_row_per_timestamp() {
+        let mut state = lyrics(&[
+            "first",
+            "a journey through the hills and valleys following the river at dawn",
+            "last",
+        ]);
+        let mut scroll = Scroll::default();
+        assert!(scroll.reflow(&state, 200., 240.));
+        let layout = &scroll.layout;
+        assert_eq!(layout.rows.len(), 3);
+        assert!(layout.rows[1].height > layout.rows[0].height);
+        for (i, row) in layout.rows.iter().enumerate() {
+            let offset = layout.target(Some(i));
+            assert_eq!(layout.leading(240.) + row.center() - offset, 120.);
+            assert!(layout.visible(240., offset).contains(&i));
+            for active in [false, true] {
+                assert_eq!(
+                    row.text(active).split_whitespace().collect::<String>(),
+                    state.lyrics[i].text.split_whitespace().collect::<String>()
+                );
+            }
+        }
+        state.line = Some(2);
+        assert!(!scroll.reflow(&state, 200., 240.));
+        assert!(scroll.reflow(&state, 1000., 180.));
+        assert_eq!(scroll.layout.font(true), 16.);
+        assert_eq!(scroll.offset(), scroll.layout.max_offset());
+        assert_eq!(scroll.layout.rows[1].height, scroll.layout.rows[0].height);
+        assert!(scroll.reflow(&Snapshot::default(), 1000., 180.));
+        assert_eq!(scroll.layout.visible(180., scroll.offset()), 0..0);
+    }
+
+    #[test]
+    fn visible_rows_intersect_the_viewport_even_when_a_sentence_is_taller() {
+        let mut state = lyrics(&[
+            "海岸と山道 • a long road through the hills",
+            "",
+            "small",
+            "last",
+        ]);
+        let mut scroll = Scroll::default();
+        for (width, height) in [(115., 48.), (115., 181.), (400., 180.), (700., 240.)] {
+            assert!(scroll.reflow(&state, width, height));
+            let layout = &scroll.layout;
+            if height == 48. {
+                assert!(layout.leading(height) < 0.);
+            }
+            for (i, row) in layout.rows.iter().enumerate() {
+                let offset = layout.target(Some(i));
+                let visible = layout.visible(height, offset);
+                assert!(visible.contains(&i));
+                assert!(row.height > 0.);
+                for (j, other) in layout.rows.iter().enumerate() {
+                    let y = layout.leading(height) + other.top - offset;
+                    assert_eq!(visible.contains(&j), y < height && y + other.height > 0.);
+                }
+            }
+            state.line = Some(3);
+            assert!(!scroll.reflow(&state, width, height));
+            state.theme = if state.theme == Theme::Xp {
+                Theme::Mac
+            } else {
+                Theme::Xp
+            };
+            assert!(scroll.reflow(&state, width, height));
+            assert_eq!(scroll.offset(), scroll.layout.max_offset());
+        }
+    }
+
+    #[test]
+    fn manual_scroll_holds_from_last_input_then_follows_latest_line() {
+        let mut scroll = Scroll::default();
+        scroll.reflow(&lyrics(&["a"; 6]), 350., 480.);
+        let start = Instant::now();
+        let step = scroll.layout.rows[0].height;
+        scroll.wheel(10. * step, start);
+        assert_eq!(scroll.offset(), 5. * step);
+        let last = start + Duration::from_secs(2);
+        scroll.wheel(-step, last);
+        assert!(scroll.step(Some(1), start + HOLD));
+        assert_eq!(scroll.offset(), 4. * step);
+        let resume = last + HOLD;
+        assert!(scroll.step(Some(2), resume + Duration::from_millis(16)));
+        assert!((2. * step..4. * step).contains(&scroll.offset()));
+        for n in 2..100 {
+            scroll.step(Some(2), resume + Duration::from_millis(n * 16));
+        }
+        assert_eq!(scroll.offset(), 2. * step);
+        scroll.wheel(100., start);
+        scroll.reset(None);
+        assert!(!scroll.step(None, start));
+        assert_eq!(scroll.offset(), 0.);
+    }
+}

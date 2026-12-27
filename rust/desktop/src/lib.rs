@@ -2,6 +2,7 @@
 mod icons;
 pub mod layout;
 pub mod library;
+pub mod lyrics;
 pub mod theme;
 pub mod tint;
 pub mod transport;

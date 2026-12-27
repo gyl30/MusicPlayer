@@ -7,13 +7,13 @@ const themes = { Light: "浅色", Dark: "深色", Xp: "XP", Mac: "Mac" };
 const modes = { ListLoop: "列表循环", SingleLoop: "单曲循环", Shuffle: "随机播放", Sequential: "顺序播放" };
 const modeIcons = { ListLoop: "repeat", SingleLoop: "repeat-one", Shuffle: "shuffle", Sequential: "sequential" };
 const menu = $("menu");
-let menuTrigger;
+let menuTrigger, menuBack;
 let state, icons, statusTimer, maximized = false;
 
 function showError(error) {
   clearTimeout(statusTimer);
   $("status").textContent = String(error);
-  statusTimer = setTimeout(() => $("status").textContent = "", 3500);
+  statusTimer = setTimeout(() => $("status").textContent = state?.status ?? "", 3500);
 }
 
 function clock(ms) {
@@ -28,28 +28,49 @@ function element(tag, text) {
   return el;
 }
 
-function popup(entries, x, y) {
-  if (!menu.contains(document.activeElement)) menuTrigger = document.activeElement;
+function closeMenu() {
+  menu.hidden = true;
+  menuBack = null;
+  menuTrigger?.focus();
+}
+
+function popup(entries, x, y, back = null, active = 0) {
+  if (!back && menu.hidden) menuTrigger = document.activeElement;
+  menuBack = back;
   menu.replaceChildren();
-  for (const [name, action] of entries) {
-    const button = element("button", name);
+  if (back) {
+    const button = element("button", "‹  返回");
     button.setAttribute("role", "menuitem");
-    button.disabled = !action;
-    button.onclick = () => {
-      menu.hidden = true;
-      if (Array.isArray(action)) popup(action, x, y);
-      else { menuTrigger?.focus(); action(); }
-    };
+    button.onclick = back;
     menu.append(button);
   }
+  const buttons = entries.map((entry, index) => {
+    if (!entry) {
+      menu.append(element("hr"));
+      return null;
+    }
+    const [name, action] = entry;
+    const button = element("button", name);
+    const submenu = Array.isArray(action);
+    button.setAttribute("role", "menuitem");
+    if (submenu) button.setAttribute("aria-haspopup", "menu");
+    button.disabled = !action || (submenu && !action.length);
+    button.onclick = () => {
+      if (submenu) popup(action, x, y, () => popup(entries, x, y, back, index));
+      else { closeMenu(); action(); }
+    };
+    menu.append(button);
+    return button;
+  });
   menu.hidden = false;
   menu.style.left = Math.max(2, Math.min(x, innerWidth - menu.offsetWidth - 3)) + "px";
   menu.style.top = Math.max(2, Math.min(y, innerHeight - menu.offsetHeight - 3)) + "px";
-  menu.querySelector("button:enabled")?.focus();
+  (buttons[active]?.disabled ? menu.querySelector("button:enabled") : buttons[active])?.focus();
 }
 
 function dropdown(button, entries) {
   const rect = button.getBoundingClientRect();
+  menu.classList.remove("context");
   popup(entries, rect.right - 140, rect.bottom);
 }
 
@@ -109,6 +130,7 @@ document.addEventListener("mousemove", event => {
   document.body.style.cursor = direction ? direction.replace(/[a-z]/g, "").toLowerCase() + "-resize" : "";
 });
 document.addEventListener("mousedown", event => {
+  document.body.classList.add("pointer");
   if (!event.target.closest("#menu")) menu.hidden = true;
   if (event.button !== 0 || $("prompt").open) return;
   const direction = edge(event);
@@ -121,7 +143,7 @@ document.addEventListener("mousedown", event => {
 }, true);
 window.onresize = () => {
   appWindow.isMaximized().then(value => { maximized = value; windowIcons(); }).catch(showError);
-  centerLine();
+  layoutLyrics();
 };
 document.oncontextmenu = event => {
   if (!event.target.matches("input")) event.preventDefault();
@@ -130,29 +152,95 @@ document.querySelectorAll("[data-act]").forEach(button => button.onclick = () =>
 $("mode").oncontextmenu = () => dropdown($("mode"), options(modes, state.mode, "SetMode"));
 $("theme").onclick = () => dropdown($("theme"), options(themes, state.theme, "SetTheme"));
 $("seek").onchange = () => send({ Seek: Number($("seek").value) });
-$("seek").oninput = () => $("position").textContent = clock(+$("seek").value);
-$("volume").oninput = () => send({ Volume: Number($("volume").value) });
-$("volume").onwheel = event => {
+$("seek").oninput = () => {
+  range($("seek"), $("seek").value);
+  $("position").textContent = clock(+$("seek").value);
+};
+const volume = $("volume");
+volume.onpointerdown = () => volume.focus();
+volume.oninput = () => {
+  range(volume, volume.value);
+  send({ Volume: volume.valueAsNumber });
+};
+function adjustVolume(value) {
+  volume.value = value;
+  volume.oninput();
+}
+volume.onkeydown = event => {
+  const current = volume.valueAsNumber;
+  const value = { ArrowUp: current + 5, ArrowRight: current + 5, ArrowDown: current - 5, ArrowLeft: current - 5, Home: 0, End: 100 }[event.key];
+  if (value === undefined) return;
   event.preventDefault();
-  send({ Volume: Math.max(0, Math.min(100, +$("volume").value - 5 * Math.sign(event.deltaY))) });
+  adjustVolume(value);
+};
+// WebKitGTK 的鼠标滚轮会同时给出像素值和每格 120 的刻度。触控板保留像素增量。
+function wheelDelta(event, step) {
+  if (event.wheelDeltaY && event.wheelDeltaY % 120 === 0) return -event.wheelDeltaY / 120 * step;
+  return event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : Math.sign(event.deltaY) * step;
+}
+volume.onwheel = event => {
+  event.preventDefault();
+  if (event.deltaY) adjustVolume(volume.valueAsNumber - wheelDelta(event, 5));
 };
 function range(input, value) {
   if (!input.matches(":active")) input.value = value;
   input.style.setProperty("--fill", input.value / input.max * 100 + "%");
 }
 const lyrics = $("lyrics");
-function centerLine() {
+let holdLyrics;
+function centerLine(smooth = false) {
+  if (lyrics.hidden || holdLyrics) return;
+  const line = lyrics.querySelector(".active") || lyrics.firstElementChild;
+  if (line) lyrics.scrollTo({
+    top: line.offsetTop - (lyrics.clientHeight - line.offsetHeight) / 2,
+    behavior: smooth ? "smooth" : "instant"
+  });
+}
+
+function resumeLyrics() {
+  clearTimeout(holdLyrics);
+  holdLyrics = null;
+}
+
+lyrics.addEventListener("wheel", event => {
+  event.preventDefault();
+  if (!event.deltaY || lyrics.dataset.available !== "true") return;
+  resumeLyrics();
+  lyrics.scrollTop += wheelDelta(event, 60);
+  holdLyrics = setTimeout(() => {
+    resumeLyrics();
+    centerLine(true);
+  }, 3000);
+}, { passive: false });
+
+function layoutLyrics() {
   if (lyrics.hidden) return;
   const parent = innerWidth >= 700 ? $("content") : $("panel");
   if (lyrics.parentElement !== parent) parent.append(lyrics);
-  lyrics.style.paddingBlock = Math.max(0, lyrics.clientHeight / 2 - 39) + "px";
-  const line = lyrics.querySelector(".active") || lyrics.firstElementChild;
-  if (line) lyrics.scrollTop = line.offsetTop - (lyrics.clientHeight - line.offsetHeight) / 2 + 15;
+  const height = lyrics.clientHeight;
+  lyrics.classList.toggle("short", height <= 180);
+  const inset = line => Math.max(0, (height - (line?.offsetHeight ?? 0)) / 2) + "px";
+  const first = inset(lyrics.firstElementChild);
+  const last = inset(lyrics.lastElementChild);
+  lyrics.style.paddingBlock = first + " " + last;
+  centerLine();
 }
+new ResizeObserver(layoutLyrics).observe(lyrics, { box: "border-box" });
+
+function updateLyricsButton() {
+  const available = lyrics.dataset.available === "true";
+  const label = lyrics.hidden ? "显示歌词" : "隐藏歌词";
+  icon("lyric", available ? (lyrics.hidden ? "lyrics" : "lyrics-active") : "lyrics-unavailable", available ? label : "无歌词");
+  $("lyric").title = available ? label : "当前歌曲没有歌词，点击" + label;
+  $("lyric").setAttribute("aria-expanded", !lyrics.hidden);
+}
+
 $("lyric").onclick = async () => {
   lyrics.hidden = !lyrics.hidden;
+  resumeLyrics();
+  updateLyricsButton();
   await invoke("set_lyrics_open", { open: !lyrics.hidden }).catch(showError);
-  centerLine();
+  layoutLyrics();
 };
 function marquee() {
   const title = $("title");
@@ -180,7 +268,7 @@ function render(frame) {
     $("title").classList.remove("scroll");
     marquee();
   }
-  $("artist").textContent = current ? current.artist || "未知歌手" : "本地音乐";
+  $("artist").textContent = current ? current.artist.trim() || "未知歌手" : "本地音乐";
   $("album").textContent = current?.album || "";
   if (frame.cover !== undefined || (frame.icons && !current)) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
@@ -198,29 +286,39 @@ function render(frame) {
   icon("mode", modeIcons[state.mode], modes[state.mode]);
   const playing = state.playback === "Playing";
   icon("toggle", playing ? "pause" : "play", playing ? "暂停" : "播放");
-  if (state.status && previous?.status !== state.status && !state.status.endsWith("失败 0 首")) showError(state.status);
+  if (previous?.status !== state.status) {
+    clearTimeout(statusTimer);
+    $("status").textContent = state.status;
+  }
   updateTracks(previous, frame);
   if (frame.lyrics_changed) {
+    resumeLyrics();
     const lines = state.lyrics.map(line => {
-      const button = element("button", line.text);
-      button.onclick = () => send({ Seek: line.ms });
+      const button = element("button");
+      button.dataset.text = line.text;
+      button.append(element("span", line.text));
+      button.onclick = () => {
+        resumeLyrics();
+        send({ Seek: line.ms });
+        if (button.classList.contains("active")) centerLine(true);
+      };
       return button;
     });
     lyrics.replaceChildren();
-    if (!lines.length) lyrics.append(element("p", "暂无歌词"));
+    if (!lines.length) lyrics.append(element("p", "没有歌词"));
     for (const line of lines) lyrics.append(line);
     lyrics.dataset.available = String(lines.length > 0);
   }
-  icon("lyric", !lyrics.hidden ? "lyrics-active" : lyrics.dataset.available === "true" ? "lyrics" : "lyrics-unavailable",
-       lyrics.hidden ? "显示歌词" : "隐藏歌词");
+  updateLyricsButton();
   if (frame.lyrics_changed || previous?.line !== state.line) {
     lyrics.querySelector(".active")?.classList.remove("active");
     lyrics.children[state.line]?.classList.add("active");
-    centerLine();
+    if (frame.lyrics_changed) layoutLyrics();
+    else centerLine(true);
   }
 }
 
-async function poll(full) {
+async function poll(full, first = false) {
   try {
     render(await invoke("poll", { full }));
     full = false;
@@ -228,6 +326,7 @@ async function poll(full) {
     showError(error);
     full = true;
   }
-  setTimeout(() => poll(full), document.hidden ? 1000 : full ? 100 : 0);
+  if (first) await appWindow.show();
+  setTimeout(() => poll(full), full ? 100 : document.hidden && !first ? 1000 : 0);
 }
-document.addEventListener("DOMContentLoaded", () => { window.onresize(); poll(true); });
+document.addEventListener("DOMContentLoaded", () => { window.onresize(); poll(true, true); });

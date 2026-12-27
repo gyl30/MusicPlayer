@@ -81,6 +81,8 @@ async fn poll(
             "window-close",
             "window-minimize",
             "window-zoom",
+            "scroll-up",
+            "scroll-down",
             "chevron-right",
             "chevron-down",
             "clear",
@@ -217,7 +219,6 @@ fn main() -> anyhow::Result<()> {
                 if maximized {
                     window.maximize()?;
                 }
-                window.show()?;
             }
             Ok(())
         })

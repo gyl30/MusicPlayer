@@ -1,4 +1,4 @@
-slint::slint! { export { PlayerWindow, Song, Colors, Action } from "player.slint"; }
+slint::slint! { export { PlayerWindow, Song, Colors, Action, MenuItem, LyricButton, LyricRow, VolumeStep } from "player.slint"; }
 mod frame;
 
 use player_core::*;
@@ -12,9 +12,11 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 #[derive(Default)]
 struct View {
     snapshot: Snapshot,
+    lyric_layout: player_desktop::lyrics::Layout,
     library: Library,
     model: Rc<VecModel<Song>>,
     menu: Entries,
+    parent: Entries,
     rename: Option<PlaylistId>,
     ctrl: bool,
     shift: bool,
@@ -54,26 +56,50 @@ fn cover(image: Image, theme: Theme) -> Image {
 }
 
 impl View {
+    fn reflow(&mut self, ui: &PlayerWindow) {
+        if !ui.get_lyrics() {
+            return;
+        }
+        let layout = &mut self.lyric_layout;
+        let height = ui.get_lyric_height();
+        if !layout.update(&self.snapshot, ui.get_lyric_width(), height) {
+            return;
+        }
+        let first_row_top_from_center = layout.leading(0.);
+        let rows = layout
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| LyricRow {
+                normal: row.text(false).into(),
+                active: row.text(true).into(),
+                normal_height: row.line_height(false),
+                active_height: row.line_height(true),
+                top: first_row_top_from_center + row.top,
+                size: row.height,
+                target: layout.target(Some(i)),
+            })
+            .collect::<Vec<_>>();
+        ui.set_lines(ModelRc::new(VecModel::from(rows)));
+        ui.set_normal_font(layout.font(false));
+        ui.set_active_font(layout.font(true));
+        ui.invoke_resume_follow();
+    }
+
     fn update(&mut self, ui: &PlayerWindow, next: Snapshot) {
         let last = &self.snapshot;
-        let rebuild = !Arc::ptr_eq(&last.tracks, &next.tracks)
-            || !Arc::ptr_eq(&last.tree, &next.tree)
-            || last.playlist != next.playlist
-            || last.grouping != next.grouping
-            || last.query != next.query;
+        let update = self.library.sync(Some(last), &next);
         let active = last.playing_list != next.playing_list
             || last.current.as_ref().map(|t| t.id) != next.current.as_ref().map(|t| t.id);
-        if last.status != next.status || last.scanning != next.scanning {
-            ui.set_status(next.status.as_str().into());
-            ui.set_scanning(next.scanning);
+        if active {
+            ui.invoke_resume_follow();
         }
-        if !Arc::ptr_eq(&last.lyrics, &next.lyrics) {
-            ui.set_lines(ModelRc::new(VecModel::from(
-                next.lyrics
-                    .iter()
-                    .map(|l| l.text.as_str().into())
-                    .collect::<Vec<_>>(),
-            )));
+        if last.status != next.status {
+            ui.set_status(next.status.as_str().into());
+        }
+        let lyrics_changed = last.theme != next.theme || !Arc::ptr_eq(&last.lyrics, &next.lyrics);
+        if lyrics_changed {
+            ui.set_has_lyrics(!next.lyrics.is_empty());
         }
         if last.theme != next.theme
             || !matches!((&last.cover, &next.cover), (None, None))
@@ -88,9 +114,16 @@ impl View {
             } else {
                 cover(png(bytes), next.theme)
             });
-            let [r, g, b] = player_desktop::tint::cover_tint(next.theme, bytes);
-            ui.set_top_color(slint::Color::from_rgb_u8(r, g, b));
+            let background = player_desktop::tint::cover_gradient(next.theme, bytes).map(|ramp| {
+                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    ramp.as_raw(),
+                    ramp.width(),
+                    ramp.height(),
+                ))
+            });
+            ui.set_cover_gradient(background.unwrap_or_default());
         }
+        ui.set_filtered(!next.query.is_empty());
         ui.set_playlist(next.playlist.is_some());
         ui.set_show_artist(next.playlist.is_some() || next.grouping != Grouping::Artist);
         ui.set_show_album(next.playlist.is_some() || next.grouping != Grouping::Album);
@@ -99,7 +132,7 @@ impl View {
         ui.set_theme(next.theme as i32);
         let track = next.current.as_ref();
         ui.set_song_title(track.map_or("欢迎使用", |t| t.title.as_str()).into());
-        ui.set_artist(track.map_or("本地音乐", |t| t.artist.as_str()).into());
+        ui.set_artist(next.artist_label().into());
         ui.set_album(track.map_or("", |t| t.album.as_str()).into());
         ui.set_playing(next.playback == Playback::Playing);
         let transport = player_desktop::transport::Transport::from(&next);
@@ -108,6 +141,8 @@ impl View {
         let palette = player_desktop::theme::Palette::new(next.theme, |v| {
             slint::Color::from_argb_encoded(v | 0xff000000)
         });
+        ui.set_row_selection(palette.row_selection);
+        ui.set_playing_selection(palette.selected);
         ui.set_lyric_text(palette.lyric_text);
         ui.set_lyric_background(palette.lyric_background);
         ui.set_volume(next.volume as f32 / 100.);
@@ -118,32 +153,57 @@ impl View {
             clock(next.duration_ms).into()
         });
         ui.set_progress(next.position_ms as f32 / next.duration_ms.max(1) as f32);
+        if active && !update.rebuilt {
+            for state in [last, &next] {
+                if let Some(i) = self.library.current_index(state)
+                    && let Some(mut song) = self.model.row_data(i)
+                {
+                    song.active = self.library.rows[i].is_current(&next);
+                    self.model.set_row_data(i, song);
+                }
+            }
+        }
         self.snapshot = next;
-
-        if rebuild || active {
-            self.library.rebuild(&self.snapshot);
+        if lyrics_changed {
+            self.reflow(ui);
+        }
+        if update.rebuilt {
             self.rows(ui);
+        }
+        if let Some(i) = update.reveal {
+            if !update.rebuilt {
+                self.refresh_selection();
+            }
+            ui.invoke_reveal(i as i32);
+        }
+    }
+
+    fn refresh_selection(&self) {
+        for (i, mut song) in self.model.iter().enumerate() {
+            let selected = self.library.selected(i);
+            if song.selected != selected {
+                song.selected = selected;
+                self.model.set_row_data(i, song);
+            }
         }
     }
 
     fn rows(&self, ui: &PlayerWindow) {
-        let current = self.snapshot.current.as_ref().map(|t| t.id);
         let rows = self
             .library
             .rows
             .iter()
             .enumerate()
             .map(|(i, r)| Song {
-                title: r.title.as_str().into(),
-                artist: r.artist.as_str().into(),
-                album: r.album.as_str().into(),
+                title: r.title().into(),
+                artist: r.artist().into(),
+                album: r.album().into(),
                 duration: r.duration.as_str().into(),
-                header: r.track.is_none(),
+                header: r.id().is_none(),
+                striped: r.striped,
                 expanded: r.expanded,
                 expandable: r.expandable,
-                active: r.track.is_some()
-                    && r.track == current
-                    && (r.list.is_none() || r.list == self.snapshot.playing_list),
+                active: r.is_current(&self.snapshot),
                 selected: self.library.selected(i),
             })
             .collect::<Vec<_>>();
@@ -161,10 +221,40 @@ impl View {
     }
 
     fn menu(&mut self, ui: &PlayerWindow, entries: Entries) {
+        self.parent.clear();
+        self.show_menu(ui, entries);
+    }
+
+    fn show_menu(&mut self, ui: &PlayerWindow, entries: Entries) {
+        let compact = matches!(entries.first(), Some((_, Choice::Submenu(_))))
+            && entries
+                .iter()
+                .any(|(_, choice)| matches!(choice, Choice::Separator));
+        let mut height = 0;
         let labels = entries
             .iter()
-            .map(|(label, _)| label.as_str().into())
+            .map(|(label, choice)| {
+                let item = MenuItem {
+                    label: label.as_str().into(),
+                    enabled: choice.enabled(),
+                    submenu: matches!(choice, Choice::Submenu(_)),
+                    separator: matches!(choice, Choice::Separator),
+                    top: height,
+                };
+                height += if item.separator {
+                    3
+                } else if compact {
+                    29
+                } else {
+                    32
+                };
+                item
+            })
             .collect::<Vec<_>>();
+        ui.set_menu_index(-1);
+        ui.set_compact_menu(compact);
+        ui.set_menu_height(height);
+        ui.set_in_submenu(!self.parent.is_empty());
         self.menu = entries;
         ui.set_options(ModelRc::new(VecModel::from(labels)));
     }
@@ -176,17 +266,18 @@ impl View {
     }
 
     fn apply(&mut self, ui: &PlayerWindow, player: &Player, choice: Choice) -> Option<Command> {
+        if !choice.enabled() {
+            return None;
+        }
+        if let Choice::Submenu(entries) = choice {
+            self.parent = std::mem::take(&mut self.menu);
+            self.show_menu(ui, entries);
+            return None;
+        }
         self.menu(ui, vec![]);
         match choice {
-            Choice::Send(command) => {
-                if matches!(
-                    command,
-                    Command::Sort | Command::Remove(_) | Command::MoveTo(..) | Command::AddTo(..)
-                ) {
-                    self.open_source(player);
-                }
-                Some(command)
-            }
+            Choice::Submenu(_) | Choice::Separator | Choice::Disabled => None,
+            Choice::Send(command) => Some(command),
             Choice::Files | Choice::Folder => {
                 let paths = if matches!(choice, Choice::Files) {
                     rfd::FileDialog::new().pick_files()?
@@ -239,14 +330,8 @@ impl View {
             Action::Stop => Command::Stop,
             Action::Mode => Command::CycleMode,
             Action::Mute => Command::Mute,
-            Action::Play => {
-                let index = if index == usize::MAX {
-                    (0..self.library.rows.len()).find(|&i| self.library.selected(i))?
-                } else {
-                    index
-                };
-                self.library.rows.get(index)?.play()?
-            }
+            Action::Play if index == usize::MAX => self.library.play_selected()?,
+            Action::Play => self.library.rows.get(index)?.play()?,
             Action::SeekLine => Command::Seek(state.lyrics.get(index)?.ms),
             Action::Back => Command::Seek(state.position_ms.saturating_sub(5000)),
             Action::Forward => Command::Seek(state.position_ms.saturating_add(5000)),
@@ -267,12 +352,16 @@ impl View {
                         .library
                         .rows
                         .get(index)
-                        .is_some_and(|r| r.track.is_none())
+                        .is_some_and(|r| r.id().is_none())
                     {
                         self.open_source(player);
                     }
                 }
-                self.rows(ui);
+                if action == Action::Expand {
+                    self.rows(ui);
+                } else {
+                    self.refresh_selection();
+                }
                 return None;
             }
             Action::ImportMenu | Action::ModeMenu | Action::ThemeMenu | Action::Context => {
@@ -280,10 +369,11 @@ impl View {
                     Action::ImportMenu => Menu::Import,
                     Action::ModeMenu => Menu::Mode,
                     Action::ThemeMenu => Menu::Theme,
+                    _ if index == usize::MAX => Menu::Context(None),
                     _ => {
                         if !self.library.selected(index) {
                             self.library.select(index, false, false);
-                            self.rows(ui);
+                            self.refresh_selection();
                         }
                         Menu::Context(Some(index))
                     }
@@ -305,11 +395,19 @@ impl View {
                     self.menu(
                         ui,
                         vec![(
-                            "确认移除所选歌曲".into(),
-                            Choice::Send(Command::Remove(ids)),
+                            player_desktop::library::removal_prompt(
+                                self.library.source(),
+                                ids.len(),
+                            ),
+                            Choice::Send(Command::Remove(self.library.source(), ids)),
                         )],
                     );
                 }
+                return None;
+            }
+            Action::MenuBack => {
+                let parent = std::mem::take(&mut self.parent);
+                self.show_menu(ui, parent);
                 return None;
             }
             Action::Choose => return self.apply(ui, player, self.menu.get(index)?.1.clone()),
@@ -324,10 +422,26 @@ fn main() -> anyhow::Result<()> {
         let theme = [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac][theme as usize];
         png(&player_desktop::icon_png(theme, &name, side as u32 * 2))
     });
+    ui.set_hold_ms(player_desktop::lyrics::HOLD.as_millis() as i32);
+    ui.on_lyric_button(|available, open| {
+        let button = player_desktop::transport::lyrics_button(available, open);
+        LyricButton {
+            icon: button.icon.into(),
+            label: button.label.into(),
+            hint: player_desktop::transport::lyrics_tooltip(available, open).into(),
+        }
+    });
     let mut view = View::default();
     ui.set_songs(view.model.clone().into());
     view.update(&ui, player.snapshot());
     let view = Rc::new(RefCell::new(view));
+    let model = view.clone();
+    let weak = ui.as_weak();
+    ui.on_reflow_lyrics(move || {
+        if let Some(ui) = weak.upgrade() {
+            model.borrow_mut().reflow(&ui);
+        }
+    });
     let controller = player.clone();
     let model = view.clone();
     let weak = ui.as_weak();
@@ -342,6 +456,27 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let controller = player.clone();
+    let model = view.clone();
+    ui.on_next_option(move |current, backwards| {
+        let model = model.borrow();
+        let n = model.menu.len() as i32;
+        let start = if backwards && current < 0 { 0 } else { current };
+        (1..=n)
+            .map(|step| (start + if backwards { -step } else { step }).rem_euclid(n))
+            .find(|&i| model.menu[i as usize].1.enabled())
+            .unwrap_or(-1)
+    });
+    let model = view.clone();
+    ui.on_navigate(move |down, extend| {
+        let mut view = model.borrow_mut();
+        let Some(index) = view.library.navigate(down, extend) else {
+            return -1;
+        };
+        view.open_source(&controller);
+        view.refresh_selection();
+        index as i32
+    });
+    let controller = player.clone();
     ui.on_search(move |s| controller.send(Command::Search(s.to_string())));
     ui.on_drag_data(|i| slint::DataTransfer::from(slint::SharedString::from(i.to_string())));
     let controller = player.clone();
@@ -351,12 +486,22 @@ fn main() -> anyhow::Result<()> {
         if let Some(source) = data.plain_text().ok().and_then(|s| s.parse::<usize>().ok())
             && let Some(cmd) = model.library.reorder(source, index as usize, after)
         {
-            controller.send(Command::Open(model.library.rows[source].list));
             controller.send(cmd);
         }
     });
     let controller = player.clone();
-    ui.on_set_volume(move |v| controller.send(Command::Volume((v * 100.).round() as u8)));
+    ui.on_set_volume(move |v| controller.send(Command::Volume((v * 100.) as u8)));
+    let controller = player.clone();
+    ui.on_adjust_volume(move |step| {
+        use player_desktop::transport::VolumeKey;
+        let key = match step {
+            VolumeStep::Up => VolumeKey::Up,
+            VolumeStep::Down => VolumeKey::Down,
+            VolumeStep::Home => VolumeKey::Home,
+            VolumeStep::End => VolumeKey::End,
+        };
+        controller.send(Command::Volume(key.apply(controller.snapshot().volume)));
+    });
     let controller = player.clone();
     ui.on_seek(move |fraction| {
         controller.send(Command::Seek(

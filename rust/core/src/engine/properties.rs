@@ -15,9 +15,9 @@ const MODES: [Mode; 4] = [
 enum Edit {
     Open(usize),
     Add(usize, usize),
-    Move(usize, usize, usize),
-    Remove(usize),
-    Sort,
+    Move(usize, usize, usize, usize),
+    Remove(usize, usize),
+    Sort(usize),
     Search(bool),
     Theme(usize),
     CycleTheme,
@@ -31,10 +31,10 @@ fn edit() -> impl Strategy<Value = Edit> {
     prop_oneof![
         (0..3usize).prop_map(Edit::Open),
         (0..3usize, 0..10usize).prop_map(|(list, track)| Edit::Add(list, track)),
-        (0..3usize, 0..10usize, 0..11usize)
-            .prop_map(|(list, track, pos)| Edit::Move(list, track, pos)),
-        (0..10usize).prop_map(Edit::Remove),
-        Just(Edit::Sort),
+        (0..3usize, 0..3usize, 0..10usize, 0..11usize)
+            .prop_map(|(from, to, track, pos)| Edit::Move(from, to, track, pos)),
+        (0..3usize, 0..10usize).prop_map(|(list, track)| Edit::Remove(list, track)),
+        (0..3usize).prop_map(Edit::Sort),
         any::<bool>().prop_map(Edit::Search),
         (0..4usize).prop_map(Edit::Theme),
         Just(Edit::CycleTheme),
@@ -59,7 +59,6 @@ struct Model {
 
 impl Model {
     fn command(&mut self, edit: Edit, playlists: &[Playlist], tracks: &[TrackId]) -> Command {
-        let current = &self.lists[self.active];
         match edit {
             Edit::Open(i) => {
                 self.active = i;
@@ -72,11 +71,12 @@ impl Model {
                 }
                 Command::AddTo(playlists[list].id, vec![id])
             }
-            Edit::Move(to, i, pos) if !current.is_empty() => {
+            Edit::Move(from, to, i, pos) if !self.lists[from].is_empty() => {
+                let current = &self.lists[from];
                 let id = current[i % current.len()];
                 let before = self.lists[to].get(pos).copied();
-                if self.active != to || before != Some(id) {
-                    self.lists[self.active].retain(|x| *x != id);
+                if from != to || before != Some(id) {
+                    self.lists[from].retain(|x| *x != id);
                     let dest = &mut self.lists[to];
                     if !dest.contains(&id) {
                         let index = dest
@@ -86,20 +86,24 @@ impl Model {
                         dest.insert(index, id);
                     }
                 }
-                Command::MoveTo(playlists[to].id, vec![id], before)
+                Command::MoveTo {
+                    from: playlists[from].id,
+                    to: playlists[to].id,
+                    ids: vec![id],
+                    before,
+                }
             }
-            Edit::Remove(i) if !current.is_empty() => {
-                let at = i % current.len();
-                let id = self.lists[self.active].remove(at);
-                Command::Remove(vec![id])
+            Edit::Remove(from, i) if !self.lists[from].is_empty() => {
+                let at = i % self.lists[from].len();
+                let id = self.lists[from].remove(at);
+                Command::Remove(Some(playlists[from].id), vec![id])
             }
-            // 空歌单没有可拖动或移除的行，改为从曲库添加一首。
-            Edit::Move(_, i, _) | Edit::Remove(i) => {
-                self.command(Edit::Add(self.active, i), playlists, tracks)
+            Edit::Move(from, _, i, _) | Edit::Remove(from, i) => {
+                self.command(Edit::Add(from, i), playlists, tracks)
             }
-            Edit::Sort => {
-                self.lists[self.active].sort_by_key(|id| tracks.iter().position(|x| x == id));
-                Command::Sort
+            Edit::Sort(list) => {
+                self.lists[list].sort_by_key(|id| tracks.iter().position(|x| x == id));
+                Command::Sort(playlists[list].id)
             }
             Edit::Search(on) => {
                 self.filtered = on;
@@ -284,5 +288,59 @@ proptest! {
         engine.apply(Command::Mute, &mut audio).unwrap();
         let expected = if volume > 0 {volume} else if resume > 0 {resume} else {80};
         prop_assert_eq!(engine.state.volume, expected.min(100));
+    }
+}
+
+#[test]
+fn reloading_and_restoring_agree_after_another_window_deletes_a_playlist() {
+    let dir = tempdir().unwrap();
+    let mut db = Library::open(dir.path()).unwrap();
+    let source = db.playlists().unwrap()[0].id;
+    let other = db.create("保留").unwrap();
+    db.import(
+        Some(source),
+        &[Track {
+            path: "song.wav".into(),
+            duration_ms: 5000,
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let id = db.tracks(None, Grouping::None).unwrap()[0].id;
+    for (ui, queue, playlist) in [
+        ("source", Some(source), Some(other)),
+        ("library", None, Some(source)),
+    ] {
+        let session = Session {
+            current: Some(id),
+            queue,
+            playlist,
+            position_ms: 3100,
+            ..Default::default()
+        };
+        db.save(ui, &serde_json::to_string(&session).unwrap())
+            .unwrap();
+    }
+    let open = |ui: &str| Engine::new(Library::open(dir.path()).unwrap(), ui.into()).unwrap();
+    let mut live = open("source");
+    let mut audio = Output::default();
+    db.delete(source).unwrap();
+    live.apply(Command::Rename(other, "改名".into()), &mut audio)
+        .unwrap();
+    for s in [&live.state, &open("source").state] {
+        assert_eq!(s.playlist, Some(other));
+        assert!(s.playing_list.is_none());
+        assert!(s.current.is_none());
+        assert_eq!((s.position_ms, s.duration_ms), (0, 0));
+    }
+    let mut library = open("library");
+    assert!(library.state.playlist.is_none());
+    assert_eq!(library.state.current.as_ref().unwrap().id, id);
+    assert_eq!(library.state.position_ms, 3100);
+    db.remove(None, &[id]).unwrap();
+    library.maintain(&mut audio).unwrap();
+    for s in [&library.state, &open("library").state] {
+        assert!(s.current.is_none());
+        assert_eq!((s.position_ms, s.duration_ms), (0, 0));
     }
 }

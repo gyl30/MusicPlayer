@@ -4,6 +4,7 @@ use crate::{
 };
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Ui, pos2, vec2};
 use player_core::{Command, Mode, Snapshot, Theme, clock};
+use player_desktop::transport::VolumeKey;
 use std::time::Duration;
 
 impl App {
@@ -13,8 +14,8 @@ impl App {
         let top = k.top + if compact { 16. } else { 14. };
         let art = area(k.margin + 6., top, side, side);
         let radius = if k.classic { 0 } else { 12 };
-        if let Some((_, tex, _)) = &self.cover {
-            egui::Image::new(tex)
+        if let Some(cover) = &self.cover {
+            egui::Image::new(&cover.image)
                 .corner_radius(radius)
                 .paint_at(ui, art);
         } else {
@@ -33,7 +34,7 @@ impl App {
         let left = art.right() + 14.;
         let right = w - k.margin - 6.;
         let title = track.map_or("欢迎使用", |t| &t.title);
-        let artist = track.map_or("本地音乐", |t| &t.artist);
+        let artist = s.artist_label();
         let album = track.map_or("", |t| &t.album);
         let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(area(
             left,
@@ -51,7 +52,7 @@ impl App {
         };
         let title_width = ui
             .painter()
-            .layout_no_wrap(title.to_owned(), skin::font(size, true), k.fg)
+            .layout_no_wrap(title.to_owned(), k.font(size, true), k.fg)
             .size()
             .x;
         if self.title != title {
@@ -69,16 +70,24 @@ impl App {
         };
         label(
             &clip,
-            pos2(left - offset, top + if compact { 12. } else { 21. }),
+            pos2(
+                left - offset,
+                top + if compact {
+                    12.
+                } else if k.classic {
+                    17.
+                } else {
+                    20.
+                },
+            ),
             Align2::LEFT_CENTER,
             title,
-            size,
+            k.font(size, true),
             if k.theme == Theme::Xp {
-                rgb(0x062577)
+                rgb(0x0a246a)
             } else {
                 k.fg
             },
-            true,
         );
         label(
             &clip,
@@ -89,14 +98,13 @@ impl App {
                 } else if k.classic {
                     49.
                 } else {
-                    54.
+                    53.
                 },
             ),
             Align2::LEFT_CENTER,
             artist,
-            if compact { 13. } else { 16. },
+            k.font(if compact { 13. } else { 16. }, false),
             k.muted,
-            false,
         );
         label(
             &clip,
@@ -107,14 +115,13 @@ impl App {
                 } else if k.classic {
                     71.
                 } else {
-                    77.
+                    76.
                 },
             ),
             Align2::LEFT_CENTER,
             album,
-            if compact { 12. } else { 13. },
+            k.font(if compact { 12. } else { 13. }, false),
             k.muted,
-            false,
         );
 
         let progress_y = top
@@ -136,18 +143,16 @@ impl App {
             pos2(left, time_y),
             Align2::LEFT_CENTER,
             &clock(s.position_ms),
-            13.,
+            k.font(13., false),
             k.muted,
-            false,
         );
         let end = label(
             ui,
             pos2(right, time_y),
             Align2::RIGHT_CENTER,
             &duration,
-            13.,
+            k.font(13., false),
             k.muted,
-            false,
         );
         let (a, b) = if compact {
             (left, right)
@@ -155,7 +160,7 @@ impl App {
             (pos.right() + 9., end.left() - 8.)
         };
         let rect = area(a, progress_y - 12., b - a, 24.);
-        if let Some(value) = meter(
+        if let Some(value) = self.meter(
             ui,
             k,
             rect,
@@ -182,7 +187,7 @@ impl App {
                 center,
                 center + 36.,
                 center + 66.,
-                right - 57.,
+                right - 56.,
             ]
         } else {
             [
@@ -191,7 +196,7 @@ impl App {
                 left + 98.,
                 left + 142.,
                 left + 180.,
-                right - 99.,
+                right - 98.,
             ]
         };
         let t = player_desktop::transport::Transport::from(s);
@@ -208,7 +213,9 @@ impl App {
         {
             let size = if compact { 18 } else { 22 } + if i == 2 { 8 } else { 0 };
             let id = ("transport", std::mem::discriminant(&cmd));
-            let r = k.button_with_id(ui, id, name, hint, pos2(xs[i], y), size);
+            let r = k
+                .button_with_id(ui, id, name, hint, pos2(xs[i], y), size)
+                .on_hover_text(hint);
             if r.clicked() {
                 self.player.send(cmd);
             }
@@ -229,7 +236,7 @@ impl App {
             }
         }
         let vol_width = if compact { 38. } else { 78. };
-        if let Some(v) = meter(
+        if let Some(v) = self.meter(
             ui,
             k,
             area(right - vol_width - 1., y - 12., vol_width, 24.),
@@ -240,51 +247,151 @@ impl App {
         }
         y + if compact { 52. } else { 56. }
     }
-}
 
-fn meter(ui: &Ui, k: Skin, r: Rect, frac: f32, volume: bool) -> Option<f32> {
-    let response = ui.interact(
-        r,
-        ui.id().with(("meter", volume)),
-        Sense::CLICK | Sense::DRAG,
-    );
-    let change = if let Some(p) = response.interact_pointer_pos() {
-        Some(((p.x - r.left()) / r.width()).clamp(0., 1.))
-    } else if volume && response.hovered() {
-        let delta = ui.input(|i| i.smooth_scroll_delta.y);
-        (delta != 0.).then_some((frac + delta.signum() * 0.05).clamp(0., 1.))
-    } else {
-        None
-    };
-    let f = change.unwrap_or(frac).clamp(0., 1.);
-    let bar = r.shrink2(vec2(0., 10.));
-    let bg = if k.theme == Theme::Dark {
-        0x42464d
-    } else if volume {
-        0xcdcfd4
-    } else {
-        0xdadada
-    };
-    ui.painter().rect_filled(bar, 2, rgb(bg));
-    let filled = area(bar.left(), bar.top(), bar.width() * f, 4.);
-    if volume || !k.classic {
-        ui.painter().rect_filled(filled, 2, k.accent);
-    }
-    if volume {
-        response.on_hover_text(format!("{}%", (f * 100.).round()));
-    } else {
-        let center = pos2(r.left() + 6. + (r.width() - 12.) * f, r.center().y);
-        if k.theme == Theme::Xp {
-            ui.painter().rect(
-                Rect::from_center_size(center, vec2(10., 16.)),
-                2,
-                Color32::WHITE,
-                (1., skin::rgb(0x4a80a1)),
-                egui::StrokeKind::Inside,
-            );
+    fn meter(&mut self, ui: &Ui, k: Skin, r: Rect, frac: f32, volume: bool) -> Option<f32> {
+        let sense = if volume {
+            Sense::click_and_drag()
         } else {
+            Sense::CLICK | Sense::DRAG
+        };
+        let response = ui.interact(r, ui.id().with(("meter", volume)), sense);
+        let change = if let Some(p) = response.interact_pointer_pos() {
+            if volume {
+                response.request_focus();
+            }
+            Some(((p.x - r.left()) / r.width()).clamp(0., 1.))
+        } else if volume {
+            let current = (frac * 100.).round() as u8;
+            let focused = response.has_focus();
+            let value = ui.input(|i| {
+                let mut value = current;
+                for event in &i.events {
+                    use egui::Key;
+                    let adjustment = match event {
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if focused && modifiers.is_none() => match key {
+                            Key::ArrowUp | Key::ArrowRight => VolumeKey::Up,
+                            Key::ArrowDown | Key::ArrowLeft => VolumeKey::Down,
+                            Key::Home => VolumeKey::Home,
+                            Key::End => VolumeKey::End,
+                            _ => continue,
+                        },
+                        egui::Event::MouseWheel { delta, unit, .. }
+                            if response.hovered()
+                                && delta.y != 0.
+                                && (*unit != egui::MouseWheelUnit::Line
+                                    || self.wheel.accept(delta.y)) =>
+                        {
+                            if delta.y > 0. {
+                                VolumeKey::Up
+                            } else {
+                                VolumeKey::Down
+                            }
+                        }
+                        _ => continue,
+                    };
+                    value = adjustment.apply(value);
+                }
+                value
+            });
+            (value != current).then_some(value as f32 / 100.)
+        } else {
+            None
+        };
+        if volume && response.has_focus() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                )
+            });
+            ui.painter()
+                .rect_stroke(r, 3, (1., k.accent), egui::StrokeKind::Inside);
+        }
+        let f = change.unwrap_or(frac).clamp(0., 1.);
+        if !volume && k.classic {
+            classic_seek(ui, k, r, f, response.hovered() || response.dragged());
+            return change;
+        }
+        let bar = r.shrink2(vec2(if volume { 1. } else { 0. }, 10.));
+        let bg = if k.theme == Theme::Dark {
+            0x42464d
+        } else if volume {
+            0xcdcfd4
+        } else {
+            0xdadada
+        };
+        ui.painter().rect_filled(bar, 2, rgb(bg));
+        let filled = area(bar.left(), bar.top(), bar.width() * f, 4.);
+        ui.painter().rect_filled(filled, 2, k.accent);
+        if volume {
+            response
+                .widget_info(|| egui::WidgetInfo::slider(true, (f * 100.).round() as f64, "音量"));
+            response.on_hover_text(format!("{}%", (f * 100.).round()));
+        } else {
+            let center = pos2(r.left() + 6. + (r.width() - 12.) * f, r.center().y);
             ui.painter().circle_filled(center, 6., k.accent);
         }
+        change
     }
-    change
+}
+
+fn classic_seek(ui: &Ui, k: Skin, r: Rect, f: f32, hovered: bool) {
+    let xp = k.theme == Theme::Xp;
+    let size = if xp { vec2(10., 16.) } else { vec2(14., 14.) };
+    let center = pos2(
+        r.left() + size.x / 2. + (r.width() - size.x) * f,
+        r.center().y,
+    );
+    let rest = area(center.x, center.y - 3., r.right() - center.x, 6.);
+    let fill = area(r.left(), center.y - 3., center.x - r.left(), 6.);
+    let radius = if xp { 0 } else { 3 };
+    let paint = ui.painter();
+    let stroke = egui::StrokeKind::Inside;
+    if xp {
+        paint.rect_filled(rest, 0, Color32::WHITE);
+        skin::gradient(ui, fill, rgb(0x8fe08f), rgb(0x1e8e1e));
+    } else {
+        skin::gradient(ui, rest, rgb(0xb4b4b4), rgb(0xe2e2e2));
+        skin::gradient(ui, fill, rgb(0xa9cff5), rgb(0x3b78be));
+    }
+    paint.rect_stroke(
+        rest,
+        radius,
+        (1., rgb(if xp { 0x9d9a8b } else { 0x9a9a9a })),
+        stroke,
+    );
+    paint.rect_stroke(
+        fill,
+        radius,
+        (1., rgb(if xp { 0x1e7a1e } else { 0x2e61a0 })),
+        stroke,
+    );
+    if xp {
+        let handle = Rect::from_center_size(center, size);
+        skin::gradient(ui, handle, Color32::WHITE, rgb(0xecebe6));
+        paint.rect_stroke(
+            handle,
+            2,
+            (1., rgb(if hovered { 0xe59700 } else { 0x5b7a95 })),
+            stroke,
+        );
+    } else {
+        paint.circle(
+            center,
+            6.5,
+            rgb(0x5796dd),
+            (1., rgb(if hovered { 0x123a6e } else { 0x2a5890 })),
+        );
+        paint.circle_filled(center + vec2(0., 1.5), 4.5, rgb(0x7db5f0));
+        paint.circle_filled(center + vec2(0., 3.), 2.5, rgb(0xcce6ff));
+    }
 }

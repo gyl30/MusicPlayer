@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+image.workspace = true
 player-core.workspace = true
 player-desktop.workspace = true
 rfd.workspace = true

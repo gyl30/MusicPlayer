@@ -73,7 +73,7 @@ impl Catalog {
     }
 
     pub fn display(&mut self, db: &Library, s: &mut Snapshot) -> Result<()> {
-        let query = s.query.trim().to_lowercase();
+        let query = search_key(s.query.trim());
         let library = if s.playlist.is_none() {
             Some(self.library(db, s.grouping)?.clone())
         } else {
@@ -114,7 +114,16 @@ impl Catalog {
     }
 }
 
-/// 按原顺序连续存储小写字段。0xff 不可能出现在 UTF-8 查询中，匹配不能跨字段。
+// Qt 的不区分大小写匹配逐字符折叠，希腊字母 Σ 在词中和词尾使用相同的搜索键。
+fn search_key(value: &str) -> String {
+    if value.is_ascii() {
+        return value.to_ascii_lowercase();
+    }
+    let mapper = icu_casemap::CaseMapper::new();
+    value.chars().map(|c| mapper.simple_fold(c)).collect()
+}
+
+/// 按原顺序连续存储折叠后的字段。0xff 不可能出现在 UTF-8 查询中，匹配不能跨字段。
 struct SearchIndex {
     text: Vec<u8>,
     ends: Vec<usize>,
@@ -126,7 +135,7 @@ impl SearchIndex {
         let mut ends = Vec::with_capacity(tracks.len());
         for t in tracks {
             for field in [t.title.as_str(), &t.artist, &t.album, t.file_name()] {
-                text.extend_from_slice(field.to_lowercase().as_bytes());
+                text.extend_from_slice(search_key(field).as_bytes());
                 text.push(0xff);
             }
             ends.push(text.len());
@@ -153,19 +162,62 @@ mod properties {
     use super::*;
     use proptest::prelude::*;
 
+    #[test]
+    fn searches_match_qt_simple_case_folding_in_both_views() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let lists = db.playlists()?;
+        let list = lists[0].id;
+        db.import(
+            Some(list),
+            &[Track {
+                path: "Ας.wav".into(),
+                title: "ΟΣ".into(),
+                artist: "İ".into(),
+                album: "µ".into(),
+                ..Default::default()
+            }],
+        )?;
+        let mut catalog = Catalog::default();
+        catalog.refresh(&db, &lists)?;
+        let mut snapshot = Snapshot::default();
+        for (query, matches) in [
+            ("Σ", true),
+            ("οσ", true),
+            ("ΑΣ", true),
+            ("μ", true),
+            ("İ", true),
+            ("i", false),
+        ] {
+            snapshot.query = query.into();
+            for list in [Some(list), None] {
+                snapshot.playlist = list;
+                catalog.display(&db, &mut snapshot)?;
+                assert_eq!(
+                    snapshot.tracks.len(),
+                    usize::from(matches),
+                    "{list:?} {query}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     proptest! {
         #[test]
         fn search_matches_independent_fields(
-            fields in prop::collection::vec(("[aA中文Σİß0-9\\x00]{0,8}", "[aA中文0-9]{0,8}"), 0..32),
-            needle in "[aA中文Σİß0-9\\x00]{1,3}"
+            fields in prop::collection::vec(("[aA中文ΣσςİiIßẞ0-9\\x00]{0,8}", "[aA中文0-9]{0,8}"), 0..32),
+            needle in "[aA中文ΣσςİiIßẞ0-9\\x00]{1,3}"
         ) {
             let songs: Vec<_> = fields.into_iter().enumerate().map(|(id, (title, artist))| Track {
                 id: id as i64, title, artist, path: format!("dir/{id}.wav"), ..Default::default()
             }).map(Arc::new).collect();
-            let q = needle.to_lowercase();
+            let q = search_key(&needle);
+            let pattern = regex::RegexBuilder::new(&regex::escape(&needle))
+                .case_insensitive(true).build().unwrap();
             let expected: Vec<_> = songs.iter().filter(|s| {
                 [s.title.as_str(), &s.artist, &s.album, s.file_name()]
-                    .iter().any(|v| v.to_lowercase().contains(&q))
+                    .iter().any(|v| pattern.is_match(v))
             }).map(|s| s.id).collect();
             let actual = SearchIndex::new(&songs).select(&songs, &q);
             prop_assert_eq!(actual.iter().map(|s| s.id).collect::<Vec<_>>(), expected);

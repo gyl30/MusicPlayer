@@ -47,15 +47,16 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 | 操作 | 方法 |
 | --- | --- |
 | 导入 | 选择「音乐库」或目标歌单，用加号选文件或文件夹，也可以拖入窗口 |
-| 查找 | 用 Ctrl+F 打开搜索，按 Esc 退出。支持歌名、文件名、歌手和专辑 |
+| 查找 | 用 Ctrl+F 打开搜索，按 Esc 退出。过滤隐藏的歌曲保留选中状态，操作只针对可见选区 |
 | 管理歌单 | 在歌单页右键新建，在歌单名上右键排序、重命名或删除。至少保留一个歌单 |
 | 管理歌曲 | 展开歌单，拖动排序，右键复制或移动到其他歌单。在音乐库右键可按歌手、专辑分组 |
 | 播放 | 双击歌曲或按空格播放，空格暂停或继续。左右键跳转 5 秒，Ctrl 加左右键切歌 |
-| 歌词 | 有歌词时点击歌词图标，点击歌词行跳转。空间不足时歌词占用列表区域 |
-| 音量 | 点击扬声器静音或恢复。各界面分别记住上一次非零音量 |
+| 歌词 | 点击图标开关面板，无歌词时显示空状态。长句按面板宽度换行，点击整句内任意一行跳转。手动滚动后停留 3 秒再回到当前行 |
+| 音量 | 点击扬声器静音或恢复。音量条获焦时方向键每次调整 5%，Home 和 End 分别调至 0% 和 100% |
 
+搜索支持歌名、文件名、歌手和专辑。各界面分别记住上一次非零音量。空间不足时歌词占用列表区域。
 列表宽度小于 460 像素时行高缩至 34 像素，达到 800 像素时分列显示歌名、歌手和专辑。
-窗口管理器、字体和渲染后端会影响具体显示效果。各端的菜单层级、滚动条、抗锯齿、
+窗口管理器、字体和渲染后端会影响具体显示效果。各端的扩展菜单项、滚动条、抗锯齿、
 背景渐变和经典主题控件与 Qt 仍有差异。GPUI 从托盘恢复时会重建窗口，临时选择可能清空。
 
 ## 数据和播放
@@ -94,13 +95,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 每个用例都创建临时曲库。可以传入一个或多个已构建的可执行文件，省略时检查全部调试目标。
 
 ```sh
-sudo apt-get install xvfb xauth dbus-daemon python3-dbus python3-gi python3-xlib python3-pil xdotool
+sudo apt-get install ffmpeg xvfb xauth dbus-daemon python3-dbus python3-gi python3-xlib python3-pil xdotool
 cargo build --workspace --locked
 /usr/bin/python3 tests/check_rust_ui.py
 /usr/bin/python3 tests/check_rust_ui.py --playback
 /usr/bin/python3 tests/check_rust_ui.py --playback target/debug/musicplayer-iced
 /usr/bin/python3 tests/check_ui_layout.py --qt build-release/MusicPlayer
 /usr/bin/python3 tests/check_ui_layout.py --lyrics --ui egui --ui iced
+/usr/bin/python3 tests/check_ui_interaction.py --qt build-release/MusicPlayer
+/usr/bin/python3 tests/check_ui_parity.py --qt build-release/MusicPlayer --output /tmp/musicplayer-parity
+/usr/bin/python3 tests/check_ui_responsive.py --qt build-release/MusicPlayer --output /tmp/musicplayer-responsive
+/usr/bin/python3 tests/check_ui_wheel.py --qt build-release/MusicPlayer
 ```
 
 默认用例模拟托盘服务。`--playback` 需要可用的音频输出，使用 xdotool 操作窗口，验证双击播放、
@@ -108,15 +113,40 @@ cargo build --workspace --locked
 
 `check_ui_layout.py` 在 1 倍缩放下采集窗口像素，检查 Tab 焦点变化、340×400 搜索时的
 空歌单排版、502 像素宽时的停止和静音操作，以及 521/522 像素处的布局切换。
+GTK4 另测在首帧显示时立即点击静音，退出后核对保存的音量。
 默认运行六个 Rust 版本，提供 `--qt` 可加入 Qt，重复使用 `--ui` 可限定检查范围。
 `--lyrics` 需要可用的音频输出，使用临时静音 WAV 和 LRC，检查 XP 和 Mac 主题的
 当前歌词文字与背景配色。
+
+`check_ui_interaction.py` 使用相同的窗口环境和临时静音 WAV，需要可用的音频输出。
+它检查连续扩选与收缩、方向键滚动、搜索焦点、浅色与深色主题的播放标记，
+以及自然续播保留选区、手动切歌让选区跟随播放行的行为。
+搜索部分覆盖空白输入和全选替换。六个 Rust 版本还会重复触发空歌单提示，
+并从第二个 SQLite 连接删除待确认的源歌单。测试在会话记录已切到音乐库后才确认，
+退出后检查两首曲目和备份歌单的内容。GTK4 另测先删歌单再按 Delete，旧选区应失效。
+
+`check_ui_parity.py` 用 FFmpeg 生成带标签的静音 FLAC，所有界面读取同一路径以便比较默认封面。
+它保存四个主题、右键菜单和歌词面板的截图，检查搜索前后的选区、经典主题选中时长、
+音量按键和滚轮、暂停时的歌词位移与回中，以及无歌词面板。Rust 版本还会创建第二个歌单，
+通过菜单复制和移动两首不同的歌曲，核对源歌单与目标歌单的实际内容。
+可重复传入 `--ui` 选择前端，用 `--bin-dir` 指定 Rust 程序目录。
+
+`check_ui_responsive.py` 在 1 倍缩放下从 340×400 到 960×720 回放 18 个场景。
+它检查列表行高和位置、700 与 699 像素宽时的歌词布局、长句换行后的高亮范围、
+缩窗再放大后的居中位置、切到下一句再点击长句第二行时的播放进度，以及关闭覆盖层后的窗口尺寸。
+它还会从 700×600 直接缩至 340×400，关闭覆盖歌词并恢复到 540×740 后重新打开侧栏，
+检查能否展开到 900×740。快速点击音量条后立即移出窗口，再检查音量值和 Home 键静音。
+输出目录保留各场景的原始截图。和主题测试一样，运行时需要音频输出和中文字体。
+
+`check_ui_wheel.py` 将音量设为零，再向上滚四格、向下滚一格。每格的按下和释放相隔 20 毫秒。
+程序退出后，测试读取保存的音量，检查结果是否为 15%。
 
 真实桌面托盘、原生 Wayland、Windows、macOS 和声卡听感仍需分别验收。
 
 ### 可复现的功能模糊测试
 
 核心测试用 `proptest` 生成两类输入。第一类在临时 SQLite 曲库上连续执行 1 至 64 次操作，
+独立生成当前浏览歌单和移动、排序、移除命令的目标，
 逐步与内存模型核对歌单顺序、搜索结果、主题、音量和播放模式，再关闭并重开曲库检查会话。
 第二类随机移除队列里的歌曲，核对前一首、下一首和自然播完时的选择。失败时会缩减输入，
 并在 `rust/core/proptest-regressions/` 记录回归种子。

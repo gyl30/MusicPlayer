@@ -24,6 +24,7 @@ pub struct Editor {
     pub purpose: Purpose,
     pub text: String,
     pub cursor: usize,
+    anchor: usize,
     marked: Option<Range<usize>>,
 }
 
@@ -31,19 +32,45 @@ impl Editor {
     pub fn new(purpose: Purpose, text: String) -> Self {
         Self {
             purpose,
+            anchor: text.len(),
             cursor: text.len(),
             text,
             marked: None,
         }
     }
 
-    pub fn backspace(&mut self) {
-        if self.cursor > 0 {
-            let previous = self.text.floor_char_boundary(self.cursor - 1);
-            self.text.drain(previous..self.cursor);
-            self.cursor = previous;
-            self.marked = None;
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.cursor = self.text.len();
+        self.marked = None;
+    }
+
+    pub fn move_to(&mut self, key: &str, extend: bool) {
+        let range = self.selection();
+        self.cursor = match key {
+            "home" => 0,
+            "end" => self.text.len(),
+            "left" if !extend && !range.is_empty() => range.start,
+            "right" if !extend && !range.is_empty() => range.end,
+            "left" => self.text.floor_char_boundary(self.cursor.saturating_sub(1)),
+            "right" => self.text.ceil_char_boundary(self.cursor + 1),
+            _ => return,
+        };
+        if !extend {
+            self.anchor = self.cursor;
         }
+        self.marked = None;
+    }
+
+    pub fn delete(&mut self, backward: bool) {
+        if self.selection().is_empty() {
+            self.move_to(if backward { "left" } else { "right" }, true);
+        }
+        self.replace(None, "", false);
     }
 
     fn utf16(&self, range: Range<usize>) -> Range<usize> {
@@ -69,9 +96,10 @@ impl Editor {
         let range = range
             .map(|r| self.utf8(r))
             .or(self.marked.take())
-            .unwrap_or(self.cursor..self.cursor);
+            .unwrap_or_else(|| self.selection());
         let text = text.replace(['\n', '\r'], "");
         self.cursor = range.start + text.len();
+        self.anchor = self.cursor;
         self.marked = (composing && !text.is_empty()).then_some(range.start..self.cursor);
         self.text.replace_range(range, &text);
     }
@@ -107,10 +135,9 @@ impl EntityInputHandler for View {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let pos = self.editor.cursor;
         Some(UTF16Selection {
-            range: self.editor.utf16(pos..pos),
-            reversed: false,
+            range: self.editor.utf16(self.editor.selection()),
+            reversed: self.editor.cursor < self.editor.anchor,
         })
     }
 
@@ -171,12 +198,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_replaces_whole_characters_and_collapses_after_edit() {
+        let mut edit = Editor::new(Purpose::Search, "🎵歌名".into());
+        edit.move_to("home", true);
+        assert_eq!(edit.utf16(edit.selection()), 0..4);
+        edit.replace(None, "新🎵", false);
+        assert_eq!(edit.text, "新🎵");
+        edit.move_to("left", true);
+        edit.delete(false);
+        assert_eq!(edit.text, "新");
+        edit.select_all();
+        edit.delete(true);
+        assert!(edit.text.is_empty());
+    }
+
+    #[test]
     fn ime_replaces_composition_after_non_bmp_characters() {
         let mut edit = Editor::new(Purpose::Search, "🎵歌".into());
         edit.replace(Some(2..3), "ci", true);
         edit.replace(None, "词", false);
         assert_eq!(edit.text, "🎵词");
-        edit.backspace();
+        edit.delete(true);
         assert_eq!(edit.text, "🎵");
     }
 }

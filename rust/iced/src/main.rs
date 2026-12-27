@@ -1,4 +1,5 @@
 mod frame;
+mod meter;
 mod navigation;
 mod player;
 mod skin;
@@ -15,7 +16,9 @@ use iced::{
 use player_core::{Command, Player, PlaylistId, Snapshot};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Choice, Library, Menu},
+    library::{Choice, Entries, Library, Menu},
+    lyrics::Scroll,
+    transport::VolumeKey,
 };
 use skin::Art;
 use std::{
@@ -23,7 +26,10 @@ use std::{
     time::Instant,
 };
 
-const LINE_HEIGHT: f32 = 46.;
+const WINDOW_MIN_WIDTH: f32 = 340.;
+const LYRICS_PANEL_WIDTH: f32 = 360.;
+const BESIDE_MIN_WIDTH: f32 = WINDOW_MIN_WIDTH + LYRICS_PANEL_WIDTH;
+
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
     let (w, h, maximized) = player.snapshot().window_size;
@@ -41,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         maximized,
         decorations: false,
         exit_on_close_request: false,
-        min_size: Some(Size::new(340., 400.)),
+        min_size: Some(Size::new(WINDOW_MIN_WIDTH, 400.)),
         ..Default::default()
     })
     .centered()
@@ -72,6 +78,14 @@ enum Message {
     Maximize,
     Close,
     Lyrics,
+    LyricsWheel(mouse::ScrollDelta),
+    VolumeWheel(mouse::ScrollDelta),
+    LyricsFrame(Instant),
+    LyricsSeek(usize),
+    Volume(u8),
+    AdjustVolume(VolumeKey),
+    BlurVolume,
+    Back,
     Window(window::Id, Option<Point>),
     Monitor(Size),
     Search,
@@ -89,7 +103,13 @@ enum Message {
 enum Popup {
     #[default]
     Closed,
-    Menu(Menu, Point),
+    Menu {
+        kind: Menu,
+        source: Option<PlaylistId>,
+        anchor: Point,
+        entries: Entries,
+        submenu: Option<Entries>,
+    },
     Import(bool),
     Name(Option<PlaylistId>, String),
     Confirm(String, Command),
@@ -117,6 +137,9 @@ struct App {
     size: Size,
     maximized: bool,
     lyrics: bool,
+    lyric_scroll: Scroll,
+    wheel: player_desktop::transport::Wheel,
+    animate_lyrics: bool,
     width_growth: f32,
     seek: Option<f64>,
     title_start: Instant,
@@ -131,7 +154,7 @@ impl App {
         let state = player.snapshot();
         let (w, h, maximized) = state.window_size;
         let mut library = Library::default();
-        library.rebuild(&state);
+        library.sync(None, &state);
         Self {
             player,
             tray,
@@ -154,6 +177,9 @@ impl App {
             size: Size::new(w as f32, h as f32),
             maximized,
             lyrics: false,
+            lyric_scroll: Scroll::default(),
+            wheel: Default::default(),
+            animate_lyrics: false,
             width_growth: 0.,
             seek: None,
             title_start: Instant::now(),
@@ -161,7 +187,7 @@ impl App {
     }
     fn subscription(&self) -> Subscription<Message> {
         use iced::Event;
-        event::listen_with(|event, status, id| match event {
+        let events = event::listen_with(|event, status, id| match event {
             Event::Window(window::Event::Opened { position, .. }) => {
                 Some(Message::Window(id, position))
             }
@@ -195,7 +221,12 @@ impl App {
             }
             Event::Window(window::Event::Unfocused) => Some(Message::Release),
             _ => None,
-        })
+        });
+        if self.lyrics && self.animate_lyrics && !self.hidden {
+            Subscription::batch([events, window::frames().map(Message::LyricsFrame)])
+        } else {
+            events
+        }
     }
 
     fn send(&mut self, cmd: Command) -> Task<Message> {
@@ -203,16 +234,15 @@ impl App {
             cmd,
             Command::Open(_)
                 | Command::Search(_)
-                | Command::Remove(_)
-                | Command::MoveTo(..)
+                | Command::Remove(..)
+                | Command::MoveTo { .. }
                 | Command::Create(_)
                 | Command::Delete(_)
                 | Command::Group(_)
         );
         if let Command::Search(ref q) = cmd {
             self.query = q.clone();
-        }
-        if reset {
+        } else if reset {
             self.library.clear();
         }
         self.popup = Popup::Closed;
@@ -243,6 +273,19 @@ impl App {
             return Task::none();
         }
         match key.as_ref() {
+            Key::Named(direction @ (Named::ArrowDown | Named::ArrowUp))
+                if !self.lyrics || self.size.width >= BESIDE_MIN_WIDTH =>
+            {
+                let Some(i) = self
+                    .library
+                    .navigate(direction == Named::ArrowDown, mods.shift())
+                else {
+                    return Task::none();
+                };
+                self.focus = None;
+                self.open_source();
+                self.reveal(i)
+            }
             Key::Named(Named::Space) => self.send(Command::Toggle),
             Key::Named(Named::ArrowLeft) if mods.command() => self.send(Command::Previous),
             Key::Named(Named::ArrowRight) if mods.command() => self.send(Command::Next),
@@ -252,21 +295,18 @@ impl App {
             Key::Named(Named::ArrowRight) => self.send(Command::Seek(
                 (self.state.position_ms + 5000).min(self.state.duration_ms),
             )),
-            Key::Named(Named::Enter) => match self
+            Key::Named(Named::Enter) => self
                 .library
-                .rows
-                .iter()
-                .enumerate()
-                .find(|(i, _)| self.library.selected(*i))
-                .and_then(|(_, row)| row.play())
-            {
-                Some(cmd) => self.send(cmd),
-                None => Task::none(),
-            },
-            Key::Named(Named::Delete) if !self.library.selection().is_empty() => {
+                .play_selected()
+                .map_or_else(Task::none, |cmd| self.send(cmd)),
+            Key::Named(Named::Delete) => {
+                let ids = self.library.selection();
+                if ids.is_empty() {
+                    return Task::none();
+                }
                 self.popup = Popup::Confirm(
-                    "确认移除所选歌曲".into(),
-                    Command::Remove(self.library.selection()),
+                    player_desktop::library::removal_prompt(self.library.source(), ids.len()),
+                    Command::Remove(self.library.source(), ids),
                 );
                 Task::none()
             }
@@ -283,12 +323,26 @@ impl App {
         }
     }
 
+    fn reveal(&mut self, i: usize) -> Task<Message> {
+        let size = self.panel_layout().list;
+        let height = Self::row_height(size.width);
+        let top = i as f32 * height;
+        self.offset = self
+            .offset
+            .clamp((top + height - size.height).clamp(0., top), top);
+        operation::scroll_to(
+            "library",
+            operation::AbsoluteOffset {
+                x: 0.,
+                y: self.offset,
+            },
+        )
+    }
+
     fn follow(&self) -> Task<Message> {
-        let center =
-            (self.size.height - if self.size.width >= 700. { 41. } else { 270. }).max(0.) / 2.;
-        let y = (self.state.line.unwrap_or_default() as f32 * LINE_HEIGHT - center
-            + LINE_HEIGHT / 2.)
-            .max(0.);
+        let height = self.panel_layout().lyrics.height;
+        let first_row_overflow = (-self.lyric_scroll.layout.leading(height)).max(0.);
+        let y = self.lyric_scroll.offset() + first_row_overflow;
         operation::scroll_to("lyrics", operation::AbsoluteOffset { x: 0., y })
     }
 
@@ -306,6 +360,27 @@ impl App {
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
+        let previous = self.lyrics.then(|| self.panel_layout().lyrics);
+        let task = self.handle(msg);
+        if self.lyrics {
+            let size = self.panel_layout().lyrics;
+            let changed = self
+                .lyric_scroll
+                .reflow(&self.state, size.width, size.height);
+            if previous.is_none() && !changed {
+                self.lyric_scroll.reset(self.state.line);
+            }
+            if changed || previous.is_none() {
+                self.animate_lyrics = false;
+            }
+            if changed || previous != Some(size) {
+                return Task::batch([task, self.follow()]);
+            }
+        }
+        task
+    }
+
+    fn handle(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::Close => {
                 return if self.tray.available() {
@@ -337,29 +412,44 @@ impl App {
                 {
                     self.title_start = Instant::now();
                 }
-                if !Arc::ptr_eq(&next.tracks, &self.state.tracks)
-                    || !Arc::ptr_eq(&next.tree, &self.state.tree)
-                    || self.state.query != next.query
-                    || self.state.playlist != next.playlist
-                    || self.state.playing_list != next.playing_list
-                    || self.state.current.as_ref().map(|t| t.id)
-                        != next.current.as_ref().map(|t| t.id)
-                    || self.state.grouping != next.grouping
-                {
-                    self.library.rebuild(&next);
+                let update = self.library.sync(Some(&self.state), &next);
+                if update.rebuilt {
                     self.offset = self
                         .offset
                         .min((self.library.rows.len() as f32 * 40.).max(0.));
                 }
-                let follow = self.lyrics
-                    && (next.line != self.state.line
-                        || !Arc::ptr_eq(&next.lyrics, &self.state.lyrics));
+                if self.lyrics && next.line != self.state.line {
+                    self.animate_lyrics = true;
+                }
                 self.state = next;
-                if follow {
-                    return self.follow();
+                return update.reveal.map_or_else(Task::none, |i| self.reveal(i));
+            }
+            Message::Volume(value) => {
+                let prior = self.focus.replace(navigation::Target::Volume);
+                self.state.volume = value;
+                self.player.send(Command::Volume(value));
+                if prior != self.focus && self.search {
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    );
                 }
             }
-            Message::Slider(value) => self.seek = Some(value),
+            Message::AdjustVolume(key) => {
+                let value = key.apply(self.state.volume);
+                if value != self.state.volume {
+                    self.state.volume = value;
+                    self.player.send(Command::Volume(value));
+                }
+            }
+            Message::BlurVolume => {
+                if self.focus == Some(navigation::Target::Volume) {
+                    self.focus = None;
+                }
+            }
+            Message::Slider(value) => {
+                self.focus = None;
+                self.seek = Some(value);
+            }
             Message::Seek => {
                 if let Some(ms) = self.seek.take()
                     && self.state.duration_ms > 0
@@ -392,8 +482,13 @@ impl App {
             Message::MenuAnchor => {
                 self.focus = None;
                 // 控件消息先于同一批鼠标位置订阅送达，按事件顺序修正弹出点。
-                if let Popup::Menu(_, point) = &mut self.popup {
-                    *point = self.cursor;
+                if let Popup::Menu {
+                    anchor,
+                    submenu: None,
+                    ..
+                } = &mut self.popup
+                {
+                    *anchor = self.cursor;
                 }
             }
             Message::Drag => return window::oldest().and_then(window::drag),
@@ -428,13 +523,49 @@ impl App {
                 } else {
                     self.cursor
                 };
-                self.popup = Popup::Menu(menu, pos);
+                let mut entries = self.library.menu(&self.state, menu);
+                if let Menu::Context(Some(i)) = menu
+                    && let Some(cmd) = self.library.rows.get(i).and_then(|row| row.play())
+                {
+                    entries.push((String::new(), Choice::Separator));
+                    entries.push(("播放".to_owned(), Choice::Send(cmd)));
+                }
+                self.popup = Popup::Menu {
+                    kind: menu,
+                    source: self.library.source(),
+                    anchor: pos,
+                    entries,
+                    submenu: None,
+                };
+            }
+            Message::Back => {
+                self.menu_index = None;
+                if let Popup::Menu { submenu, .. } = &mut self.popup {
+                    *submenu = None;
+                }
             }
             Message::Choose(choice) => {
-                let choose_target = matches!(self.popup, Popup::Menu(Menu::Import, _))
-                    && self.state.playlist.is_some()
+                let choose_target = matches!(
+                    self.popup,
+                    Popup::Menu {
+                        kind: Menu::Import,
+                        ..
+                    }
+                ) && self.state.playlist.is_some()
                     && self.state.playlists.len() > 1;
                 match choice {
+                    Choice::Separator | Choice::Disabled => {}
+                    Choice::Submenu(children) => {
+                        if let Popup::Menu { submenu, .. } = &mut self.popup
+                            && !children.is_empty()
+                        {
+                            self.menu_index = children
+                                .iter()
+                                .position(|(_, choice)| choice.enabled())
+                                .map(|i| i + 1);
+                            *submenu = Some(children);
+                        }
+                    }
                     Choice::Send(cmd) => return self.send(cmd),
                     Choice::Edit(id) => {
                         let name = self
@@ -453,6 +584,14 @@ impl App {
                         if choose_target {
                             self.popup = Popup::Import(folder);
                         } else {
+                            if let Popup::Menu {
+                                kind: Menu::Context(Some(_)),
+                                source: Some(list),
+                                ..
+                            } = self.popup
+                            {
+                                self.player.send(Command::Open(Some(list)));
+                            }
                             return self.pick(folder);
                         }
                     }
@@ -483,22 +622,53 @@ impl App {
                     .and_then(|size| Task::done(Message::Monitor(size)));
             }
             Message::Monitor(size) => self.screen = Some(size),
+            Message::LyricsWheel(delta) | Message::VolumeWheel(delta) => {
+                let now = Instant::now();
+                let y = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } if self.wheel.accept(y) => y * 60.,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                    _ => return Task::none(),
+                };
+                if y == 0. {
+                    return Task::none();
+                }
+                if matches!(msg, Message::VolumeWheel(_)) {
+                    return self.update(Message::AdjustVolume(if y > 0. {
+                        VolumeKey::Up
+                    } else {
+                        VolumeKey::Down
+                    }));
+                }
+                self.lyric_scroll.wheel(-y, now);
+                self.animate_lyrics = true;
+                return self.follow();
+            }
+            Message::LyricsFrame(now) => {
+                self.animate_lyrics = self.lyric_scroll.step(self.state.line, now);
+                return self.follow();
+            }
+            Message::LyricsSeek(i) => {
+                if let Some(line) = self.state.lyrics.get(i) {
+                    self.lyric_scroll.reset(Some(i));
+                    self.animate_lyrics = false;
+                    self.player.send(Command::Seek(line.ms));
+                    return self.follow();
+                }
+            }
             Message::Lyrics => {
                 self.popup = Popup::Closed;
                 self.lyrics = !self.lyrics;
                 let mut tasks = vec![];
-                if self.lyrics {
-                    tasks.push(self.follow());
-                }
                 if !self.maximized
                     && let Some((id, pos)) = self.window
                     && let Some(screen) = self.screen
-                    && screen.width >= 700.
+                    && screen.width >= BESIDE_MIN_WIDTH
                 {
                     let delta = if self.lyrics {
-                        self.width_growth = (screen.width - self.size.width).clamp(0., 360.);
+                        self.width_growth =
+                            (screen.width - self.size.width).clamp(0., LYRICS_PANEL_WIDTH);
                         self.width_growth
-                    } else if self.size.width >= 700. {
+                    } else if self.size.width >= BESIDE_MIN_WIDTH {
                         -self.width_growth
                     } else {
                         0.
@@ -519,6 +689,7 @@ impl App {
                 return Task::batch(tasks);
             }
             Message::Select(i) => {
+                self.focus = None;
                 if !self.library.selected(i) || self.modifiers.shift() || self.modifiers.command() {
                     self.select(i, self.modifiers.command(), self.modifiers.shift());
                 }
@@ -537,7 +708,6 @@ impl App {
                             self.select(i, false, false);
                         }
                     } else if let Some(cmd) = self.library.reorder(from, i, false) {
-                        self.player.send(Command::Open(self.library.source()));
                         return self.send(cmd);
                     }
                 }
@@ -550,6 +720,9 @@ impl App {
 
     fn select(&mut self, i: usize, ctrl: bool, shift: bool) {
         self.library.select(i, ctrl, shift);
+        self.open_source();
+    }
+    fn open_source(&self) {
         if self.state.playlist != self.library.source() {
             self.player.send(Command::Open(self.library.source()));
         }

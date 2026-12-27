@@ -1,7 +1,7 @@
 use crate::{
     View,
     editor::Purpose,
-    widgets::{Palette, TrackDrag, row},
+    widgets::{LyricsTooltip, Palette, TrackDrag, gradient, row},
 };
 use gpui::{prelude::*, *};
 use player_core::Command;
@@ -14,23 +14,41 @@ impl View {
         {
             self.library.select(i, false, false);
         }
+        self.parent_menu.clear();
+        self.menu_scroll = ScrollHandle::new();
         self.menu = self.library.menu(&self.state, menu);
         self.menu_index = None;
         self.menu_origin = pos;
         cx.notify();
     }
 
-    pub(super) fn apply(&mut self, choice: Choice) {
-        self.menu.clear();
+    pub(super) fn menu_back(&mut self) {
+        self.menu = std::mem::take(&mut self.parent_menu);
         self.menu_index = None;
+        self.menu_scroll = ScrollHandle::new();
+    }
+
+    pub(super) fn apply(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if !choice.enabled() {
+            return;
+        }
+        self.menu_index = None;
+        self.menu_scroll = ScrollHandle::new();
+        if let Choice::Submenu(entries) = choice {
+            self.parent_menu = std::mem::replace(&mut self.menu, entries);
+            return;
+        }
+        self.menu.clear();
+        self.parent_menu.clear();
         let command = match choice {
+            Choice::Disabled | Choice::Separator | Choice::Submenu(_) => None,
             Choice::Send(c) => Some(c),
             Choice::Files => rfd::FileDialog::new().pick_files().map(Command::Import),
             Choice::Folder => rfd::FileDialog::new()
                 .pick_folder()
                 .map(|p| Command::Import(vec![p])),
             Choice::Edit(id) => {
-                self.start_edit(id.map_or(Purpose::Create, Purpose::Rename));
+                self.start_edit(id.map_or(Purpose::Create, Purpose::Rename), window, cx);
                 None
             }
             Choice::Confirm(label, command) => {
@@ -39,14 +57,7 @@ impl View {
             }
         };
         if let Some(c) = command {
-            if matches!(
-                c,
-                Command::Import(_)
-                    | Command::Sort
-                    | Command::Remove(_)
-                    | Command::MoveTo(..)
-                    | Command::AddTo(..)
-            ) {
+            if matches!(c, Command::Import(_)) {
                 self.open_source();
             }
             self.player.send(c);
@@ -65,9 +76,35 @@ impl View {
         size: Size<Pixels>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let height = px(self.menu.len() as f32 * 32. + 10.).min(size.height - px(12.));
-        let width = px(208.);
-        let pos = self.menu_origin;
+        let submenu = !self.parent_menu.is_empty();
+        let song_menu = matches!(self.menu.first(), Some((_, Choice::Submenu(_))))
+            && self
+                .menu
+                .iter()
+                .any(|(_, choice)| matches!(choice, Choice::Separator));
+        let disabled = rgb(match p.theme {
+            player_core::Theme::Dark => 0x8a9aae,
+            player_core::Theme::Light => 0x8895a7,
+            player_core::Theme::Xp => 0x8a877b,
+            player_core::Theme::Mac => 0x8a8a8a,
+        });
+        let row_height = if song_menu { 29. } else { 32. };
+        let height = px(self
+            .menu
+            .iter()
+            .map(|(_, c)| {
+                if matches!(c, Choice::Separator) {
+                    3.
+                } else {
+                    row_height
+                }
+            })
+            .sum::<f32>()
+            + if submenu { 42. } else { 10. })
+        .min(size.height - px(12.));
+        let width = px(if song_menu { 130. } else { 208. });
+        let border = px(if p.xp { 3. } else { 1. });
+        let pos = self.menu_origin - point(border, border);
         div()
             .absolute()
             .inset_0()
@@ -76,6 +113,7 @@ impl View {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.menu.clear();
+                    s.parent_menu.clear();
                     cx.notify()
                 }),
             )
@@ -83,6 +121,7 @@ impl View {
                 MouseButton::Right,
                 cx.listener(|s, _, _, cx| {
                     s.menu.clear();
+                    s.parent_menu.clear();
                     cx.notify()
                 }),
             )
@@ -91,47 +130,101 @@ impl View {
                     .id("menu")
                     .absolute()
                     .occlude()
-                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
                     .w(width)
                     .h(height)
-                    .top(pos.y.min(size.height - height - px(6.)))
-                    .left(pos.x.min(size.width - width - px(6.)))
-                    .rounded_md()
+                    .top(pos.y.min(size.height - height - px(6.)).max(px(0.)))
+                    .left(pos.x.min(size.width - width - px(6.)).max(px(0.)))
+                    .when(!song_menu, |d| d.rounded_md().shadow_md())
+                    .text_size(px(13.))
                     .border_1()
-                    .border_color(p.edge)
-                    .shadow_md()
+                    .border_color(p.border)
                     .p(px(4.))
                     .bg(p.surface)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .children(self.menu.iter().enumerate().map(|(i, (text, choice))| {
-                        let choice = choice.clone();
-                        row()
-                            .id(("option", i))
-                            .when(self.menu_index == Some(i), |d| d.bg(p.tint))
-                            .h(px(32.))
-                            .w_full()
-                            .rounded_md()
-                            .px(px(8.))
-                            .cursor_pointer()
-                            .hover(move |d| d.bg(p.tint))
-                            .child(div().truncate().child(text.clone()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.apply(choice.clone());
-                                cx.notify()
-                            }))
-                    })),
+                    .when(submenu, |d| {
+                        d.child(
+                            row()
+                                .id("back")
+                                .flex_none()
+                                .h(px(32.))
+                                .w_full()
+                                .px(px(8.))
+                                .cursor_pointer()
+                                .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
+                                .child("‹  返回")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.menu_back();
+                                    cx.notify()
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("options")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.menu_scroll)
+                            .children(self.menu.iter().enumerate().map(|(i, (text, choice))| {
+                                if matches!(choice, Choice::Separator) {
+                                    return row()
+                                        .id(("option", i))
+                                        .h(px(3.))
+                                        .child(div().h(px(1.)).w_full().bg(p.border));
+                                }
+                                let enabled = choice.enabled();
+                                let submenu = matches!(choice, Choice::Submenu(_));
+                                row()
+                                    .id(("option", i))
+                                    .role(Role::MenuItem)
+                                    .aria_label(text.clone())
+                                    .when(self.menu_index == Some(i), |d| d.bg(p.tint))
+                                    .h(px(row_height))
+                                    .w_full()
+                                    .rounded_md()
+                                    .pl(px(if song_menu { 20. } else { 8. }))
+                                    .pr(px(5.))
+                                    .child(div().flex_1().truncate().child(text.clone()))
+                                    .when(submenu, |d| d.child("›"))
+                                    .when(!enabled, |d| d.text_color(disabled))
+                                    .when(enabled, |d| {
+                                        d.cursor_pointer()
+                                            .when(p.window_hovered, |d| {
+                                                d.hover(move |d| d.bg(p.tint))
+                                            })
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                if let Some((_, choice)) = s.menu.get(i) {
+                                                    s.apply(choice.clone(), window, cx);
+                                                    cx.notify()
+                                                }
+                                            }))
+                                    })
+                            })),
+                    ),
             )
     }
 
     pub(super) fn field(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
         let mut label = self.editor.text.clone();
         let empty = label.is_empty();
-        if self.editing {
+        let selection = self.editor.selection();
+        if self.editing && selection.is_empty() {
             label.insert(self.editor.cursor, '│');
         }
         if empty {
             label.push_str(self.editor.purpose.hint());
         }
+        let highlight = (self.editing && !selection.is_empty()).then_some((
+            selection,
+            HighlightStyle {
+                color: Some(if p.classic { white() } else { p.fg }),
+                background_color: Some(p.selected),
+                ..Default::default()
+            },
+        ));
+        let label = StyledText::new(label).with_highlights(highlight);
         let handle = self.focus.clone();
         let view = cx.entity();
         row().flex_none().h(px(41.)).px(px(10.)).pb(px(10.)).child(
@@ -142,12 +235,12 @@ impl View {
                 .relative()
                 .rounded_lg()
                 .border_1()
-                .border_color(if self.editing { p.accent } else { p.edge })
-                .bg(p.ink.opacity(0.05))
+                .border_color(if self.editing { p.accent } else { p.border })
+                .bg(p.fg.opacity(0.05))
                 .px(px(9.))
                 .text_size(px(13.))
                 .cursor_text()
-                .text_color(if empty { p.muted } else { p.ink })
+                .text_color(if empty { p.muted } else { p.fg })
                 .child(div().flex_1().truncate().child(label))
                 .when(self.editing, |d| {
                     d.child(
@@ -165,7 +258,8 @@ impl View {
                         .size_full(),
                     )
                 })
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_click(cx.listener(|s, _, window, cx| {
+                    window.focus(&s.focus, cx);
                     s.editing = true;
                     cx.notify()
                 }))
@@ -180,6 +274,10 @@ impl View {
 
     pub(super) fn toolbar(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement {
         let state = &self.state;
+        let view = cx.weak_entity();
+        let available = !state.lyrics.is_empty();
+        let lyrics = player_desktop::transport::lyrics_button(available, self.lyrics);
+        let tip = player_desktop::transport::lyrics_tooltip(available, self.lyrics);
         let tab = |label: &'static str, active: bool, width: f32| {
             row()
                 .id(label)
@@ -187,27 +285,52 @@ impl View {
                 .focus_visible(move |d| d.border_2().border_color(p.lyric_text))
                 .flex_none()
                 .w(px(width))
-                .h(px(28.))
-                .rounded(px(if p.classic { 3. } else { 14. }))
+                .h(px(if p.xp {
+                    30.
+                } else if p.mac {
+                    26.
+                } else {
+                    28.
+                }))
                 .cursor_pointer()
                 .justify_center()
                 .text_size(px(13.))
-                .text_color(p.muted)
-                .font_weight(FontWeight::BOLD)
-                .when(p.classic, |d| {
-                    d.border_1().border_color(p.muted).bg(p.surface)
+                .when(!p.classic, |d| {
+                    d.rounded(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if active { p.active } else { p.muted })
+                        .when(active, |d| d.bg(p.tint))
                 })
-                .when(active, |d| {
-                    d.bg(if p.mac { rgb(0x707a86).into() } else { p.tint })
-                        .text_color(if p.mac {
-                            white()
-                        } else if p.xp {
-                            p.ink
-                        } else {
-                            p.active
+                .when(p.classic, |d| d.relative().top(px(1.)).border_1())
+                .when(p.mac, |d| {
+                    let (top, bottom, border) = if active {
+                        (0x676f7b, 0x727c88, 0x4a5058)
+                    } else {
+                        (0xfdfdfd, 0xd3d3d3, 0x8e8e8e)
+                    };
+                    d.rounded(px(4.))
+                        .bg(gradient(180., top, bottom))
+                        .border_color(rgb(border))
+                        .when(active, |d| d.text_color(white()))
+                })
+                .when(p.xp, |d| {
+                    d.rounded_t(px(3.))
+                        .border_color(rgb(0x919b9c))
+                        .bg(gradient(180., 0xffffff, 0xecebe5))
+                        .when(active, |d| {
+                            d.bg(rgb(0xfcfcfe)).child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .w_full()
+                                    .h(px(3.))
+                                    .bg(rgb(0xe68b2c)),
+                            )
                         })
                 })
-                .hover(move |d| d.bg(p.tint).text_color(p.ink))
+                .when(!active && p.window_hovered, |d| {
+                    d.hover(move |d| d.bg(p.tint).text_color(p.fg))
+                })
                 .child(label)
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if s.lyrics && w.viewport_size().width < px(700.) {
@@ -233,8 +356,16 @@ impl View {
             .h(px(48.))
             .px(px(10.))
             .gap(px(6.))
-            .child(tab("音乐库", state.playlist.is_none(), 68.))
-            .child(tab("歌单", state.playlist.is_some(), 54.))
+            .child(tab(
+                "音乐库",
+                state.playlist.is_none(),
+                if p.classic { 69. } else { 68. },
+            ))
+            .child(tab(
+                "歌单",
+                state.playlist.is_some(),
+                if p.classic { 56. } else { 54. },
+            ))
             .child(div().flex_1())
             .child(
                 p.icon("search", 20)
@@ -245,30 +376,30 @@ impl View {
                             if s.lyrics && window.viewport_size().width < px(700.) {
                                 s.toggle_lyrics(window, cx)
                             }
-                            s.start_edit(Purpose::Search)
+                            s.start_edit(Purpose::Search, window, cx)
                         }
                         cx.notify();
                     })),
             )
             .child(popup("add", Menu::Import))
             .child(
-                p.icon_button(
-                    "lyrics-button",
-                    if state.lyrics.is_empty() {
-                        "lyrics-unavailable"
-                    } else if self.lyrics {
-                        "lyrics-active"
-                    } else {
-                        "lyrics"
-                    },
-                    20,
-                )
-                .on_click(cx.listener(|s, _, win, cx| s.toggle_lyrics(win, cx))),
+                p.icon_button("lyrics-button", lyrics.icon, 20)
+                    .role(Role::Button)
+                    .aria_label(lyrics.label)
+                    .aria_description(tip)
+                    .tooltip(move |_, cx| cx.new(|_| LyricsTooltip(view.clone(), p)).into())
+                    .on_click(cx.listener(|s, _, win, cx| s.toggle_lyrics(win, cx))),
             )
             .child(popup("theme", Menu::Theme))
     }
 
-    pub(super) fn songs(&self, p: Palette, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn songs(
+        &self,
+        p: Palette,
+        width: Pixels,
+        available: Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let columns = width >= px(800.);
         let compact = width < px(460.);
         let height = if compact { 34. } else { 40. };
@@ -277,14 +408,24 @@ impl View {
         let album = columns
             && (self.state.playlist.is_some()
                 || self.state.grouping != player_core::Grouping::Album);
-        let mut body = div()
+        let viewport = available - px(if p.classic { 2. } else { 0. });
+        let extent = px(self.library.rows.len() as f32 * height);
+        let scrollbar = extent > viewport && viewport > px(34.);
+        let inner = width
+            - px(if p.classic { 2. } else { 0. })
+            - if scrollbar {
+                p.scrollbar_width()
+            } else {
+                px(0.)
+            };
+        let mut body = row()
             .relative()
             .flex_1()
             .min_h_0()
             .mx(px(10.))
             .mb(px(10.))
             .when(p.classic, |d| {
-                d.border_1().border_color(p.edge).bg(p.surface)
+                d.border_1().border_color(p.list_border).bg(p.surface)
             })
             .on_mouse_down(
                 MouseButton::Right,
@@ -297,113 +438,149 @@ impl View {
                 uniform_list(
                     "songs",
                     self.library.rows.len(),
-                    cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |s, range: std::ops::Range<usize>, window, cx| {
                         range
                             .map(|i| {
                                 let item = &s.library.rows[i];
-                                let header = item.track.is_none();
-                                let current = !header
-                                    && (item.list.is_none() || item.list == s.state.playing_list)
-                                    && s.state
-                                        .current
-                                        .as_ref()
-                                        .is_some_and(|t| Some(t.id) == item.track);
-                                let active = current || s.library.selected(i);
-                                let tone = if active {
-                                    p.active
-                                } else if header {
-                                    p.muted
+                                let header = item.id().is_none();
+                                let current = item.is_current(&s.state);
+                                let colors = p.song(current, s.library.selected(i));
+                                let tone = if header { colors.detail } else { colors.title };
+                                let nested = item.list.is_some()
+                                    || s.state.grouping != player_core::Grouping::None;
+                                let left = px(if header {
+                                    22.
+                                } else if nested {
+                                    34.
                                 } else {
-                                    p.ink
+                                    10.
+                                });
+                                let font = px(if compact { 13. } else { 15. });
+                                let space = (inner - left - px(76.)).max(px(0.));
+                                let mut run = window.text_style().to_run(item.title().len());
+                                if current || header {
+                                    run.font.weight = FontWeight::BOLD;
+                                }
+                                let title_width = if columns && !header {
+                                    space / 2. - px(16.)
+                                } else {
+                                    window
+                                        .text_system()
+                                        .layout_line(item.title(), font, &[run], None)
+                                        .width
+                                        .ceil()
+                                        .min(space)
                                 };
+                                let details = if columns {
+                                    space / 2.
+                                } else {
+                                    space - title_width - px(10.)
+                                };
+                                let inset = px(if p.classic { 0. } else { 4. });
                                 let mut line = row()
                                     .id(("song", i))
                                     .w_full()
                                     .h(px(height))
                                     .cursor_pointer()
-                                    .text_size(px(if compact { 13. } else { 15. }))
-                                    .when(p.mac && i % 2 == 0 && !header, |d| d.bg(rgb(0xf0f4f8)))
+                                    .text_size(font)
+                                    .when(p.mac && item.striped, |d| d.bg(rgb(0xf1f5fa)))
                                     .child(
                                         row()
                                             .w_full()
                                             .h(px(if p.classic { height } else { height - 3. }))
                                             .when(!p.classic, |d| d.mx(px(4.)).rounded_lg())
-                                            .when(active, |d| d.bg(p.selection))
-                                            .when(!active, |d| d.hover(move |d| d.bg(p.tint)))
-                                            .pb(px(3.))
-                                            .pr(px(8.))
+                                            .when_some(colors.background, |d, bg| d.bg(bg))
+                                            .when(
+                                                colors.background.is_none() && p.window_hovered,
+                                                |d| d.hover(move |d| d.bg(p.row_hover)),
+                                            )
+                                            .pb(px(if p.classic { 1. } else { 3. }))
+                                            .pr(px(12.) - inset)
                                             .text_color(tone)
                                             .when(header || current, |d| {
                                                 d.font_weight(FontWeight::BOLD)
                                             })
                                             .when(header, |d| {
-                                                d.child(row().w(px(18.)).flex_none().when(
-                                                    item.expandable,
-                                                    |d| {
-                                                        d.child(p.image(
-                                                            if item.expanded {
-                                                                "chevron-down"
-                                                            } else {
-                                                                "chevron-right"
-                                                            },
-                                                            18,
-                                                        ))
-                                                    },
-                                                ))
+                                                d.child(
+                                                    row()
+                                                        .w(left - inset)
+                                                        .justify_center()
+                                                        .flex_none()
+                                                        .when(item.expandable, |d| {
+                                                            d.child(p.image(
+                                                                if item.expanded {
+                                                                    "chevron-down"
+                                                                } else {
+                                                                    "chevron-right"
+                                                                },
+                                                                18,
+                                                            ))
+                                                        }),
+                                                )
                                             })
-                                            .when(!header, |d| {
-                                                d.pl(px(
-                                                    if item.list.is_some()
-                                                        || s.state.grouping
-                                                            != player_core::Grouping::None
-                                                    {
-                                                        30.
-                                                    } else {
-                                                        10.
-                                                    },
-                                                ))
-                                            })
+                                            .when(!header, |d| d.pl(left - inset))
                                             .child(
                                                 div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .when(columns && !header, |d| {
-                                                        d.w((width - px(104.)) * 0.5)
+                                                    .w(title_width)
+                                                    .flex_none()
+                                                    .whitespace_nowrap()
+                                                    .when(columns || title_width >= space, |d| {
+                                                        d.truncate()
                                                     })
-                                                    .child(item.title.clone()),
+                                                    .child(item.title().to_owned()),
                                             )
                                             .when(!header, |d| {
-                                                let detail = |text: String| {
-                                                    div()
-                                                        .ml(px(10.))
-                                                        .truncate()
-                                                        .min_w_0()
-                                                        .when(columns, |d| d.flex_1())
-                                                        .font_weight(FontWeight::NORMAL)
-                                                        .text_color(if active && p.classic {
-                                                            white()
+                                                let detail =
+                                                    |text: &str, gap: f32, width: Pixels| {
+                                                        div()
+                                                            .ml(px(gap))
+                                                            .w(width)
+                                                            .flex_none()
+                                                            .truncate()
+                                                            .font_weight(FontWeight::NORMAL)
+                                                            .text_color(colors.detail)
+                                                            .child(text.to_owned())
+                                                    };
+                                                let gap = if columns { 16. } else { 10. };
+                                                let show_artist = artist
+                                                    && (details >= font * 2.
+                                                        || (details > px(0.)
+                                                            && window
+                                                                .text_system()
+                                                                .layout_line(
+                                                                    item.artist(),
+                                                                    font,
+                                                                    &[window.text_style().to_run(
+                                                                        item.artist().len(),
+                                                                    )],
+                                                                    None,
+                                                                )
+                                                                .width
+                                                                <= details));
+                                                d.when(show_artist, |d| {
+                                                    d.child(detail(
+                                                        item.artist(),
+                                                        gap,
+                                                        if album {
+                                                            details / 2. - px(16.)
                                                         } else {
-                                                            p.muted
-                                                        })
-                                                        .child(text)
-                                                };
-                                                d.when(artist, |d| {
-                                                    d.child(detail(item.artist.clone()))
+                                                            details
+                                                        },
+                                                    ))
                                                 })
                                                 .when(album, |d| {
-                                                    d.child(detail(item.album.clone()))
+                                                    d.child(detail(
+                                                        item.album(),
+                                                        16.,
+                                                        if artist { details / 2. } else { details },
+                                                    ))
                                                 })
-                                                .when(!columns, |d| {
-                                                    d.child(div().flex_1().min_w(px(6.)))
-                                                })
+                                                .child(div().flex_1())
                                                 .child(
                                                     div()
                                                         .flex_none()
-                                                        .text_color(if active {
-                                                            tone
-                                                        } else {
-                                                            p.muted
-                                                        })
+                                                        .when(!p.classic, |d| d.pt(px(3.)))
+                                                        .text_color(colors.duration)
                                                         .child(item.duration.clone()),
                                                 )
                                             }),
@@ -415,13 +592,14 @@ impl View {
                                             s.popup(Menu::Context(Some(i)), e.position, cx)
                                         }),
                                     )
-                                    .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+                                    .on_click(cx.listener(move |s, e: &ClickEvent, window, cx| {
+                                        window.focus(&s.focus, cx);
                                         s.editing = false;
                                         let Some(r) = s.library.rows.get(i) else {
                                             return;
                                         };
                                         let double = e.click_count() == 2;
-                                        if r.track.is_none() {
+                                        if r.id().is_none() {
                                             let expand = if r.list.is_some() {
                                                 if e.position().x <= px(33.) {
                                                     !double
@@ -458,9 +636,6 @@ impl View {
                                     line = line.on_drop(cx.listener(
                                         move |s, drag: &TrackDrag, _, _| {
                                             if let Some(cmd) = s.library.reorder(drag.0, i, false) {
-                                                if let Some(source) = s.library.rows[drag.0].list {
-                                                    s.player.send(Command::Open(Some(source)))
-                                                }
                                                 s.player.send(cmd)
                                             }
                                         },
@@ -471,25 +646,21 @@ impl View {
                             .collect()
                     }),
                 )
-                .size_full(),
+                .track_scroll(&self.songs)
+                .h_full()
+                .flex_1()
+                .min_w_0(),
             );
+            if scrollbar {
+                body = body.child(self.scroll_bar(p, viewport, px(height), extent, cx));
+            }
         }
-        let field_height = if self.editing || self.searching {
-            41.
-        } else {
-            0.
-        };
-        let available = f32::from(self.panel_height)
-            - Self::transport_height(p, width + px(20.))
-            - 48.
-            - field_height
-            - 10.;
         if let Some(text) = self.library.empty_hint(&self.state)
             && let Some(hint) = player_desktop::layout::Hint::fit(
                 text,
                 !self.state.query.is_empty(),
                 self.library.rows.len() as f32 * height,
-                available,
+                available.into(),
             )
         {
             body = body.child(
@@ -513,12 +684,12 @@ impl View {
                                 .w(px(74.))
                                 .h(px(36.))
                                 .border_1()
-                                .border_color(p.edge)
+                                .border_color(p.border)
                                 .rounded_lg()
                                 .cursor_pointer()
-                                .text_color(p.ink)
+                                .text_color(p.fg)
                                 .bg(p.surface)
-                                .hover(move |d| d.bg(p.tint))
+                                .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
                                 .child(if self.state.query.is_empty() {
                                     "添加音乐"
                                 } else {

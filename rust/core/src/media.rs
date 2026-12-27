@@ -11,7 +11,7 @@ use rodio::{Decoder, Source};
 use std::{
     fs::File,
     io::{Cursor, Read},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -47,19 +47,9 @@ pub fn inspect(path: &Path) -> Result<Track> {
     {
         track.duration_ms = audio.properties().duration().as_millis() as u64;
         if let Some(tag) = audio.primary_tag().or_else(|| audio.first_tag()) {
-            let id3 = matches!(
-                tag.tag_type(),
-                lofty::tag::TagType::Id3v1 | lofty::tag::TagType::Id3v2
-            );
-            let decode = |text: &str| {
-                if id3 {
-                    tag_text::id3(text).into_owned()
-                } else {
-                    text.to_owned()
-                }
-            };
+            let decode = |text: &str| tag_text::decode_tag(text, tag.tag_type()).into_owned();
             if let Some(title) = tag.title().filter(|s| !s.trim().is_empty()) {
-                track.title = decode(title.trim());
+                track.title = decode(&title);
             }
             track.artist = decode(&tag.artist().unwrap_or_default());
             track.album = decode(&tag.album().unwrap_or_default());
@@ -126,34 +116,27 @@ fn thumbnail(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn folder_cover(path: &Path) -> Option<Vec<u8>> {
-    let files: Vec<PathBuf> = path
+    let mut files = path
         .parent()?
         .read_dir()
         .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().is_some_and(|s| {
-                matches!(
-                    s.to_ascii_lowercase().to_str(),
-                    Some("jpg" | "jpeg" | "png")
-                )
-            })
+        .filter_map(|entry| {
+            let file = entry.ok()?.path();
+            let stem = file.file_stem()?.to_str()?;
+            let ext = file.extension()?.to_str()?;
+            let name = ["cover", "folder", "front", "album"]
+                .iter()
+                .position(|s| stem.eq_ignore_ascii_case(s))?;
+            let format = ["jpeg", "jpg", "png"]
+                .iter()
+                .position(|s| ext.eq_ignore_ascii_case(s))?;
+            Some((name, format, file))
         })
-        .collect();
-    for name in ["cover", "folder", "front", "album"] {
-        for file in &files {
-            if file
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case(name))
-                && let Some(cover) = read_small(file, 16 * 1024 * 1024).and_then(|v| thumbnail(&v))
-            {
-                return Some(cover);
-            }
-        }
-    }
-    None
+        .collect::<Vec<_>>();
+    files.sort_unstable();
+    files
+        .into_iter()
+        .find_map(|(_, _, file)| read_small(&file, 16 * 1024 * 1024).and_then(|v| thumbnail(&v)))
 }
 
 pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
@@ -186,4 +169,107 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
                 .unwrap_or_else(|| crate::cover::generate(&path.to_string_lossy())),
         )),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn external_lyrics_keep_complete_characters_and_tied_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("例子.live.wav");
+        let text = "[offset:100]\r\n[00:00.10]原文\r\n[00:00.05]译文\r\n[00:01.23]尾句";
+        for bom in [b"".as_slice(), b"\xef\xbb\xbf"] {
+            for cut in 1..=2 {
+                let truncated = &text.as_bytes()[..text.len() - cut];
+                fs::write(audio.with_extension("LRC"), [bom, truncated].concat()).unwrap();
+                let (lines, _) = artwork(&audio);
+                assert_eq!(
+                    lines
+                        .iter()
+                        .map(|l| (l.ms, l.text.as_str()))
+                        .collect::<Vec<_>>(),
+                    [(0, "原文"), (0, "译文"), (1130, "尾")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn folder_covers_follow_name_then_filename_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("曲目.wav");
+        let write = |name: &str, color: [u8; 3]| {
+            image::RgbImage::from_pixel(2, 2, image::Rgb(color))
+                .save(dir.path().join(name))
+                .unwrap();
+        };
+        let pixel = || {
+            let (_, cover) = artwork(&audio);
+            image::load_from_memory(&cover.unwrap())
+                .unwrap()
+                .to_rgb8()
+                .get_pixel(0, 0)
+                .0
+        };
+        write("Folder.PNG", [0, 0, 255]);
+        fs::write(dir.path().join("cover.jpg"), b"").unwrap();
+        assert_eq!(pixel(), [0, 0, 255]);
+        write("cover.jpeg", [255, 0, 0]);
+        assert!(pixel()[0] > 240);
+        write("cover.png", [0, 255, 0]);
+        assert!(pixel()[0] > 240);
+    }
+
+    #[test]
+    #[ignore = "需要 FFmpeg 生成无标签的静音 MP3"]
+    fn id3v1_decodes_utf8_and_truncated_utf8_without_damaging_latin1() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("例子.mp3");
+        assert!(
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc",
+                    "-t",
+                    "0.3",
+                    "-id3v2_version",
+                    "0",
+                    "-write_xing",
+                    "0"
+                ])
+                .arg(&audio)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut fields = [0; 128];
+        fields[..3].copy_from_slice(b"TAG");
+        fields[3..33].copy_from_slice(&"A测试歌曲名称比较长的".as_bytes()[..30]);
+        fields[33..39].copy_from_slice("歌手".as_bytes());
+        fields[63..67].copy_from_slice(b"Caf\xe9");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&audio)
+            .unwrap()
+            .write_all(&fields)
+            .unwrap();
+        let track = inspect(&audio).unwrap();
+        assert_eq!(
+            (
+                track.title.as_str(),
+                track.artist.as_str(),
+                track.album.as_str()
+            ),
+            ("A测试歌曲名称比较长", "歌手", "Café")
+        );
+    }
 }

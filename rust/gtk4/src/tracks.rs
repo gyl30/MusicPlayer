@@ -1,18 +1,68 @@
-use super::{dialogs, gtk, icon, label};
+use super::{button, dialogs, gtk, icon, label, set_icon};
 use gtk::{gdk, prelude::*};
-use player_core::{Command, Grouping, Player, Snapshot, TrackId};
+use player_core::{Command, Grouping, Player, PlaylistId, Snapshot, Theme, TrackId};
 use player_desktop::library::{Library, Menu, Row};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
 };
+
+pub fn scroll_buttons(
+    overlay: &gtk::Overlay,
+    scroll: &gtk::ScrolledWindow,
+) -> impl Fn(Theme) + use<> {
+    let make = |label, direction: f64| {
+        let adjustment = scroll.vadjustment();
+        let arrow = button(label, move |_| {
+            adjustment.set_value(adjustment.value() + direction * adjustment.step_increment());
+        });
+        arrow.add_css_class("scroll-arrow");
+        arrow.set_visible(false);
+        arrow.set_halign(gtk::Align::End);
+        arrow.set_valign(gtk::Align::End);
+        overlay.add_overlay(&arrow);
+        arrow
+    };
+    let up = make("向上滚动", -1.);
+    let down = make("向下滚动", 1.);
+    up.add_css_class("scroll-up");
+    let scroll = scroll.clone();
+    let viewport = Cell::new(None);
+    let scrollbar = scroll.vscrollbar();
+    let last = Cell::new(None);
+    move |theme| {
+        // GtkListView 缩小时会尝试固定焦点行。原先位于顶部时应保留列表起点。
+        let adjustment = scroll.vadjustment();
+        let size = (scroll.width(), scroll.height());
+        if let Some((previous, true)) = viewport.get()
+            && size != previous
+        {
+            adjustment.set_value(adjustment.lower());
+        }
+        viewport.set(Some((size, adjustment.value() <= adjustment.lower())));
+        let classic = matches!(theme, Theme::Xp | Theme::Mac);
+        if last.replace(Some(theme)) != Some(theme) && classic {
+            set_icon(&up, theme, "scroll-up", 9);
+            set_icon(&down, theme, "scroll-down", 9);
+            up.set_valign(if theme == Theme::Xp {
+                gtk::Align::Start
+            } else {
+                gtk::Align::End
+            });
+        }
+        let visible = classic && scrollbar.is_mapped();
+        up.set_visible(visible);
+        down.set_visible(visible);
+    }
+}
 
 #[derive(Clone)]
 pub struct Tracks {
     items: gtk::StringList,
+    visible: Rc<RefCell<Vec<gtk::glib::WeakRef<gtk::ListItem>>>>,
     columns: Rc<Cell<bool>>,
     selection: gtk::MultiSelection,
+    changed: Rc<gtk::glib::SignalHandlerId>,
     state: Rc<RefCell<Snapshot>>,
     library: Rc<RefCell<Library>>,
 }
@@ -20,17 +70,49 @@ pub struct Tracks {
 impl Tracks {
     pub fn new() -> Self {
         let items = gtk::StringList::new(&[]);
+        let selection = gtk::MultiSelection::new(Some(items.clone()));
+        let library = Rc::new(RefCell::new(Library::default()));
+        let model = library.clone();
+        let changed = selection.connect_selection_changed(move |selection, start, count| {
+            let selected = selection.selection();
+            let mut model = model.borrow_mut();
+            let focus = (start..start + count)
+                .find(|&i| selected.contains(i))
+                .or_else(|| (!selected.is_empty()).then(|| selected.minimum()));
+            model.clear();
+            if let Some(i) = focus {
+                model.select(i as usize, false, false);
+                let source = model.source();
+                for n in 0..selected.size() as u32 {
+                    let index = selected.nth(n);
+                    if index != i
+                        && model
+                            .rows
+                            .get(index as usize)
+                            .is_some_and(|row| row.list == source && row.id().is_some())
+                    {
+                        model.select(index as usize, true, false);
+                    }
+                }
+            }
+        });
         Self {
-            selection: gtk::MultiSelection::new(Some(items.clone())),
+            selection,
+            changed: Rc::new(changed),
             items,
+            visible: Rc::default(),
             columns: Rc::default(),
             state: Rc::default(),
-            library: Rc::default(),
+            library,
         }
     }
 
     pub fn view(&self, player: &Player) -> gtk::ListView {
         let factory = gtk::SignalListItemFactory::new();
+        let visible = self.visible.clone();
+        factory.connect_setup(move |_, item| visible.borrow_mut().push(item.downgrade()));
+        let visible = self.visible.clone();
+        factory.connect_teardown(move |_, item| visible.borrow_mut().retain(|weak| weak != item));
         let tracks = self.clone();
         let playback = player.clone();
         factory.connect_bind(move |_, item| {
@@ -38,13 +120,13 @@ impl Tracks {
             let state = tracks.state.borrow();
             let model = tracks.library.borrow();
             let row = &model.rows[index];
-            let widget = if row.track.is_some() {
+            let widget = if row.id().is_some() {
                 song(&state, row, tracks.columns.get())
             } else {
                 branch(&state, row)
             };
-            if index % 2 == 0 {
-                widget.add_css_class("even");
+            if row.striped {
+                widget.add_css_class("striped");
             }
             let click = gtk::GestureClick::builder().button(0).build();
             let tracks = tracks.clone();
@@ -85,7 +167,7 @@ impl Tracks {
             });
             widget.add_controller(click);
             if list.is_some() && state.query.is_empty() {
-                if row.track.is_some() {
+                if row.id().is_some() {
                     let drag = gtk::DragSource::builder()
                         .actions(gdk::DragAction::MOVE)
                         .build();
@@ -109,12 +191,8 @@ impl Tracks {
                     ) else {
                         return false;
                     };
-                    if let Some(source) = lib.rows[from].list {
-                        controller.send(Command::Open(Some(source)));
-                        controller.send(command);
-                        return true;
-                    }
-                    false
+                    controller.send(command);
+                    true
                 });
                 widget.add_controller(drop);
             }
@@ -150,40 +228,15 @@ impl Tracks {
     }
 
     fn sync_selection(&self, index: usize) {
-        let selected = self.selection.selection();
         let mut model = self.library.borrow_mut();
-        model.clear();
-        model.select(index, false, false);
-        let source = model.source();
-        if selected.contains(index as u32)
-            && model.rows.get(index).is_some_and(|r| r.track.is_some())
-        {
-            for n in 0..selected.size() as u32 {
-                let i = selected.nth(n) as usize;
-                if i != index
-                    && model
-                        .rows
-                        .get(i)
-                        .is_some_and(|r| r.list == source && r.track.is_some())
-                {
-                    model.select(i, true, false);
-                }
-            }
+        if !model.selected(index) {
+            model.select(index, false, false);
         }
     }
 
-    pub fn ids(&self) -> Vec<TrackId> {
-        let selected = self.selection.selection();
-        if selected.size() == 0 {
-            return Vec::new();
-        }
-        let state = self.state.borrow();
+    pub fn selected_tracks(&self) -> (Option<PlaylistId>, Vec<TrackId>) {
         let library = self.library.borrow();
-        (0..selected.size() as u32)
-            .filter_map(|i| library.rows.get(selected.nth(i) as usize))
-            .filter(|row| row.list == state.playlist)
-            .filter_map(|r| r.track)
-            .collect()
+        (library.source(), library.selection())
     }
 
     fn toggle(&self, index: usize) {
@@ -195,42 +248,77 @@ impl Tracks {
 
     fn replace(&self) {
         let model = self.library.borrow();
-        let titles = model
-            .rows
-            .iter()
-            .map(|row| row.title.as_str())
-            .collect::<Vec<_>>();
+        let titles = model.rows.iter().map(|row| row.title()).collect::<Vec<_>>();
+        // 原生列表替换模型时会先清空选区，不能把这个临时状态写回。
+        self.selection.block_signal(&self.changed);
         self.items.splice(0, self.items.n_items(), &titles);
+        let selected = gtk::Bitset::new_empty();
+        for i in 0..model.rows.len() {
+            if model.selected(i) {
+                selected.add(i as u32);
+            }
+        }
+        self.selection
+            .set_selection(&selected, &gtk::Bitset::new_range(0, self.items.n_items()));
+        self.selection.unblock_signal(&self.changed);
     }
 
-    pub fn update(&self, state: &Snapshot, columns: bool) -> Option<&'static str> {
+    pub fn update(
+        &self,
+        state: &Snapshot,
+        columns: bool,
+        view: &gtk::ListView,
+    ) -> Option<&'static str> {
         let old = self.state.borrow();
-        let changed = !Arc::ptr_eq(&old.tracks, &state.tracks)
-            || !Arc::ptr_eq(&old.tree, &state.tree)
-            || old.playlist != state.playlist
-            || old.grouping != state.grouping
-            || old.query != state.query;
+        let mut model = self.library.borrow_mut();
+        let switched = old.playlist != state.playlist && model.source() != state.playlist;
+        if switched {
+            model.clear();
+        }
+        let changed = model.prepare(Some(&old), state) || switched;
+        drop(model);
+        let step = state.stepped_in_playlist(&old);
         let old_id = old.current.as_ref().map(|t| t.id);
         let new_id = state.current.as_ref().map(|t| t.id);
-        let redraw = self.columns.replace(columns) != columns
-            || old_id != new_id
-            || old.theme != state.theme
-            || old.playing_list != state.playing_list;
-        drop(old);
+        let redraw = self.columns.replace(columns) != columns || old.theme != state.theme;
+        let active = old_id != new_id || old.playing_list != state.playing_list;
         if changed || redraw {
-            let selected = self
-                .ids()
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>();
+            drop(old);
             self.state.replace(state.clone());
-            self.library.borrow_mut().rebuild(state);
+            if changed {
+                self.library.borrow_mut().rebuild(state);
+            }
             self.replace();
-            for (index, row) in self.library.borrow().rows.iter().enumerate() {
-                if row.list == state.playlist && row.track.is_some_and(|id| selected.contains(&id))
-                {
-                    self.selection.select_item(index as u32, false);
+        } else if active || old.playlist != state.playlist {
+            drop(old);
+            self.state.replace(state.clone());
+            let library = self.library.borrow();
+            for item in self
+                .visible
+                .borrow()
+                .iter()
+                .filter_map(|weak| weak.upgrade())
+            {
+                if let Some(widget) = item.child() {
+                    if library
+                        .rows
+                        .get(item.position() as usize)
+                        .is_some_and(|row| row.is_current(state))
+                    {
+                        widget.add_css_class("active");
+                    } else {
+                        widget.remove_css_class("active");
+                    }
                 }
             }
+        }
+        let reveal = step
+            .then(|| self.library.borrow().current_index(state))
+            .flatten();
+        if let Some(i) = reveal {
+            let pos = i as u32;
+            self.selection.select_item(pos, true);
+            let _ = view.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
         }
         self.library.borrow().empty_hint(state)
     }
@@ -253,54 +341,76 @@ fn branch(state: &Snapshot, row: &Row) -> gtk::Box {
     }
     widget.append(&arrow);
     let name = label("name");
-    name.set_label(&row.title);
+    name.set_label(row.title());
     name.set_hexpand(true);
     widget.append(&name);
     widget
 }
 fn song(state: &Snapshot, row: &Row, columns: bool) -> gtk::Box {
-    let widget = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     widget.add_css_class("song");
     if row.list.is_some() || state.grouping != Grouping::None {
         widget.add_css_class("child");
     }
-    if (row.list.is_none() || row.list == state.playing_list)
-        && state
-            .current
-            .as_ref()
-            .is_some_and(|t| Some(t.id) == row.track)
-    {
+    if row.is_current(state) {
         widget.add_css_class("active");
     }
     let title = label("name");
-    title.set_label(&row.title);
+    title.set_label(row.title());
     let time = gtk::Label::new(Some(&row.duration));
-    time.set_hexpand(!columns);
+    time.set_width_request(52);
+    time.set_margin_start(12);
     time.set_xalign(1.);
-    let details = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let fields = if columns {
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let show_artist = row.list.is_some() || state.grouping != Grouping::Artist;
+    let artist = label("artist-name");
+    artist.set_label(row.artist());
+    if columns {
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.set_hexpand(true);
         content.set_homogeneous(true);
+        let details = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         details.set_homogeneous(true);
+        title.set_margin_end(16);
         content.append(&title);
         content.append(&details);
+        if show_artist {
+            details.append(&artist);
+        }
+        if row.list.is_some() || state.grouping != Grouping::Album {
+            artist.set_margin_end(16);
+            let album = label("artist-name");
+            album.set_label(row.album());
+            details.append(&album);
+        }
         widget.append(&content);
-        time.set_width_chars(6);
-        &details
+    } else if show_artist && !row.artist().is_empty() {
+        let fields = gtk::Overlay::new();
+        fields.set_hexpand(true);
+        fields.set_overflow(gtk::Overflow::Hidden);
+        fields.set_child(Some(&title));
+        fields.add_overlay(&artist);
+        let first = row.artist().chars().next().unwrap();
+        let prefix = if row.artist().chars().count() == 1 {
+            first.to_string()
+        } else {
+            format!("{first}…")
+        };
+        fields.connect_get_child_position(move |fields, artist| {
+            let width = fields.width();
+            let start = title.measure(gtk::Orientation::Horizontal, -1).1 + 10;
+            let min = artist.create_pango_layout(Some(&prefix)).pixel_size().0;
+            let x = if width - start < min { width } else { start };
+            Some(gdk::Rectangle::new(
+                x,
+                0,
+                (width - x).max(min),
+                fields.height(),
+            ))
+        });
+        widget.append(&fields);
     } else {
+        title.set_hexpand(true);
         widget.append(&title);
-        &widget
-    };
-    if row.list.is_some() || state.grouping != Grouping::Artist {
-        let artist = label("artist-name");
-        artist.set_label(&row.artist);
-        fields.append(&artist);
-    }
-    if columns && (row.list.is_some() || state.grouping != Grouping::Album) {
-        let album = label("artist-name");
-        album.set_label(&row.album);
-        fields.append(&album);
     }
     widget.append(&time);
     widget

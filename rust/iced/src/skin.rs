@@ -1,7 +1,10 @@
 use crate::{Message, image};
 use iced::{
-    Color, Element, Font, Theme as IcedTheme, border, color, font,
-    widget::{button, container, slider, tooltip},
+    Color, Element, Font, Point, Radians, Size, Theme as IcedTheme,
+    advanced::{Text, graphics::text::Paragraph, text::Paragraph as _},
+    border, color, font,
+    gradient::Linear,
+    widget::{button, container, scrollable, text, tooltip},
 };
 use player_core::{Snapshot, Theme};
 use player_desktop::{icon_png, tint::cover_tint};
@@ -77,7 +80,7 @@ impl Art {
             .into()
     }
 }
-fn rgb(n: u32) -> Color {
+pub fn rgb(n: u32) -> Color {
     Color::from_rgb8((n >> 16) as u8, (n >> 8) as u8, n as u8)
 }
 
@@ -89,6 +92,49 @@ pub fn font(bold: bool) -> Font {
             font::Weight::Normal
         },
         ..Font::DEFAULT
+    }
+}
+
+pub fn measure(value: &str, size: f32, bold: bool) -> Paragraph {
+    Paragraph::with_text(Text {
+        content: value,
+        bounds: Size::INFINITE,
+        size: size.into(),
+        font: font(bold),
+        line_height: Default::default(),
+        align_x: Default::default(),
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    })
+}
+
+pub fn elide(value: &str, size: f32, bold: bool, width: f32, detail: bool) -> String {
+    if value.is_empty() || width <= 0. {
+        return String::new();
+    }
+    let line = measure(value, size, bold);
+    if line.min_width() <= width {
+        return value.to_owned();
+    }
+    let space = width - measure("…", size, bold).min_width();
+    if space < 0. {
+        return String::new();
+    }
+    let mut end = line
+        .hit_test(Point::new(space, size / 2.))
+        .map_or(0, |hit| hit.cursor());
+    // 命中测试取最近的光标位置，可能落在右边界之外。
+    if end > 0 && measure(&value[..end], size, bold).min_width() > space {
+        end = value[..end]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
+    }
+    if detail && end == 0 {
+        String::new()
+    } else {
+        format!("{}…", &value[..end])
     }
 }
 
@@ -114,40 +160,111 @@ impl std::ops::Deref for Skin {
     }
 }
 impl Skin {
-    pub fn new(theme: Theme) -> Self {
-        Self(player_desktop::theme::Palette::new(theme, rgb))
+    pub fn caption_font(self, bold: bool) -> Font {
+        let mut f = font(bold);
+        if self.classic {
+            f.family = font::Family::Name(match self.theme {
+                Theme::Xp if cfg!(target_os = "windows") => "Tahoma",
+                Theme::Mac if cfg!(target_os = "macos") => "Helvetica Neue",
+                _ => "Noto Sans CJK SC",
+            });
+        }
+        f
     }
 
-    pub fn meter(self, volume: bool) -> slider::Style {
-        let rest = if self.theme == Theme::Dark {
-            color!(0x42464d)
-        } else if volume {
-            color!(0xcdcfd4)
+    pub fn panel(self) -> container::Style {
+        if self.classic {
+            let edge = if self.theme == Theme::Xp {
+                0x7f9db9
+            } else {
+                0xa5a5a5
+            };
+            container::background(Color::WHITE).border(border::width(1).color(rgb(edge)))
         } else {
-            color!(0xdadada)
-        };
-        slider::Style {
-            rail: slider::Rail {
-                backgrounds: (self.accent.into(), rest.into()),
-                width: 4.,
-                border: border::rounded(2),
-            },
-            handle: slider::Handle {
-                shape: if self.theme == Theme::Xp && !volume {
-                    slider::HandleShape::Rectangle {
-                        width: 10,
-                        border_radius: 2.into(),
-                    }
-                } else {
-                    slider::HandleShape::Circle {
-                        radius: if volume { 2. } else { 6. },
-                    }
-                },
-                background: self.accent.into(),
-                border_color: self.accent,
-                border_width: 0.,
-            },
+            container::Style::default()
         }
+    }
+
+    pub fn scroll_width(self) -> f32 {
+        match self.theme {
+            Theme::Xp => 16.,
+            Theme::Mac => 15.,
+            _ => 8.,
+        }
+    }
+
+    pub fn scroll_style(self, theme: &IcedTheme, status: scrollable::Status) -> scrollable::Style {
+        use scrollable::Status;
+        let mut style = scrollable::default(theme, status);
+        if matches!(
+            status,
+            Status::Active {
+                is_vertical_scrollbar_disabled: true,
+                ..
+            } | Status::Hovered {
+                is_vertical_scrollbar_disabled: true,
+                ..
+            } | Status::Dragged {
+                is_vertical_scrollbar_disabled: true,
+                ..
+            }
+        ) {
+            return style;
+        }
+        let hover = matches!(
+            status,
+            Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            } | Status::Dragged {
+                is_vertical_scrollbar_dragged: true,
+                ..
+            }
+        );
+        let rail = &mut style.vertical_rail;
+        let gradient = |a, b, c| {
+            Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                .add_stop(0., rgb(a))
+                .add_stop(0.35, rgb(b))
+                .add_stop(1., rgb(c))
+                .into()
+        };
+        match self.theme {
+            Theme::Mac => {
+                rail.background = Some(gradient(0xd6d6d6, 0xf6f6f6, 0xffffff));
+                rail.scroller.background = if hover {
+                    gradient(0x7db3f0, 0xcbe3fb, 0x4c8cdb)
+                } else {
+                    gradient(0x6ba5e8, 0xb9d8f8, 0x3e7fd0)
+                };
+                rail.scroller.border = border::rounded(6).width(1).color(color!(0x3767a8));
+            }
+            Theme::Xp => {
+                rail.background = Some(color!(0xf7f7f2).into());
+                rail.scroller.background = if hover {
+                    gradient(0xe4ecfe, 0xd5e2fd, 0xc3d5f9)
+                } else {
+                    gradient(0xd2defc, 0xc1d3fb, 0xadc3f4)
+                };
+                rail.scroller.border = border::rounded(2).width(1).color(color!(0x9ab0e8));
+            }
+            _ => {
+                rail.background = None;
+                rail.scroller.border = border::rounded(3);
+                rail.scroller.background = rgb(match (self.theme, hover) {
+                    (Theme::Dark, false) => 0x454a52,
+                    (Theme::Dark, true) => 0x636973,
+                    (_, false) => 0xcdd1d7,
+                    (_, true) => 0xa9afb8,
+                })
+                .into();
+            }
+        }
+        style
+    }
+
+    pub fn new(theme: Theme) -> Self {
+        Self(player_desktop::theme::Palette::new(theme, rgb))
     }
 }
 

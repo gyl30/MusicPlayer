@@ -5,7 +5,7 @@ use slint::{
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
-            event::{ElementState, MouseButton, WindowEvent},
+            event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
             window::{CursorIcon, ResizeDirection},
         },
     },
@@ -92,8 +92,15 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
     });
     let weak = ui.as_weak();
     let mut direction = None;
+    let mut wheel = player_desktop::transport::Wheel::default();
     ui.window().on_winit_window_event(move |window, event| {
         match event {
+            WindowEvent::MouseWheel {
+                delta: MouseScrollDelta::LineDelta(_, y),
+                ..
+            } if !wheel.accept(*y) => {
+                return EventResult::PreventDefault;
+            }
             WindowEvent::DroppedFile(path) => {
                 view.borrow().open_source(&player);
                 player.send(Command::Import(vec![path.clone()]));

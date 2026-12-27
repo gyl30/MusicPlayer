@@ -85,13 +85,13 @@ Rust 的 Branch.tracks 与 Snapshot.tracks 现使用 TrackList，即 `Arc<[Arc<T
 
 ## 历史修复对照
 
-从基线的 261 个提交按标题 `修复|修正|fix|避免|解决|不再|丢失|防止` 检索非合并提交，
-得到 90 条候选，另补双语歌词提交。下表按行为归组，混合提交只标相关部分。
+从 `faf50b9` 及其之前的 262 个提交按标题 `修复|修正|fix|避免|解决|不再|丢失|防止` 检索非合并提交，
+得到 91 条候选，另补双语歌词提交。下表按行为归组，混合提交只标相关部分。
 同类 Rust 属性不自动覆盖 Qt 实现。固定用例、构建验收和缺口单列。标题检索不能保证找全历史缺陷。
 
 | 相关提交 | 可重复验证的性质或剩余缺口 |
 | --- | --- |
-| 136df90 ad597e0 7613db5 434bcee b0cb421 | Rust `shuffle_has_history_and_complete_rounds`、`neighbors_after_removal`。Qt `remove_song` 枚举批量与逐次删除，另有 `shuffle_new_round`、`mode_boundaries` 固定用例。 |
+| faf50b9 136df90 ad597e0 7613db5 434bcee b0cb421 | Rust `shuffle_has_history_and_complete_rounds`、`neighbors_after_removal`。Qt `remove_song` 枚举批量与逐次删除，另有 `shuffle_new_round`、`mode_boundaries` 固定用例。 |
 | 959ab48 237af20 878754b | Rust `atomic_transfer_and_last_list` 验证重复导入、移动失败回滚、末个歌单保留，`playlist_and_session_trace` 对照独立模型。Qt `storage_atomicity`、`transfer_failure` 为场景测试。综合修复中的解码及迁移仍缺生成式验证。 |
 | 3fdbaa1 d5c95e1 612c550 c561769 f0d9484 8dfbc33 | `restored_state_stays_in_range`、`playlist_and_session_trace` 检查恢复边界与静音记忆，Qt `low_volume_audible` 检查采样峰值。定时保存和异常退出仅有部分场景验证。 |
 | f282ac3 25e89fc 2df3449 | Rust `stable_timeline`、Qt `lyrics_time_properties` 检查偏移、同刻顺序、行内时间标签和精度。Qt 共 2,800 组。 |
@@ -105,6 +105,22 @@ Rust 的 Branch.tracks 与 Snapshot.tracks 现使用 TrackList，即 `Arc<[Arc<T
 | d98c211 a217184 4da48e3 b3e6eae 6ddcf82 72d2562 601c0b4 | 旧窗口、管理页、封面、状态栏及频谱行为，尚无逐项等价的现行属性测试。 |
 | c5ba219 c23c956 38b5b9e | 测试对象定位和测试流程修复，随现行测试回归，缺少独立属性。 |
 | 6d4a94b a696d79 ae02a21 0500041 84dede9 baa47bc aa31962 131c781 9fd6ddf d2813de | 构建、打包和 CI。仅在 Linux 验证构建和安装，其他平台需要相应运行环境。 |
+
+## 相邻场景回归
+
+下列场景是在 `faf50b9` 和后续界面改动上补测的，和前面的性能基线分开记录。
+测试使用临时数据库、静音文件和独立窗口。历史提交与场景不是一一等价的，尤其是旧管理页、频谱和各平台安装器。
+
+| 原行为 | 改变的条件 | 观察结果与检查入口 |
+| --- | --- | --- |
+| 从歌单移除 | 确认前由第二个连接删除源歌单，再等播放器切到音乐库 | 六个 Rust 界面原先都会少一首曲目。现在 `check_ui_interaction.py` 的 `stale` 检查曲库和备份歌单各保留两首，`remove` 检查正常确认仍有效。 |
+| 选区随列表更新 | 先删除来源，再在 GTK4 中按 Delete | `switch` 检查失效选区不会触发音乐库删除。切歌单独更新可见行的播放样式，`list` 检查自然切歌时选区和位置。 |
+| 移动和排序 | 浏览的歌单与编辑目标不同，目标已含重复歌曲或插入点已失效 | `playlist_and_session_trace` 逐步比较三个分支，`bulk_move_preserves_existing_entries_and_rolls_back_stale_destinations` 验证失败回滚。 |
+| 移除播放曲 | 先重排、再移除，或移除后切换播放模式 | `removing_after_a_reorder_uses_the_latest_neighbors` 和 `changing_mode_preserves_removed_track_neighbors` 核对下一首。 |
+| 恢复播放 | 分别删除播放来源、浏览中的歌单、音乐库曲目 | `reloading_and_restoring_agree_after_another_window_deletes_a_playlist` 比较运行中刷新与重开结果。只删除浏览目标时保留有效队列。 |
+| 搜索和分组 | 折叠后输入空格、全选替换、希腊词尾和土耳其语大小写、空标签与同名标签共存 | 窗口 `list`、`searches_match_qt_simple_case_folding_in_both_views` 和 `missing_and_literal_unknown_tags_share_one_collapsible_group` 对照可见结果。 |
+| 歌词、标签和封面 | UTF-8 尾部被截断、同刻双语行、多个同名不同格式封面 | `external_lyrics_keep_complete_characters_and_tied_lines`、`id3v1_decodes_utf8_and_truncated_utf8_without_damaging_latin1`、`folder_covers_follow_name_then_filename_order` 核对实际读取结果。旧曲库中已保存的错误标签需要重新读取。 |
+| 短时提示 | 在提示过期前后分别再次触发 | `notice` 检查旧计时器不会提前关闭新提示，最终仍自动消失。 |
 
 ## 本地复验
 
@@ -122,6 +138,7 @@ ctest --test-dir build -E '^large_playlist_ui$' -j5 --output-on-failure
 python3 tests/check_rust_ui.py
 python3 tests/check_rust_ui.py --playback
 python3 tests/check_ui_layout.py --qt build/MusicPlayer --lyrics
+python3 tests/check_ui_interaction.py --qt build/MusicPlayer
 for ui in qt egui gpui gtk4 iced slint tauri
 do
     python3 tests/fuzz_ui.py --qt build/MusicPlayer --ui "$ui" --seed 29041 --steps 36

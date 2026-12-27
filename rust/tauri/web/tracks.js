@@ -1,15 +1,18 @@
 "use strict";
-const list = $("tracks");
+const list = $("tracks"), panel = $("panel");
 const selected = new Set(), expanded = new Set(), collapsed = new Set(), searchClosed = new Set();
-let tree = [], tracks = [], rows = [], source = null, anchor = null, drag, searchTimer, lastList;
+let tree = [], tracks = [], rows = [], source = null, anchor = null, cursor = null, drag, searchTimer, lastList;
 const ids = () => rows.filter(r => r.list === source && r.track && selected.has(r.track.id)).map(r => r.track.id);
 const selectedRow = row => row.list === source && selected.has(row.track?.id);
 
+const isPlaying = row => row.track && row.track.id === state.current?.id && (row.list === null || row.list === state.playing_list);
+
 function rebuild() {
+  const oldCursor = rows[cursor]?.track?.id, oldAnchor = rows[anchor]?.track?.id;
   rows = [];
   function branch(list, name, songs, total, open) {
     rows.push({ list, name, total, open, expandable: songs.length > 0 });
-    if (open) for (const track of songs) rows.push({ list, track });
+    if (open) songs.forEach((track, i) => rows.push({ list, track, striped: i % 2 === 1 }));
   }
   if (state.playlist !== null) {
     for (const b of tree) {
@@ -17,7 +20,7 @@ function rebuild() {
       branch(b.id, b.name, b.tracks, b.total, state.query ? !searchClosed.has(b.id) : expanded.has(b.id));
     }
   } else if (state.grouping === "None") {
-    rows = tracks.map(track => ({ list: null, track }));
+    rows = tracks.map((track, i) => ({ list: null, track, striped: i % 2 === 1 }));
   } else {
     const groups = new Map();
     for (const t of tracks) {
@@ -27,9 +30,17 @@ function rebuild() {
     }
     for (const [name, songs] of groups) branch(null, name, songs, songs.length, !collapsed.has(name));
   }
-  const visible = new Set(ids());
-  for (const id of selected) if (!visible.has(id)) selected.delete(id);
-  anchor = null;
+  if (!state.query) {
+    const visible = new Set(ids());
+    for (const id of selected) if (!visible.has(id)) selected.delete(id);
+  }
+  const restore = id => {
+    if (!selected.has(id)) return null;
+    const i = rows.findIndex(r => r.list === source && r.track?.id === id);
+    return i < 0 ? null : i;
+  };
+  cursor = restore(oldCursor) ?? restore(selected.values().next().value);
+  anchor = restore(oldAnchor) ?? cursor;
   drag = null;
   renderList();
 }
@@ -42,7 +53,36 @@ function toggle(row) {
   rebuild();
 }
 
-function rowHeight() { return list.offsetWidth < 460 ? 34 : 40; }
+function rowHeight() { return panel.offsetWidth < 460 ? 34 : 40; }
+
+const scrollbar = $("scrollbar");
+const scrollPosition = $("scroll-position");
+scrollPosition.oninput = () => { list.scrollTop = scrollPosition.valueAsNumber; };
+scrollPosition.onkeydown = event => {
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  event.preventDefault();
+  list.scrollTop += event.key === "ArrowUp" ? -rowHeight() : rowHeight();
+};
+$("scroll-up").onclick = () => { list.scrollTop -= rowHeight(); };
+$("scroll-down").onclick = () => { list.scrollTop += rowHeight(); };
+scrollbar.onwheel = event => {
+  event.preventDefault();
+  list.scrollTop += wheelDelta(event, rowHeight());
+};
+
+function updateScrollbar(rowSize) {
+  const total = rows.length * rowSize;
+  const height = list.clientHeight;
+  scrollbar.hidden = total <= height;
+  list.classList.toggle("scrollable", !scrollbar.hidden);
+  if (scrollbar.hidden) return;
+  scrollPosition.max = total - height;
+  scrollPosition.value = list.scrollTop;
+  const length = $("rail").clientHeight;
+  scrollPosition.style.width = length + "px";
+  const page = Math.floor(height / rowSize);
+  scrollPosition.style.setProperty("--thumb", Math.round(length * page / rows.length) - 2 + "px");
+}
 
 function updateHint(height) {
   const hint = $("hint");
@@ -64,7 +104,8 @@ function renderList() {
   if (!state) return;
   const height = rowHeight();
   updateHint(height);
-  const columns = list.offsetWidth >= 800;
+  updateScrollbar(height);
+  const columns = panel.offsetWidth >= 800;
   list.classList.toggle("columns", columns);
   list.style.setProperty("--row-height", height + "px");
   const first = Math.max(0, Math.floor(list.scrollTop / height) - 5);
@@ -92,15 +133,19 @@ function renderList() {
     } else {
       const track = row.track;
       el.className = "row";
-      el.classList.toggle("even", i % 2 === 0);
-      el.classList.toggle("active", state.current?.id === track.id && (row.list === null || row.list === state.playing_list));
+      el.classList.toggle("striped", row.striped);
+      el.classList.toggle("active", isPlaying(row));
       el.classList.toggle("child", row.list !== null || state.grouping !== "None");
       el.setAttribute("aria-selected", selectedRow(row));
       el.title = track.path;
-      el.append(element("span", track.title));
-      if (row.list !== null || state.grouping !== "Artist") el.append(element("span", track.artist));
-      if (columns && (row.list !== null || state.grouping !== "Album")) el.append(element("span", track.album));
-      el.append(element("time", track.duration_ms ? clock(track.duration_ms) : "--:--"));
+      const fields = element("div");
+      fields.className = "fields";
+      fields.append(element("span", track.title));
+      const details = element("div");
+      if (row.list !== null || state.grouping !== "Artist") details.append(element("span", track.artist));
+      if (columns && (row.list !== null || state.grouping !== "Album")) details.append(element("span", track.album));
+      fields.append(details);
+      el.append(fields, element("time", track.duration_ms ? clock(track.duration_ms) : "--:--"));
     }
     fragment.append(el);
   }
@@ -116,24 +161,48 @@ function updateTracks(previous, frame) {
   if (!library) lastList = state.playlist;
   if (!state.query) searchClosed.clear();
   if (previous?.grouping !== state.grouping) collapsed.clear();
-  if (!previous || (previous.playlist === null) !== library || previous.query !== state.query) {
+  const reset = !previous || (previous.playlist !== state.playlist && source !== state.playlist);
+  if (reset) {
     selected.clear();
     source = state.playlist;
-    list.scrollTop = 0;
+    anchor = cursor = null;
   }
+  const filterChanged = previous?.query !== state.query;
+  if (reset || filterChanged) list.scrollTop = 0;
   const changedSong = previous?.current?.id !== state.current?.id || previous?.playing_list !== state.playing_list;
+  let opened = false;
   if (changedSong && state.current && state.playing_list !== null) {
+    opened = !library && (state.query ? searchClosed.has(state.playing_list) : !expanded.has(state.playing_list));
     expanded.add(state.playing_list);
     searchClosed.delete(state.playing_list);
   }
-  if (changedSong || frame.tree_changed || frame.tracks_changed || previous?.grouping !== state.grouping ||
-      previous?.playlist !== state.playlist || previous?.query !== state.query) {
+  if (reset || filterChanged || opened || (library ? frame.tracks_changed : frame.tree_changed) || previous.grouping !== state.grouping) {
     rebuild();
-  } else if (frame.icons) renderList();
+  } else if (frame.icons) {
+    renderList();
+  } else if (changedSong) {
+    for (const el of list.querySelectorAll(".row[data-index]")) {
+      el.classList.toggle("active", isPlaying(rows[el.dataset.index]));
+    }
+  }
+  if (changedSong && !library && state.manual_step && state.playing_list !== null) {
+    const index = rows.findIndex(isPlaying);
+    if (index >= 0) {
+      select(index, {});
+      reveal(index);
+    }
+  }
+}
+
+function reveal(index) {
+  const top = index * rowHeight();
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (top + rowHeight() > list.scrollTop + list.clientHeight) list.scrollTop = top + rowHeight() - list.clientHeight;
 }
 
 function select(index, event) {
   const row = rows[index];
+  cursor = index;
   const extend = event.ctrlKey || event.metaKey;
   if (source !== row.list || !row.track) {
     selected.clear();
@@ -193,7 +262,7 @@ list.onpointerup = event => {
     const row = rows[index];
     const next = rows[index + Number(target.classList.contains("drop-after"))];
     const before = row.track && next?.list === row.list ? next.track?.id ?? null : null;
-    if (source !== row.list || !selected.has(before)) send({ MoveTo: [row.list, ids(), before] });
+    if (source !== row.list || !selected.has(before)) send({ MoveTo: { from: source, to: row.list, ids: ids(), before } });
   }
   list.onpointercancel();
 };
@@ -217,26 +286,26 @@ function imports(listId) {
   return ["添加文件…", "添加文件夹…"].map((label, i) => {
     const pick = playlist => () => invoke("pick", { folder: i === 1, playlist }).catch(showError);
     if (listId === undefined && state.playlist !== null && state.playlists.length > 1) {
-      return [label + "  ›", state.playlists.map(p => [(p.id === state.playlist ? "✓  " : "") + p.name, pick(p.id)])];
+      return [label, state.playlists.map(p => [(p.id === state.playlist ? "✓  " : "") + p.name, pick(p.id)])];
     }
     return [label, pick(listId ?? state.playlist)];
   });
 }
-function remove() {
-  if (!selected.size) return;
-  const selection = ids();
-  ask("从" + (source === null ? "音乐库及所有歌单" : "歌单") + "移除所选歌曲？本地文件会保留。", null, () => send({ Remove: selection }));
+function remove(from = source, selection = ids()) {
+  if (!selection.length) return;
+  const question = from === null ? `从音乐库和所有歌单移除 ${selection.length} 首歌曲？本地文件会保留。` :
+    `从歌单移除 ${selection.length} 首歌曲？`;
+  ask(question, null, () => send({ Remove: [from, selection] }));
 }
 function contextMenu(row) {
   const entries = [];
   if (row?.track) {
     const targets = state.playlists.filter(p => p.id !== row.list);
     const selection = ids();
-    if (targets.length) {
-      entries.push(["添加到歌单  ›", targets.map(p => [p.name, () => send({ AddTo: [p.id, selection] })])]);
-      if (row.list !== null) entries.push(["移动到歌单  ›", targets.map(p => [p.name, () => send({ MoveTo: [p.id, selection, null] })])]);
-    }
-    entries.push([row.list === null ? "从音乐库删除" : "从歌单移除", remove]);
+    entries.push(["添加到歌单", targets.map(p => [p.name, () => send({ AddTo: [p.id, selection] })])]);
+    if (row.list !== null) entries.push(["移动到歌单", targets.map(p => [p.name, () => send({ MoveTo: { from: row.list, to: p.id, ids: selection, before: null } })])]);
+    if (row.list !== null) entries.push(null);
+    entries.push([row.list === null ? "从音乐库删除" : "从歌单移除", () => remove(row.list, selection)]);
     if (row.list !== null) {
       entries.push(["重新读取歌曲信息", () => send({ Rescan: selection })]);
       if (!state.query) {
@@ -245,18 +314,19 @@ function contextMenu(row) {
         const rest = songs.filter(t => !selected.has(t.id));
         for (const [text, index] of [["上移", first - 1], ["下移", first + 1]]) {
           entries.push([text, index < 0 || index > rest.length ? null :
-            () => send({ MoveTo: [row.list, selection, rest[index]?.id ?? null] })]);
+            () => send({ MoveTo: { from: row.list, to: row.list, ids: selection, before: rest[index]?.id ?? null } })]);
         }
       }
       return entries;
     }
+    entries.push(null);
   } else if (row?.list != null) {
-    entries.push(...imports(row.list), ["排序歌单", () => send("Sort")],
+    entries.push(...imports(row.list), ["排序歌单", () => send({ Sort: row.list })], null,
       ["重命名", () => ask("重命名歌单", row.name, name => send({ Rename: [row.list, name] }))],
-      ["删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？音乐库中的歌曲会保留。", null, () => send({ Delete: row.list }))]);
+      [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？音乐库中的歌曲会保留。", null, () => send({ Delete: row.list }))], null);
   }
   if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "", name => send({ Create: name }))]);
-  else entries.push(["分组方式  ›", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
+  else entries.push(["分组方式", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
     ["重新读取歌曲信息", () => send("RescanLibrary")]);
   entries.push(["清理失效文件", () => ask("确认清理失效文件？", null, () => send("Cleanup"))]);
   return entries;
@@ -266,6 +336,7 @@ list.oncontextmenu = event => {
   const el = event.target.closest("[data-index]");
   const row = el && rows[el.dataset.index];
   if (row && !selectedRow(row)) select(Number(el.dataset.index), {});
+  menu.classList.add("context");
   popup(contextMenu(row), event.clientX, event.clientY);
 };
 
@@ -298,14 +369,18 @@ $("add").onclick = () => dropdown($("add"), imports());
 $("hint").querySelector("button").onclick = () => state.query ? searchOpen(false) : $("add").click();
 
 document.onkeydown = event => {
+  document.body.classList.remove("pointer");
   if (!state || event.isComposing || $("prompt").open) return;
   const ctrl = event.ctrlKey || event.metaKey;
   if (!menu.hidden) {
-    if (event.key === "Escape") {
-      menu.hidden = true;
-      menuTrigger?.focus();
-    }
-    else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+    if (event.key === "Escape" || (event.key === "ArrowLeft" && menuBack)) {
+      (menuBack || closeMenu)();
+    } else if (event.key === "ArrowRight" && event.target.matches("[aria-haspopup]")) {
+      event.target.click();
+    } else if (event.key === "Home" || event.key === "End") {
+      const buttons = menu.querySelectorAll("button:enabled");
+      buttons[event.key === "End" ? buttons.length - 1 : Number(!!menuBack)]?.focus();
+    } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
       const buttons = [...menu.querySelectorAll("button:enabled")];
       const i = buttons.indexOf(document.activeElement);
       buttons[(i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
@@ -317,14 +392,20 @@ document.onkeydown = event => {
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete") remove();
   else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && rows.length) {
+    if (!lyrics.hidden && innerWidth < 700) return;
     const delta = event.key === "ArrowDown" ? 1 : -1;
-    const next = anchor === null ? 0 : Math.max(0, Math.min(rows.length - 1, anchor + delta));
+    let next = cursor === null ? 0 : cursor + delta;
+    while (rows[next] && !rows[next].track) next += delta;
+    if (!rows[next] || (event.shiftKey && cursor !== null && rows[next].list !== source)) {
+      event.preventDefault();
+      return;
+    }
     select(next, event);
     list.focus();
-    if (next * rowHeight() < list.scrollTop) list.scrollTop = next * rowHeight();
-    if ((next + 1) * rowHeight() > list.scrollTop + list.clientHeight) list.scrollTop = (next + 1) * rowHeight() - list.clientHeight;
-  } else if (event.key === "Enter" && anchor !== null && !event.target.matches("button")) activate(rows[anchor]);
+    reveal(next);
+  } else if (event.key === "Enter" && cursor !== null && !event.target.matches("button")) activate(rows[cursor]);
   else if (ctrl && event.key.toLowerCase() === "a") {
+    selected.clear();
     for (const row of rows) if (row.track && row.list === source) selected.add(row.track.id);
     renderList();
   } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {

@@ -94,6 +94,22 @@ mod tests {
 
     proptest::proptest! {
         #[test]
+        fn repeated_timestamps_keep_bilingual_order(
+            minute in 0u64..=60_000,
+            second in 0u64..60,
+            hundredth in 0u64..100,
+            offset in -3000i64..=3000,
+        ) {
+            let dot = format!("[{minute}:{second:02}.{hundredth:02}]");
+            let colon = format!("[{minute}:{second:02}:{hundredth:02}0]");
+            let text = format!("{dot}{colon}原{dot}文\r\n{colon}{dot}译文\n[OFFSET:{offset:+}]");
+            let ms = (minute * 60_000 + second * 1000 + hundredth * 10).saturating_add_signed(-offset);
+            let lines = parse(&text);
+            let actual = lines.iter().map(|l| (l.ms, l.text.as_str())).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(actual, [(ms,"原文"),(ms,"原文"),(ms,"译文"),(ms,"译文")]);
+        }
+
+        #[test]
         fn stable_timeline(
             stamps in proptest::collection::vec(0u32..=9999, 1..40),
             offset in -3000i64..=3000,

@@ -46,17 +46,24 @@ pub fn configure_fonts(ctx: &Context) {
             fonts.font_data.insert(name.clone(), data.into());
             families.push(name);
         }
-        families.extend_from_slice(&fallback);
-        fonts.families.insert(font(14., bold).family, families);
+        for classic in [false, true] {
+            let mut order = families.clone();
+            if classic {
+                order.reverse();
+            }
+            order.extend_from_slice(&fallback);
+            fonts.families.insert(family(classic, bold), order);
+        }
     }
     ctx.set_fonts(fonts);
 }
 
-pub fn font(size: f32, bold: bool) -> FontId {
-    if bold {
-        FontId::new(size, egui::FontFamily::Name("bold".into()))
-    } else {
-        FontId::proportional(size)
+fn family(classic: bool, bold: bool) -> egui::FontFamily {
+    match (classic, bold) {
+        (false, false) => egui::FontFamily::Proportional,
+        (false, true) => egui::FontFamily::Name("bold".into()),
+        (true, false) => egui::FontFamily::Name("classic".into()),
+        (true, true) => egui::FontFamily::Name("classic-bold".into()),
     }
 }
 
@@ -78,6 +85,10 @@ impl std::ops::Deref for Skin {
 impl Skin {
     pub fn new(theme: Theme) -> Self {
         Self(player_desktop::theme::Palette::new(theme, rgb))
+    }
+
+    pub fn font(self, size: f32, bold: bool) -> FontId {
+        FontId::new(size, family(self.classic, bold))
     }
 
     pub fn apply(self, ctx: &Context) {
@@ -117,6 +128,169 @@ impl Skin {
         }
     }
 
+    pub fn panel(self, ui: &Ui) -> Rect {
+        let bounds = ui.max_rect();
+        if !self.classic {
+            return bounds;
+        }
+        let edge = if self.theme == Theme::Xp {
+            0x7f9db9
+        } else {
+            0xa5a5a5
+        };
+        ui.painter().rect(
+            bounds,
+            0,
+            Color32::WHITE,
+            (1., rgb(edge)),
+            egui::StrokeKind::Inside,
+        );
+        bounds.shrink(1.)
+    }
+
+    pub fn scroll_style(self, ui: &mut Ui) {
+        let (width, radius, track, handle, hover) = match self.theme {
+            Theme::Xp => (16., 2, 0xf7f7f2, 0xc1d3fb, 0xd5e2fd),
+            Theme::Mac => (15., 6, 0xf6f6f6, 0x6faaec, 0x82b7f1),
+            Theme::Dark => (8., 3, 0x141518, 0x454a52, 0x636973),
+            Theme::Light => (8., 3, 0xfbfbfc, 0xcdd1d7, 0xa9afb8),
+        };
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.floating = false;
+        scroll.fade.strength = 0.;
+        scroll.foreground_color = false;
+        scroll.bar_width = width - 2.;
+        scroll.bar_inner_margin = 1.;
+        scroll.bar_outer_margin = 1.;
+        scroll.handle_min_length = if self.classic { 28. } else { 36. };
+        let visuals = ui.visuals_mut();
+        visuals.extreme_bg_color = rgb(track);
+        for (state, color) in [
+            (&mut visuals.widgets.inactive, handle),
+            (&mut visuals.widgets.hovered, hover),
+            (&mut visuals.widgets.active, hover),
+        ] {
+            state.bg_fill = rgb(color);
+            state.corner_radius = egui::CornerRadius::same(radius);
+        }
+    }
+
+    pub fn scroll_track(self, bounds: Rect) -> Rect {
+        match self.theme {
+            Theme::Xp if bounds.height() >= 64. => bounds.shrink2(vec2(0., 16.)),
+            Theme::Mac if bounds.height() >= 64. => bounds.with_max_y(bounds.bottom() - 34.),
+            _ => bounds,
+        }
+    }
+
+    pub fn classic_scrollbar(
+        self,
+        ui: &Ui,
+        bounds: Rect,
+        body: &mut egui::scroll_area::ScrollAreaOutput<()>,
+        step: f32,
+    ) {
+        let limit = body.content_size.y - body.inner_rect.height();
+        let track = self.scroll_track(bounds);
+        if limit <= 0. || track == bounds {
+            return;
+        }
+        let mac = self.theme == Theme::Mac;
+        let width = if mac { 15. } else { 16. };
+        let rail = track.with_min_x(bounds.right() - width);
+        let len = (rail.height() * body.inner_rect.height() / body.content_size.y).max(28.);
+        let top = rail.top() + body.state.offset.y / limit * (rail.height() - len);
+        let handle = area(rail.left() + 1., top, width - 2., len);
+        if mac {
+            ramp(
+                ui,
+                rail,
+                true,
+                &[
+                    (0., rgb(0xd6d6d6)),
+                    (0.3, rgb(0xf6f6f6)),
+                    (1., Color32::WHITE),
+                ],
+            );
+        }
+        let hover = ui.rect_contains_pointer(handle);
+        let edge = if mac { rgb(0x3767a8) } else { rgb(0x9ab0e8) };
+        let radius = if mac { 6 } else { 2 };
+        ui.painter()
+            .rect_filled(handle, radius, rgb(if mac { 0x6faaec } else { 0xc1d3fb }));
+        let inner = handle.shrink2(vec2(1., radius as f32));
+        if mac {
+            ramp(
+                ui,
+                inner,
+                true,
+                &[
+                    (0., rgb(0x6ba5e8)),
+                    (0.3, rgb(0xb9d8f8)),
+                    (0.55, rgb(0x6faaec)),
+                    (1., rgb(0x3e7fd0)),
+                ],
+            );
+        } else {
+            ramp(
+                ui,
+                inner,
+                true,
+                &[
+                    (0., rgb(0xd2defc)),
+                    (0.5, rgb(0xc1d3fb)),
+                    (1., rgb(0xadc3f4)),
+                ],
+            );
+        }
+        if hover {
+            ui.painter()
+                .rect_filled(handle, radius, Color32::from_white_alpha(42));
+        }
+        ui.painter()
+            .rect_stroke(handle, radius, (1., edge), egui::StrokeKind::Inside);
+        let size = if mac { 17. } else { 16. };
+        let up = if mac { rail.bottom() } else { bounds.top() };
+        for (name, y, delta) in [
+            ("scroll-up", up, -step),
+            ("scroll-down", bounds.bottom() - size, step),
+        ] {
+            let rect = area(rail.left(), y, width, size);
+            let hit = ui.interact(rect, body.id.with(name), Sense::click_and_drag());
+            let (from, to, border) = if mac {
+                (0xffffff, 0xd9d9d9, 0xb0b0b0)
+            } else {
+                (0xd2defc, 0xadc3f4, 0x9ab0e8)
+            };
+            ramp(ui, rect, true, &[(0., rgb(from)), (1., rgb(to))]);
+            if hit.hovered() {
+                ui.painter()
+                    .rect_filled(rect, 0, Color32::from_white_alpha(48));
+            }
+            ui.painter().rect_stroke(
+                rect,
+                if mac { 0 } else { 2 },
+                (1., rgb(border)),
+                egui::StrokeKind::Inside,
+            );
+            self.icon(ui, name, rect.center(), 9);
+            self.focus(
+                ui,
+                &hit,
+                if delta < 0. {
+                    "向上滚动"
+                } else {
+                    "向下滚动"
+                },
+            );
+            if hit.clicked() {
+                body.state.offset.y = (body.state.offset.y + delta).clamp(0., limit);
+                body.state.store(ui.ctx(), body.id);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
     pub fn focus(self, ui: &Ui, response: &egui::Response, name: &str) {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), name)
@@ -140,6 +314,7 @@ impl Skin {
         size: u32,
     ) -> egui::Response {
         self.button_with_id(ui, name, name, hint, center, size)
+            .on_hover_text(hint)
     }
 
     pub fn button_with_id(
@@ -154,7 +329,6 @@ impl Skin {
         let rect = Rect::from_center_size(center, Vec2::splat((size as f32 + 10.).max(24.)));
         let response = ui
             .interact(rect, ui.id().with(id), Sense::click())
-            .on_hover_text(hint)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.hovered() {
             ui.painter()
@@ -180,32 +354,32 @@ pub fn area(x: f32, y: f32, width: f32, height: f32) -> Rect {
 }
 
 pub fn gradient(ui: &Ui, r: Rect, top: Color32, bottom: Color32) {
+    ramp(ui, r, false, &[(0., top), (1., bottom)]);
+}
+
+pub fn ramp(ui: &Ui, r: Rect, horizontal: bool, stops: &[(f32, Color32)]) {
     let mut mesh = egui::Mesh::default();
-    for (pos, color) in [
-        (r.left_top(), top),
-        (r.right_top(), top),
-        (r.right_bottom(), bottom),
-        (r.left_bottom(), bottom),
-    ] {
-        mesh.colored_vertex(pos, color);
+    for &(at, color) in stops {
+        let (a, b) = if horizontal {
+            let x = r.left() + at * r.width();
+            (pos2(x, r.top()), pos2(x, r.bottom()))
+        } else {
+            let y = r.top() + at * r.height();
+            (pos2(r.left(), y), pos2(r.right(), y))
+        };
+        let i = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, color);
+        mesh.colored_vertex(b, color);
+        if i > 0 {
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i, i - 1, i + 1);
+        }
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(2, 3, 0);
     ui.painter().add(mesh);
 }
 
-pub fn label(
-    ui: &Ui,
-    pos: Pos2,
-    align: Align2,
-    text: &str,
-    size: f32,
-    color: Color32,
-    bold: bool,
-) -> Rect {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font(size, bold), color);
+pub fn label(ui: &Ui, pos: Pos2, align: Align2, text: &str, font: FontId, color: Color32) -> Rect {
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let rect = align.anchor_size(pos, galley.size());
     ui.painter().galley(rect.min, galley, color);
     rect

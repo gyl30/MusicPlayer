@@ -21,27 +21,50 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     })
 }
 
+impl Grouping {
+    fn unknown_name(self) -> &'static str {
+        match self {
+            Self::Artist => "未知歌手",
+            Self::Album => "未知专辑",
+            Self::None => "",
+        }
+    }
+
+    /// 排序和分组共用显示名，保留原始标签供搜索使用。
+    pub fn group_name(self, track: &Track) -> &str {
+        let tag = match self {
+            Self::Artist => track.artist.trim(),
+            Self::Album => track.album.trim(),
+            Self::None => return "",
+        };
+        if tag.is_empty() {
+            self.unknown_name()
+        } else {
+            tag
+        }
+    }
+}
+
 /// 与 Qt 的中文 QCollator 一致，忽略大小写，按数值比较歌名中的数字。
 fn sort_tracks(tracks: &mut [Track], grouping: Grouping) {
     let mut options = CollatorOptions::default();
     options.strength = Some(Strength::Secondary);
     let collator =
         Collator::try_new(locale!("zh-u-kn").into(), options).expect("缺少内置中文排序数据");
-    let compare_group = |left: &str, right: &str| {
-        left.is_empty()
-            .cmp(&right.is_empty())
-            .then_with(|| collator.compare(left, right))
-            .then_with(|| left.cmp(right))
-    };
+    let unknown = grouping.unknown_name();
     tracks.sort_by(|a, b| {
-        match grouping {
-            Grouping::Artist => compare_group(&a.artist, &b.artist),
-            Grouping::Album => compare_group(&a.album, &b.album),
-            Grouping::None => std::cmp::Ordering::Equal,
+        let left = grouping.group_name(a);
+        let right = grouping.group_name(b);
+        if left != right {
+            return (left == unknown)
+                .cmp(&(right == unknown))
+                .then_with(|| collator.compare(left, right))
+                .then_with(|| left.cmp(right));
         }
-        .then_with(|| collator.compare(&a.title, &b.title))
-        .then_with(|| collator.compare(&a.artist, &b.artist))
-        .then_with(|| collator.compare(a.file_name(), b.file_name()))
+        collator
+            .compare(&a.title, &b.title)
+            .then_with(|| collator.compare(&a.artist, &b.artist))
+            .then_with(|| collator.compare(a.file_name(), b.file_name()))
     });
 }
 
@@ -315,4 +338,85 @@ fn natural_song_order_uses_artist_to_break_ties() {
         });
     sort_tracks(&mut songs, Grouping::None);
     assert_eq!(songs.map(|t| t.artist), ["Beta", "Zed", "甲"]);
+}
+
+#[test]
+fn missing_and_literal_unknown_tags_sort_together_at_the_end() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let songs = [
+        ("1", "", ""),
+        ("2", "未知歌手", "未知专辑"),
+        ("3", "张", "张"),
+    ]
+    .map(|(title, artist, album)| Track {
+        path: format!("{title}.wav"),
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        ..Default::default()
+    });
+    db.import(None, &songs)?;
+    for grouping in [Grouping::Artist, Grouping::Album] {
+        let tracks = db.tracks(None, grouping)?;
+        assert_eq!(
+            tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["3", "1", "2"]
+        );
+        assert_eq!(tracks[1].artist, "");
+        assert_eq!(tracks[2].artist, "未知歌手");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn bulk_move_preserves_existing_entries_and_rolls_back_stale_destinations(
+            overlap in prop::collection::vec(any::<bool>(), 1..12)
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut db = Library::open(dir.path()).unwrap();
+            let from = db.playlists().unwrap()[0].id;
+            let to = db.create("通勤").unwrap();
+            let songs: Vec<_> = (0..=overlap.len()).map(|i| Track {
+                path: format!("{i}.wav"), ..Default::default()
+            }).collect();
+            db.import(Some(from), &songs).unwrap();
+            let ids = |db: &Library, list| db.tracks(Some(list), Grouping::None).unwrap()
+                .into_iter().map(|s| s.id).collect::<Vec<_>>();
+            let original = ids(&db, from);
+            let (&anchor, moved) = original.split_last().unwrap();
+            let mut existing = vec![anchor];
+            let mut added = Vec::new();
+            for (&id, already_present) in moved.iter().zip(overlap) {
+                if already_present { existing.push(id); } else { added.push(id); }
+            }
+            db.transfer(None, to, existing.clone(), None).unwrap();
+
+            let stale = db.create("刚被另一窗口删除").unwrap();
+            let mut other = Library::open(dir.path()).unwrap();
+            other.delete(stale).unwrap();
+            prop_assert!(db.transfer(Some(from), stale, moved.to_vec(), None).is_err());
+            prop_assert_eq!(ids(&db, from), original.as_slice());
+
+            other.remove(Some(to), &[anchor]).unwrap();
+            prop_assert!(db.transfer(Some(from), to, moved.to_vec(), Some(anchor)).is_err());
+            prop_assert_eq!(ids(&db, from), original.as_slice());
+            prop_assert_eq!(ids(&db, to), &existing[1..]);
+            other.transfer(None, to, vec![anchor], existing.get(1).copied()).unwrap();
+            drop(other);
+
+            db.transfer(Some(from), to, moved.repeat(2), Some(anchor)).unwrap();
+            drop(db);
+            let db = Library::open(dir.path()).unwrap();
+            added.extend(existing);
+            prop_assert_eq!(ids(&db, from), vec![anchor]);
+            prop_assert_eq!(ids(&db, to), added);
+        }
+    }
 }

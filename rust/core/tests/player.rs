@@ -56,12 +56,17 @@ fn library_and_playlists_share_tracks_across_windows() {
     let list = view.playlist.unwrap();
     let x = view.tracks[0].id;
     let y = view.tracks[1].id;
-    player.send(MoveTo(list, vec![y], Some(x)));
+    player.send(MoveTo {
+        from: list,
+        to: list,
+        ids: vec![y],
+        before: Some(x),
+    });
     until(&player, |s| s.tracks.first().is_some_and(|t| t.id == y));
     player.send(Search("甲".into()));
     let filtered = until(&player, |s| s.tracks.len() == 1);
     assert_eq!(filtered.tracks[0].id, x);
-    player.send(Remove(vec![x]));
+    player.send(Remove(Some(list), vec![x]));
     until(&player, |s| s.tracks.is_empty());
     let shared = until(&other, |s| s.tracks.len() == 2);
     assert_eq!(shared.playlists.last().unwrap().name, "列表 A");
@@ -82,8 +87,8 @@ fn recursive_import_and_cleanup_do_not_delete_files() {
     fs::write(child.join("bad.mp3"), b"bad").unwrap();
     let player = Player::open(dir.path(), "one").unwrap();
     player.send(Import(vec![dir.path().into(), wav.clone()]));
-    until(&player, |s| !s.scanning && s.tracks.len() == 1);
-    player.send(Remove(vec![player.snapshot().tracks[0].id]));
+    let view = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    player.send(Remove(view.playlist, vec![view.tracks[0].id]));
     until(&player, |s| s.tracks.is_empty());
     assert!(wav.is_file());
     player.send(Import(vec![wav.clone()]));
@@ -159,12 +164,22 @@ fn move_preserves_existing_destination_and_rolls_back_on_conflict() {
     player.send(Import(vec![song]));
     let s = until(&player, |s| !s.scanning && s.tracks.len() == 1);
     let track = s.tracks[0].id;
-    player.send(MoveTo(target, vec![track, -1], None));
+    player.send(MoveTo {
+        from: s.playlist.unwrap(),
+        to: target,
+        ids: vec![track, -1],
+        before: None,
+    });
     player.send(CycleTheme);
     let rolled_back = until(&player, |s| s.theme == Theme::Dark);
     assert_eq!(rolled_back.tracks[0].id, track);
     player.send(AddTo(target, vec![track]));
-    player.send(MoveTo(target, vec![track], None));
+    player.send(MoveTo {
+        from: s.playlist.unwrap(),
+        to: target,
+        ids: vec![track],
+        before: None,
+    });
     until(&player, |s| s.tracks.is_empty());
     player.send(Open(Some(target)));
     let s = until(&player, |s| s.playlist == Some(target));
@@ -293,7 +308,12 @@ fn playback_follows_a_move_and_clears_on_playlist_deletion() {
     player.send(PlayIn(src, first));
     let state = until(&player, |s| s.playback == Playback::Playing);
     assert!(state.cover.is_some());
-    player.send(MoveTo(dst, vec![first], None));
+    player.send(MoveTo {
+        from: src,
+        to: dst,
+        ids: vec![first],
+        before: None,
+    });
     player.send(Next);
     until(&player, |s| {
         s.current.as_ref().is_some_and(|t| t.id == last)
@@ -303,7 +323,7 @@ fn playback_follows_a_move_and_clears_on_playlist_deletion() {
         s.current.is_none() && s.cover.is_none() && s.playback == Playback::Stopped
     });
     player.send(PlayIn(src, second));
-    player.send(Remove(vec![second]));
+    player.send(Remove(Some(src), vec![second]));
     until(&player, |s| {
         s.tracks.len() == 1 && s.playback == Playback::Playing
     });
@@ -363,4 +383,57 @@ fn library_rescan_includes_hidden_tracks() {
     until(&player, |s| {
         s.tracks.first().is_some_and(|t| t.duration_ms == 2000)
     });
+}
+
+fn playing_middle_song(path: &Path) -> (Player, Snapshot) {
+    let player = Player::open(path, "neighbors").unwrap();
+    let files = ["1.wav", "2.wav", "3.wav"].map(|name| path.join(name));
+    for file in &files {
+        silence(file);
+    }
+    player.send(Import(files.to_vec()));
+    let state = until(&player, |s| s.tracks.len() == 3);
+    player.send(Play(state.tracks[1].id));
+    until(&player, |s| s.playback == Playback::Playing);
+    (player, state)
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn changing_mode_preserves_removed_track_neighbors() {
+    for (mode, step, index) in [
+        (SetMode(Mode::Sequential), Next, 2),
+        (CycleMode, Previous, 0),
+    ] {
+        let tmp = tempdir().unwrap();
+        let (player, state) = playing_middle_song(tmp.path());
+        let current = state.tracks[1].id;
+        player.send(Remove(state.playlist, vec![current]));
+        player.send(mode);
+        player.send(step);
+        let next = until(&player, |s| {
+            s.current.as_ref().is_some_and(|t| t.id != current)
+        });
+        assert_eq!(next.current.unwrap().id, state.tracks[index].id);
+    }
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn removing_after_a_reorder_uses_the_latest_neighbors() {
+    let tmp = tempdir().unwrap();
+    let (player, state) = playing_middle_song(tmp.path());
+    let (left, current, right) = (state.tracks[0].id, state.tracks[1].id, state.tracks[2].id);
+    player.send(MoveTo {
+        from: state.playlist.unwrap(),
+        to: state.playlist.unwrap(),
+        ids: vec![left],
+        before: None,
+    });
+    player.send(Remove(state.playlist, vec![current]));
+    player.send(Next);
+    let next = until(&player, |s| {
+        s.current.as_ref().is_some_and(|t| t.id != current)
+    });
+    assert_eq!(next.current.unwrap().id, right);
 }

@@ -1,28 +1,25 @@
 //! 供列表控件直接使用的可见行。选择以歌单和歌曲标识为准，折叠后不操作隐藏歌曲。
 use player_core::{Command, Grouping, PlaylistId, Snapshot, Track, TrackId, clock};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 #[derive(Clone, Default)]
 pub struct Row {
     pub list: Option<PlaylistId>,
-    pub track: Option<TrackId>,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
+    song: Option<Arc<Track>>,
+    header: String,
     pub duration: String,
+    pub striped: bool,
     pub expanded: bool,
     pub expandable: bool,
     group: String,
 }
 
 impl Row {
-    fn song(t: &Track, list: Option<PlaylistId>) -> Self {
+    fn song(index: usize, t: &Arc<Track>, list: Option<PlaylistId>) -> Self {
         Self {
             list,
-            track: Some(t.id),
-            title: t.title.clone(),
-            artist: t.artist.clone(),
-            album: t.album.clone(),
+            song: Some(t.clone()),
+            striped: index % 2 == 1,
             duration: if t.duration_ms == 0 {
                 "--:--".into()
             } else {
@@ -32,13 +29,43 @@ impl Row {
         }
     }
 
+    pub fn id(&self) -> Option<TrackId> {
+        self.song.as_ref().map(|song| song.id)
+    }
+
+    pub fn title(&self) -> &str {
+        self.song.as_ref().map_or(&self.header, |song| &song.title)
+    }
+
+    pub fn artist(&self) -> &str {
+        self.song.as_ref().map_or("", |song| &song.artist)
+    }
+
+    pub fn album(&self) -> &str {
+        self.song.as_ref().map_or("", |song| &song.album)
+    }
+
+    pub fn is_current(&self, state: &Snapshot) -> bool {
+        (self.list.is_none() || self.list == state.playing_list)
+            && state
+                .current
+                .as_ref()
+                .is_some_and(|t| Some(t.id) == self.id())
+    }
+
     pub fn play(&self) -> Option<Command> {
-        let id = self.track?;
+        let id = self.id()?;
         Some(match self.list {
             Some(list) => Command::PlayIn(list, id),
             None => Command::Play(id),
         })
     }
+}
+
+#[derive(Clone, Copy)]
+struct Cursor {
+    track: TrackId,
+    index: Option<usize>,
 }
 
 #[derive(Default)]
@@ -49,23 +76,72 @@ pub struct Library {
     collapsed: HashSet<String>,
     selected: HashSet<TrackId>,
     anchor: Option<TrackId>,
+    cursor: Option<Cursor>,
     source: Option<PlaylistId>,
     grouping: Grouping,
     searching: bool,
     search_collapsed: HashSet<PlaylistId>,
 }
 
+#[derive(Default)]
+pub struct RowUpdate {
+    pub rebuilt: bool,
+    pub reveal: Option<usize>,
+}
+
 impl Library {
+    /// 切歌只在需要展开隐藏分支时改变行结构。返回值供原生列表决定是否替换模型。
+    pub fn sync(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> RowUpdate {
+        let rebuilt = self.prepare(previous, state);
+        if rebuilt {
+            self.rebuild(state);
+        }
+        let reveal = previous
+            .filter(|old| state.stepped_in_playlist(old))
+            .and_then(|_| self.current_index(state));
+        if let Some(i) = reveal {
+            self.select(i, false, false);
+        }
+        RowUpdate { rebuilt, reveal }
+    }
+
+    /// GTK 需要在替换行之前从原生控件读回原来的选择。
+    pub fn prepare(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> bool {
+        let expanded = self.follow_playback(state);
+        let changed = previous.is_none_or(|old| {
+            old.playlist.is_some() != state.playlist.is_some()
+                || old.grouping != state.grouping
+                || old.query != state.query
+                || if state.playlist.is_some() {
+                    !Arc::ptr_eq(&old.tree, &state.tree)
+                } else {
+                    !Arc::ptr_eq(&old.tracks, &state.tracks)
+                }
+        });
+        changed || expanded
+    }
+
+    fn follow_playback(&mut self, state: &Snapshot) -> bool {
+        let playing = state.playing_list.zip(state.current.as_ref().map(|t| t.id));
+        if self.playing == playing {
+            return false;
+        }
+        self.playing = playing;
+        let Some((list, _)) = playing else {
+            return false;
+        };
+        let opened = self.expanded.insert(list);
+        let revealed = self.search_collapsed.remove(&list);
+        state.playlist.is_some()
+            && if state.query.is_empty() {
+                opened
+            } else {
+                revealed
+            }
+    }
+
     pub fn rebuild(&mut self, state: &Snapshot) {
         self.rows.clear();
-        let playing = state.playing_list.zip(state.current.as_ref().map(|t| t.id));
-        if self.playing != playing {
-            if let Some((list, _)) = playing {
-                self.expanded.insert(list);
-                self.search_collapsed.remove(&list);
-            }
-            self.playing = playing;
-        }
         if self.grouping != state.grouping {
             self.collapsed.clear();
             self.grouping = state.grouping;
@@ -94,45 +170,90 @@ impl Library {
                 };
                 self.rows.push(Row {
                     list: Some(branch.id),
-                    title: format!("{} [{}]", branch.name, branch.total),
+                    header: format!("{} [{}]", branch.name, branch.total),
                     expanded,
                     expandable: !branch.tracks.is_empty(),
                     ..Default::default()
                 });
                 if expanded {
-                    self.rows
-                        .extend(branch.tracks.iter().map(|t| Row::song(t, Some(branch.id))));
+                    self.rows.extend(
+                        branch
+                            .tracks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| Row::song(i, t, Some(branch.id))),
+                    );
                 }
             }
         } else if state.grouping == Grouping::None {
-            self.rows
-                .extend(state.tracks.iter().map(|t| Row::song(t, None)));
+            self.rows.extend(
+                state
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| Row::song(i, t, None)),
+            );
         } else {
             // 核心已按 Qt 的数字排序和语言规则排列分组，保留播放队列的顺序。
-            let (key, unknown): (fn(&Track) -> &str, &str) = match state.grouping {
-                Grouping::Artist => (|t| t.artist.trim(), "未知歌手"),
-                Grouping::Album => (|t| t.album.trim(), "未知专辑"),
-                Grouping::None => unreachable!(),
-            };
-            for tracks in state.tracks.chunk_by(|a, b| key(a) == key(b)) {
-                let name = match key(&tracks[0]) {
-                    "" => unknown,
-                    value => value,
-                };
+            let grouping = state.grouping;
+            for tracks in state
+                .tracks
+                .chunk_by(|a, b| grouping.group_name(a) == grouping.group_name(b))
+            {
+                let name = grouping.group_name(&tracks[0]);
                 let expanded = !self.collapsed.contains(name);
                 self.rows.push(Row {
-                    title: format!("{name} [{}]", tracks.len()),
+                    header: format!("{name} [{}]", tracks.len()),
                     group: name.into(),
                     expanded,
                     expandable: true,
                     ..Default::default()
                 });
                 if expanded {
-                    self.rows.extend(tracks.iter().map(|t| Row::song(t, None)));
+                    self.rows.extend(
+                        tracks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| Row::song(i, t, None)),
+                    );
                 }
             }
         }
-        self.selected = self.selection().into_iter().collect();
+        if !self.searching && !self.selected.is_empty() {
+            let tracks = match self.source {
+                Some(source) => state
+                    .tree
+                    .iter()
+                    .find(|branch| branch.id == source)
+                    .map_or(&[][..], |branch| branch.tracks.as_ref()),
+                None => state.tracks.as_ref(),
+            };
+            self.selected = tracks
+                .iter()
+                .map(|track| track.id)
+                .filter(|id| self.selected.contains(id))
+                .collect();
+            self.cursor = self.cursor.filter(|c| self.selected.contains(&c.track));
+            self.anchor = self.anchor.filter(|id| self.selected.contains(id));
+        }
+        if let Some(cursor) = self.cursor {
+            self.cursor = Some(Cursor {
+                index: self.visible_index(Some(cursor.track)),
+                ..cursor
+            });
+        }
+    }
+
+    fn visible_index(&self, id: Option<TrackId>) -> Option<usize> {
+        let id = id?;
+        self.rows
+            .iter()
+            .position(|row| row.list == self.source && row.id() == Some(id))
+    }
+
+    pub fn current_index(&self, state: &Snapshot) -> Option<usize> {
+        state.current.as_ref()?;
+        self.rows.iter().position(|row| row.is_current(state))
     }
 
     pub fn toggle(&mut self, index: usize, state: &Snapshot) {
@@ -157,7 +278,7 @@ impl Library {
 
     pub fn selected(&self, index: usize) -> bool {
         self.rows.get(index).is_some_and(|r| {
-            r.list == self.source && r.track.is_some_and(|id| self.selected.contains(&id))
+            r.list == self.source && r.id().is_some_and(|id| self.selected.contains(&id))
         })
     }
 
@@ -165,26 +286,25 @@ impl Library {
         let Some(row) = self.rows.get(index) else {
             return;
         };
-        let (list, track) = (row.list, row.track);
+        let (list, track) = (row.list, row.id());
         if list != self.source || track.is_none() {
             self.clear();
             self.source = list;
         }
         let Some(id) = track else { return };
+        self.cursor = Some(Cursor {
+            track: id,
+            index: Some(index),
+        });
         if !ctrl {
             self.selected.clear();
         }
-        if shift
-            && let Some(start) = self
-                .rows
-                .iter()
-                .position(|r| r.list == list && r.track == self.anchor && r.track.is_some())
-        {
+        if shift && let Some(start) = self.visible_index(self.anchor) {
             self.selected.extend(
                 self.rows[start.min(index)..=start.max(index)]
                     .iter()
                     .filter(|r| r.list == list)
-                    .filter_map(|r| r.track),
+                    .filter_map(|r| r.id()),
             );
         } else {
             self.anchor = Some(id);
@@ -192,7 +312,33 @@ impl Library {
         }
     }
 
+    /// 光标跟随方向键，Shift 扩选时起点不动。扩选不跨歌单，也不选中分组标题。
+    pub fn navigate(&mut self, down: bool, extend: bool) -> Option<usize> {
+        let cursor = self.cursor.and_then(|c| c.index);
+        let eligible = |row: &Row| {
+            row.id().is_some() && (!extend || cursor.is_none() || row.list == self.source)
+        };
+        let index = if down || cursor.is_none() {
+            let start = cursor.map_or(0, |i| i + 1);
+            start + self.rows[start..].iter().position(eligible)?
+        } else {
+            self.rows[..cursor?].iter().rposition(eligible)?
+        };
+        self.select(index, false, extend);
+        Some(index)
+    }
+
+    pub fn play_selected(&self) -> Option<Command> {
+        let index = self
+            .cursor
+            .and_then(|c| c.index)
+            .filter(|&i| self.selected(i))
+            .or_else(|| (0..self.rows.len()).find(|&i| self.selected(i)))?;
+        self.rows[index].play()
+    }
+
     pub fn clear(&mut self) {
+        self.cursor = None;
         self.selected.clear();
         self.anchor = None;
     }
@@ -201,14 +347,14 @@ impl Library {
             .rows
             .iter()
             .filter(|r| r.list == self.source)
-            .filter_map(|r| r.track)
+            .filter_map(|r| r.id())
             .collect();
     }
     pub fn selection(&self) -> Vec<TrackId> {
         self.rows
             .iter()
             .filter(|r| r.list == self.source)
-            .filter_map(|r| r.track)
+            .filter_map(|r| r.id())
             .filter(|id| self.selected.contains(id))
             .collect()
     }
@@ -220,21 +366,26 @@ impl Library {
         let ids = if self.selected(from) {
             self.selection()
         } else {
-            vec![source.track?]
+            vec![source.id()?]
         };
-        let before = match target.track {
+        let before = match target.id() {
             None => None,
             Some(_) if after => self
                 .rows
                 .get(to + 1)
                 .filter(|r| r.list == target.list)
-                .and_then(|r| r.track),
+                .and_then(|r| r.id()),
             id => id,
         };
         if source.list == target.list && before.is_some_and(|id| ids.contains(&id)) {
             return None;
         }
-        Some(Command::MoveTo(list, ids, before))
+        Some(Command::MoveTo {
+            from: source.list?,
+            to: list,
+            ids,
+            before,
+        })
     }
 }
 
@@ -244,14 +395,35 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
     }
 }
 
+pub fn removal_prompt(source: Option<PlaylistId>, count: usize) -> String {
+    if source.is_some() {
+        format!("从歌单移除 {count} 首歌曲？")
+    } else {
+        format!("从音乐库和所有歌单移除 {count} 首歌曲？本地文件会保留。")
+    }
+}
+
 /// 歌单菜单只携带打开时的标识，切歌不改变操作对象。
 #[derive(Clone, Debug)]
 pub enum Choice {
+    Submenu(Entries),
+    Disabled,
+    Separator,
     Send(Command),
     Files,
     Folder,
     Edit(Option<PlaylistId>),
     Confirm(String, Command),
+}
+
+impl Choice {
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Disabled | Self::Separator => false,
+            Self::Submenu(entries) => !entries.is_empty(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -304,20 +476,39 @@ impl Library {
         };
         let mut entries = Vec::new();
         if let Some(r) = row
-            && r.track.is_some()
+            && let Some(track) = r.id()
         {
-            let ids = self.selection();
-            for list in state.playlists.iter().filter(|p| Some(p.id) != r.list) {
-                entries.push((
-                    format!("添加到歌单 · {}", list.name),
-                    Send(Command::AddTo(list.id, ids.clone())),
-                ));
-                if r.list.is_some() {
-                    entries.push((
-                        format!("移动到歌单 · {}", list.name),
-                        Send(Command::MoveTo(list.id, ids.clone(), None)),
-                    ));
-                }
+            let ids = if r.list == self.source && self.selected.contains(&track) {
+                self.selection()
+            } else {
+                vec![track]
+            };
+            let targets = || state.playlists.iter().filter(|p| Some(p.id) != r.list);
+            let copy = targets()
+                .map(|list| {
+                    (
+                        list.name.clone(),
+                        Send(Command::AddTo(list.id, ids.clone())),
+                    )
+                })
+                .collect();
+            entries.push(("添加到歌单".into(), Submenu(copy)));
+            if let Some(from) = r.list {
+                let moves = targets()
+                    .map(|list| {
+                        (
+                            list.name.clone(),
+                            Send(Command::MoveTo {
+                                from,
+                                to: list.id,
+                                ids: ids.clone(),
+                                before: None,
+                            }),
+                        )
+                    })
+                    .collect();
+                entries.push(("移动到歌单".into(), Submenu(moves)));
+                entries.push((String::new(), Separator));
             }
             let remove = if r.list.is_some() {
                 "从歌单移除"
@@ -327,37 +518,46 @@ impl Library {
             entries.push((
                 remove.into(),
                 Confirm(
-                    format!("确认{remove} {} 首歌曲", ids.len()),
-                    Command::Remove(ids),
+                    removal_prompt(r.list, ids.len()),
+                    Command::Remove(r.list, ids),
                 ),
             ));
             if r.list.is_some() {
                 return entries;
             }
+            entries.push((String::new(), Separator));
         } else if let Some(id) = row.and_then(|r| r.list) {
             entries = files();
-            entries.push(("排序歌单".into(), Send(Command::Sort)));
+            entries.push(("排序歌单".into(), Send(Command::Sort(id))));
+            entries.push((String::new(), Separator));
             entries.push(("重命名".into(), Edit(Some(id))));
             if state.playlists.len() > 1 {
                 entries.push((
                     "删除歌单".into(),
                     Confirm("确认删除该歌单".into(), Command::Delete(id)),
                 ));
+            } else {
+                entries.push(("删除歌单（至少保留一个）".into(), Disabled));
             }
+            entries.push((String::new(), Separator));
         }
         if state.playlist.is_some() {
             entries.push(("新建歌单".into(), Edit(None)));
         } else {
-            for (name, group) in [
+            let grouping = [
                 ("不分组", Grouping::None),
                 ("按歌手", Grouping::Artist),
                 ("按专辑", Grouping::Album),
-            ] {
-                entries.push((
+            ]
+            .into_iter()
+            .map(|(name, group)| {
+                (
                     check(name, state.grouping == group),
                     Send(Command::Group(group)),
-                ));
-            }
+                )
+            })
+            .collect();
+            entries.push(("分组方式".into(), Submenu(grouping)));
             entries.push(("重新读取歌曲信息".into(), Send(Command::RescanLibrary)));
         }
         entries.push((
@@ -431,22 +631,70 @@ mod tests {
         state.current = Some(state.tree[1].tracks[0].as_ref().clone());
         state.playing_list = Some(2);
         let mut lib = Library::default();
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert!(!lib.rows[0].expanded);
         assert!(lib.rows[1].expanded);
         lib.toggle(1, &state);
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert!(!lib.rows[1].expanded);
         state.current = Some(state.tree[1].tracks[1].as_ref().clone());
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert!(lib.rows[1].expanded);
+    }
+
+    #[test]
+    fn arrows_extend_and_shrink_from_the_original_anchor() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(1, &state);
+        lib.toggle(0, &state);
+        lib.select(1, false, false);
+        assert_eq!(lib.navigate(true, true), Some(2));
+        assert_eq!(lib.navigate(true, true), Some(3));
+        assert_eq!(lib.navigate(true, true), None);
+        assert_eq!(lib.selection(), [1, 2, 3]);
+        assert_eq!(lib.navigate(false, true), Some(2));
+        assert_eq!(lib.selection(), [1, 2]);
+        assert!(matches!(lib.play_selected(), Some(Command::PlayIn(1, 2))));
+        assert_eq!(lib.navigate(true, false), Some(3));
+        assert_eq!(lib.navigate(true, false), Some(5));
+        assert_eq!(lib.selection(), [1]);
+        assert_eq!(lib.source(), Some(2));
+    }
+
+    #[test]
+    fn playback_only_rebuilds_when_opening_a_hidden_branch() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        let mut next = state.clone();
+        next.playing_list = Some(1);
+        next.current = Some((*state.tree[0].tracks[0]).clone());
+        assert!(lib.sync(Some(&state), &next).rebuilt);
+        lib.select(1, false, false);
+        let old = next.clone();
+        next.current = Some((*state.tree[0].tracks[1]).clone());
+        assert!(!lib.sync(Some(&old), &next).rebuilt);
+        assert_eq!(lib.current_index(&next), Some(2));
+        assert_eq!(lib.selection(), [1]);
+        let old = next.clone();
+        next.manual_step = true;
+        next.current = Some((*state.tree[0].tracks[2]).clone());
+        let update = lib.sync(Some(&old), &next);
+        assert!(!update.rebuilt);
+        assert_eq!(update.reveal, Some(3));
+        assert_eq!(lib.selection(), [3]);
+        lib.select(1, false, false);
+        assert!(lib.sync(Some(&next), &next).reveal.is_none());
+        assert_eq!(lib.selection(), [1]);
     }
 
     #[test]
     fn range_selection_is_scoped_to_visible_branch() {
         let state = snapshot();
         let mut lib = Library::default();
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert_eq!(lib.rows.len(), 2);
         lib.toggle(1, &state);
         lib.toggle(0, &state);
@@ -460,20 +708,118 @@ mod tests {
         assert!(lib.selection().is_empty());
     }
 
+    fn first_track_only(state: &Snapshot) -> Snapshot {
+        let mut filtered = state.clone();
+        filtered.query = "甲".into();
+        for branch in Arc::make_mut(&mut filtered.tree) {
+            branch.tracks = branch.tracks[..1].into();
+        }
+        filtered
+    }
+
+    #[test]
+    fn search_restores_selection_and_anchor_without_acting_on_hidden_tracks() {
+        let state = snapshot();
+        let filtered = first_track_only(&state);
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(0, &state);
+        lib.select(3, false, false);
+        lib.sync(Some(&state), &filtered);
+        assert!(lib.selection().is_empty());
+        assert!(lib.play_selected().is_none());
+        lib.sync(Some(&filtered), &state);
+        assert_eq!(lib.selection(), [3]);
+        assert_eq!(lib.navigate(false, true), Some(2));
+        assert_eq!(lib.selection(), [2, 3]);
+        lib.sync(Some(&state), &filtered);
+        lib.select(1, false, false);
+        lib.sync(Some(&filtered), &state);
+        assert_eq!(lib.selection(), [1]);
+    }
+
+    #[test]
+    fn context_and_drag_only_target_visible_tracks_in_the_clicked_playlist() {
+        let state = snapshot();
+        let filtered = first_track_only(&state);
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(0, &state);
+        lib.select_all();
+        lib.sync(Some(&state), &filtered);
+        assert_eq!(lib.selection(), [1]);
+        assert!(matches!(lib.reorder(1, 2, false),
+            Some(Command::MoveTo { from: 1, to: 2, ids, .. }) if ids == [1]));
+        let menu = lib.menu(&filtered, Menu::Context(Some(1)));
+        assert_eq!(
+            menu.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            ["添加到歌单", "移动到歌单", "", "从歌单移除"]
+        );
+        assert!(matches!(&menu[0].1, Choice::Submenu(entries)
+            if matches!(&entries[0].1, Choice::Send(Command::AddTo(2, ids)) if ids == &[1])));
+        assert!(matches!(&menu[1].1, Choice::Submenu(entries)
+            if matches!(&entries[0].1, Choice::Send(Command::MoveTo { from: 1, to: 2, ids, .. }) if ids == &[1])));
+        assert!(
+            matches!(&menu[3].1, Choice::Confirm(_, Command::Remove(Some(1), ids)) if ids == &[1])
+        );
+        let mut single = filtered.clone();
+        Arc::make_mut(&mut single.playlists).truncate(1);
+        let menu = lib.menu(&single, Menu::Context(Some(1)));
+        assert_eq!(
+            menu.iter().map(|(_, c)| c.enabled()).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+        lib.sync(Some(&filtered), &state);
+        assert_eq!(lib.selection(), [1, 2, 3]);
+    }
+
     #[test]
     fn search_expansion_does_not_overwrite_normal_expansion() {
         let mut state = snapshot();
         let mut lib = Library::default();
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         lib.toggle(0, &state);
         state.query = "甲".into();
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert_eq!(lib.rows.len(), 8);
         lib.toggle(0, &state);
         state.query.clear();
-        lib.rebuild(&state);
+        lib.sync(None, &state);
         assert!(lib.rows[0].expanded);
         assert!(!lib.rows[4].expanded);
-        assert!(matches!(lib.reorder(1,4,false),Some(Command::MoveTo(2,ids,None)) if ids==[1]));
+        assert!(
+            matches!(lib.reorder(1,4,false),Some(Command::MoveTo {from: 1, to: 2,ids,before: None}) if ids==[1])
+        );
+    }
+
+    #[test]
+    fn missing_and_literal_unknown_tags_share_one_collapsible_group() {
+        for (grouping, name) in [
+            (Grouping::Artist, "未知歌手"),
+            (Grouping::Album, "未知专辑"),
+        ] {
+            let tracks = ["", name]
+                .into_iter()
+                .enumerate()
+                .map(|(i, tag)| {
+                    Arc::new(Track {
+                        id: i as i64 + 1,
+                        artist: tag.into(),
+                        album: tag.into(),
+                        ..Default::default()
+                    })
+                })
+                .collect();
+            let state = Snapshot {
+                grouping,
+                tracks,
+                ..Default::default()
+            };
+            let mut lib = Library::default();
+            lib.sync(None, &state);
+            assert_eq!(lib.rows[0].title(), format!("{name} [2]"));
+            lib.toggle(0, &state);
+            assert_eq!(lib.rows.len(), 1);
+        }
     }
 }

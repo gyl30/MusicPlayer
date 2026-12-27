@@ -1,6 +1,6 @@
 use crate::{
     View,
-    widgets::{Palette, row},
+    widgets::{Palette, gradient, row},
 };
 use gpui::{ResizeEdge::*, prelude::*, *};
 
@@ -11,6 +11,7 @@ impl View {
             .child(p.image("app_icon", 20))
             .text_size(px(13.))
             .when(!p.mac, |d| d.font_weight(FontWeight::BOLD))
+            .when(p.mac, |d| d.text_color(rgb(0x1e1e1e)))
             .when(p.xp, |d| d.text_color(white()).text_size(px(15.)))
             .child("MusicPlayer");
         let controls = if p.mac {
@@ -20,7 +21,7 @@ impl View {
         };
         let buttons = row()
             .absolute()
-            .when(p.mac, |d| d.left(px(12.)).gap(px(7.)))
+            .when(p.mac, |d| d.left(px(12.)).gap(px(7.)).pt(px(1.)))
             .when(!p.mac, |d| {
                 d.right(px(if p.xp { 6. } else { 5. }))
                     .gap(px(if p.xp { 3. } else { 1. }))
@@ -52,14 +53,14 @@ impl View {
                     .cursor_pointer()
                     .group(action)
                     .when(p.mac, |d| {
-                        let (start, end) = match action {
-                            "close" => (0xc72413, 0xff9884),
-                            "minimize" => (0xe99400, 0xffe791),
-                            _ => (0x58a028, 0xbcf07c),
+                        let (start, end, border) = match action {
+                            "close" => (0xc2281e, 0xffb3a6, 0x8c2a22),
+                            "minimize" => (0xd08a12, 0xffe9a3, 0x94661a),
+                            _ => (0x47962b, 0xcdf5b0, 0x3e7429),
                         };
                         d.rounded_full()
                             .border_1()
-                            .border_color(black().opacity(0.4))
+                            .border_color(rgb(border))
                             .bg(linear_gradient(
                                 180.,
                                 linear_color_stop(rgb(start), 0.),
@@ -68,9 +69,9 @@ impl View {
                     })
                     .when(p.xp, |d| {
                         let (start, end) = if action == "close" {
-                            (0xff985f, 0xcb2d09)
+                            (0xee9c80, 0xb53a13)
                         } else {
-                            (0x669afa, 0x0a3fc7)
+                            (0x7daaf8, 0x1c4fc9)
                         };
                         d.rounded_sm()
                             .border_1()
@@ -81,11 +82,15 @@ impl View {
                                 linear_color_stop(rgb(end), 1.),
                             ))
                     })
-                    .when(!p.classic, |d| d.hover(move |d| d.bg(p.tint)))
+                    .when(!p.classic && p.window_hovered, |d| {
+                        d.hover(move |d| d.bg(p.tint))
+                    })
                     .child(
                         div()
                             .when(p.mac, |d| {
-                                d.invisible().group_hover(action, |d| d.visible())
+                                d.invisible().when(p.window_hovered, |d| {
+                                    d.group_hover(action, |d| d.visible())
+                                })
                             })
                             .child(p.image(name, side)),
                     )
@@ -107,25 +112,42 @@ impl View {
                 40.
             }))
             .when(p.xp, |d| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgb(0x307af1), 0.),
-                    linear_color_stop(rgb(0x0052c8), 1.),
-                ))
+                let stops = [
+                    (0., 0x3c8cf6),
+                    (0.08, 0x2d74ea),
+                    (0.18, 0x1462dd),
+                    (0.55, 0x0a5ad8),
+                    (0.88, 0x0853cf),
+                    (1., 0x0640ae),
+                ];
+                d.children(stops.windows(2).map(|pair| {
+                    let (start, a) = pair[0];
+                    let (end, b) = pair[1];
+                    div()
+                        .absolute()
+                        .w_full()
+                        .top(px(32. * start))
+                        .bottom(px(32. * (1. - end)))
+                        .bg(gradient(180., a, b))
+                }))
             })
             .when(p.mac, |d| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgb(0xd4d4d4), 0.),
-                    linear_color_stop(rgb(0xaaaaaa), 1.),
-                ))
-                .border_b_1()
-                .border_color(p.edge)
+                d.bg(gradient(180., 0xd1d1d1, 0xa7a7a7))
+                    .border_b_1()
+                    .border_color(rgb(0x515151))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .w_full()
+                            .h(px(1.))
+                            .bg(rgb(0xdfdfdf)),
+                    )
             })
             .child(
                 row()
                     .size_full()
-                    .when(p.mac, |d| d.justify_center())
+                    .when(p.mac, |d| d.justify_center().pt(px(1.)))
                     .when(!p.mac, |d| d.pl(px(13.)))
                     .child(title)
                     .on_mouse_down(MouseButton::Left, |e, w, _| {
