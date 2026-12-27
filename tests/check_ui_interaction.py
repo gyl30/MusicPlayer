@@ -37,22 +37,42 @@ def import_qt(window):
 
 
 def check_search(window, library):
-    if library:
-        click(45, 246)
-    y = 330 if library else 370
+    xdo("windowsize", window.id, 540, 820)
+    first = 290 if library else 330
+    y = first + 40
     title = (189, 56, 400, 126)
 
     def has_text(row):
         pixels = capture(window).crop((35, row - 13, 220, row + 13)).getdata()
         return sum(max(pixel) < 165 for pixel in pixels) > 50
 
+    if library:
+        click(45, 246)
+    else:
+        click(22, 290)
+    sixth = first + 5 * 40
+    wait_for(lambda: has_text(sixth), "列表未显示第六首")
+    normal = capture(window).getpixel((370, sixth))
+    click(120, sixth)
+    wait_for(lambda: capture(window).getpixel((370, sixth)) != normal,
+             "未选中第六首")
+    selected = capture(window).getpixel((370, sixth))
+
+    def selected_rows():
+        image = capture(window)
+        return [i for i in range(10) if image.getpixel((370, y + 40 * i)) == selected]
+
     xdo("key", "--delay", 100, "ctrl+f")
     xdo("type", "sample-0")
     wait_for(lambda: has_text(y) and has_text(y + 40), "搜索未显示多条匹配")
+    xdo("key", "Return")
+    wait_for(lambda: selected_rows() == [0], "搜索回车未单选首曲")
+    xdo("key", "--delay", 100, "shift+Down")
+    wait_for(lambda: selected_rows() == [0, 1], "搜索后 Shift+↓ 应只选中前两首")
+    xdo("key", "--delay", 100, "ctrl+f", "Right")
     before = capture(window)
     xdo("key", "--delay", 12, "9", "Return")
-    wait_for(lambda: capture(window).getpixel((26, y)) != before.getpixel((26, y))
-             and has_text(y) and not has_text(y + 40),
+    wait_for(lambda: selected_rows() == [0] and has_text(y) and not has_text(y + 40),
              "搜索框回车后未选中首条结果")
     if capture(window).crop(title) != before.crop(title):
         raise AssertionError("第一次回车不应直接播放")
@@ -103,6 +123,12 @@ def check_boundaries(window):
     wait_for(lambda: not song_rows_visible(), "歌单 Home 后回车未折叠歌单")
     xdo("key", "Return")
     wait_for(song_rows_visible, "再次回车未展开原歌单")
+    for key in ("Up", "shift+Up"):
+        click(120, 330)
+        xdo("key", "--delay", 100, key, "Return")
+        wait_for(lambda: not song_rows_visible(), f"首曲 {key} 后回车应折叠歌单")
+        xdo("key", "Return")
+        wait_for(song_rows_visible, "再次回车未展开原歌单")
     click(45, 246)
     last()
     xdo("key", "Home")

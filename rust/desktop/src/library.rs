@@ -725,6 +725,27 @@ mod tests {
     }
 
     #[test]
+    fn up_from_first_song_focuses_its_playlist_without_playing() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(1, &state);
+        assert_eq!(lib.navigate(ListKey::Down, false), Some(2));
+        for extend in [false, true] {
+            assert_eq!(lib.navigate(ListKey::Up, extend), Some(1));
+            assert_eq!(lib.focused_header(), Some(1));
+            assert!(lib.selected(1));
+            assert_eq!(lib.selected(2), extend);
+            assert!(lib.play_selected().is_none());
+            assert_eq!(lib.navigate(ListKey::Down, extend), Some(2));
+            assert_eq!(lib.focused_header(), None);
+            assert!(!lib.selected(1));
+            assert_eq!(lib.selection(), [1]);
+            assert!(matches!(lib.play_selected(), Some(Command::PlayIn(2, 1))));
+        }
+    }
+
+    #[test]
     fn playlist_edges_focus_headers_and_keep_ranges_in_one_playlist() {
         let state = snapshot();
         let mut lib = Library::default();
