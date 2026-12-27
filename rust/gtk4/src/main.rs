@@ -380,6 +380,16 @@ fn build(app: &gtk::Application, player: &Player) {
         } else {
             hint.hide();
         }
+        if old.is_some_and(|s| s.playlist.is_some() != state.playlist.is_some()) {
+            let tab = if state.playlist.is_some() {
+                &playlists
+            } else {
+                &library
+            };
+            if tab.has_focus() {
+                view.grab_focus();
+            }
+        }
         if submitted.get() && search.text().trim() == state.query {
             submitted.set(false);
             if gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|w| w.is_ancestor(&search)) {
