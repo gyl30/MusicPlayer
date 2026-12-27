@@ -672,3 +672,85 @@ fn automatic_skip_keeps_the_missing_file_notice() {
     assert!(next.status.contains("missing.wav"), "{}", next.status);
     until(&player, |s| s.status.is_empty());
 }
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn deleting_current_library_song_keeps_playback_and_queue() {
+    let dir = tempdir().unwrap();
+    let files = ["1.wav", "2.wav", "3.wav"].map(|name| dir.path().join(name));
+    for file in &files {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "library").unwrap();
+    player.send(ImportTo(None, files.to_vec()));
+    let state = until(&player, |s| s.tracks.len() == 3);
+    let current = state.tracks[1].id;
+    let next = state.tracks[2].id;
+    player.send(SetMode(Mode::SingleLoop));
+    player.send(Play(current));
+    until(&player, |s| s.position_ms > 0);
+    player.send(Remove(None, vec![current]));
+    let removed = until(&player, |s| s.tracks.len() == 2);
+    assert_eq!(removed.playback, Playback::Playing);
+    assert_eq!(removed.current.unwrap().id, current);
+    player.send(Toggle);
+    player.send(Seek(11700));
+    until(&player, |s| s.position_ms == 11700);
+    player.send(Toggle);
+    let repeated = until(&player, |s| {
+        s.playback == Playback::Playing && (1..3000).contains(&s.position_ms)
+    });
+    assert_eq!(repeated.current.unwrap().id, current);
+    player.send(Next);
+    let advanced = until(&player, |s| {
+        s.current.as_ref().is_some_and(|t| t.id != current)
+    });
+    assert_eq!(advanced.current.unwrap().id, next);
+    assert_eq!(advanced.tracks.len(), 2);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn removing_current_song_follows_another_membership() {
+    let dir = tempdir().unwrap();
+    let (player, state) = playing_middle_song(dir.path());
+    let first = state.tracks[0].id;
+    let current = state.tracks[1].id;
+    player.send(Create("另一个歌单".into()));
+    let second = until(&player, |s| s.playlists.len() == 2).playlist.unwrap();
+    player.send(AddTo(second, vec![current, first]));
+    player.send(Toggle);
+    player.send(Remove(state.playlist, vec![current]));
+    let removed = until(&player, |s| s.tree[0].total == 2);
+    assert_eq!(removed.playing_list, Some(second));
+    assert_eq!(removed.playback, Playback::Paused);
+    player.send(Next);
+    let advanced = until(&player, |s| {
+        s.current.as_ref().is_some_and(|t| t.id != current)
+    });
+    assert_eq!(advanced.current.unwrap().id, first);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn restoring_current_song_uses_first_playlist_and_preserves_browsing() {
+    let dir = tempdir().unwrap();
+    let (player, state) = playing_middle_song(dir.path());
+    let current = state.tracks[1].id;
+    player.send(Create("另一个歌单".into()));
+    let second = until(&player, |s| s.playlists.len() == 2).playlist.unwrap();
+    player.send(AddTo(second, vec![current]));
+    player.send(PlayIn(second, current));
+    until(&player, |s| {
+        s.playing_list == Some(second) && s.playback == Playback::Playing
+    });
+    drop(player);
+    let player = Player::open(dir.path(), "neighbors").unwrap();
+    let restored = player.snapshot();
+    assert_eq!(restored.playlist, Some(second));
+    assert_eq!(restored.playing_list, state.playlist);
+    assert_eq!(restored.playback, Playback::Stopped);
+    player.send(Next);
+    let advanced = until(&player, |s| s.playback == Playback::Playing);
+    assert_eq!(advanced.current.unwrap().id, state.tracks[2].id);
+}

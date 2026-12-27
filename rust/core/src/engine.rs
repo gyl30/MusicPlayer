@@ -35,7 +35,7 @@ fn window_size((w, h, maximized): (u32, u32, bool)) -> (u32, u32, bool) {
 }
 
 enum Start {
-    PlayAt(u64),
+    PlayAt(TrackId, u64),
     Repeat,
 }
 
@@ -80,7 +80,10 @@ impl Engine {
             window_size: window_size(saved.window_size),
             playlist: saved.playlist,
             grouping: saved.grouping,
-            playing_list: current.as_ref().and(saved.queue),
+            playing_list: match &current {
+                Some(track) => db.containing_list(track.id, None)?.or(saved.queue),
+                None => None,
+            },
             current,
             duration_ms,
             position_ms: saved.position_ms.min(duration_ms),
@@ -140,10 +143,15 @@ impl Engine {
 
     fn refresh_tracks_and_order(&mut self) -> Result<()> {
         self.catalog.refresh(&self.db, &self.state.playlists)?;
-        let s = &self.state;
+        let s = &mut self.state;
         if let (Some(list), Some(track)) = (s.playing_list, &s.current) {
+            if s.playback != Playback::Stopped
+                && let Some(target) = self.db.containing_list(track.id, Some(list))?
+            {
+                s.playing_list = Some(target);
+            }
             self.order.update(
-                self.catalog.queue(&self.db, Some(list), s.grouping)?,
+                self.catalog.queue(&self.db, s.playing_list, s.grouping)?,
                 track.id,
                 false,
             );
@@ -243,8 +251,9 @@ impl Engine {
 
     fn sync_current(&mut self, audio: &mut Output) -> Result<()> {
         if let Some(current) = &self.state.current {
-            self.state.current = self.db.get(current.id)?;
-            if self.state.current.is_none() {
+            if let Some(track) = self.db.get(current.id)? {
+                self.state.current = Some(track);
+            } else if self.state.playback == Playback::Stopped {
                 self.stop(audio);
             }
         }
@@ -266,16 +275,16 @@ impl Engine {
         }
     }
 
-    fn start(&mut self, id: TrackId, start: Start, audio: &mut Output) -> Result<()> {
-        let track = self.db.get(id)?.context("曲目已不存在")?;
-        let ms = match start {
-            Start::PlayAt(ms) => {
+    fn start(&mut self, start: Start, audio: &mut Output) -> Result<()> {
+        let (track, ms) = match start {
+            Start::PlayAt(id, ms) => {
+                let track = self.db.get(id)?.context("曲目已不存在")?;
                 if let Err(err) = self.db.increment_play_count(id) {
                     eprintln!("更新播放次数失败 {err}");
                 }
-                ms
+                (track, ms)
             }
-            Start::Repeat => 0,
+            Start::Repeat => (self.state.current.clone().context("没有当前歌曲")?, 0),
         };
         self.retry = crossbeam_channel::never();
         audio.stop();
@@ -340,7 +349,7 @@ impl Engine {
             .queue(&self.db, self.state.playing_list, self.state.grouping)?;
         if let Some(&id) = ids.first() {
             self.order.reset(ids);
-            return self.start(id, Start::PlayAt(0), audio);
+            return self.start(Start::PlayAt(id, 0), audio);
         }
         self.set_status("请先添加歌曲。".into());
         Ok(())
@@ -364,9 +373,9 @@ impl Engine {
             {
                 Start::Repeat
             } else {
-                Start::PlayAt(0)
+                Start::PlayAt(next, 0)
             };
-            self.start(next, start, audio)?;
+            self.start(start, audio)?;
         } else if action == Advance::Finished || self.retries > 0 {
             self.stop(audio);
         }
@@ -418,8 +427,9 @@ impl Engine {
                 self.imported += batch.tracks.len();
                 if let Some(current) = &self.state.current
                     && batch.tracks.iter().any(|t| t.path == current.path)
+                    && let Some(track) = self.db.get(current.id)?
                 {
-                    self.state.current = self.db.get(current.id)?;
+                    self.state.current = Some(track);
                     self.load_artwork();
                 }
             } else {
@@ -482,7 +492,7 @@ impl Engine {
                 }
                 self.state.playing_list = Some(list);
                 self.reset_order()?;
-                self.start(id, Start::PlayAt(0), audio)?;
+                self.start(Start::PlayAt(id, 0), audio)?;
             }
             Play(id) => {
                 s.playing_list = match s.playlist {
@@ -490,13 +500,13 @@ impl Engine {
                     None => self.db.containing_list(id, None)?,
                 };
                 self.reset_order()?;
-                self.start(id, Start::PlayAt(0), audio)?;
+                self.start(Start::PlayAt(id, 0), audio)?;
             }
             Toggle => match s.playback {
                 Playback::Stopped => {
                     if let Some(t) = &s.current {
                         let (id, ms) = (t.id, s.position_ms);
-                        self.start(id, Start::PlayAt(ms), audio)?;
+                        self.start(Start::PlayAt(id, ms), audio)?;
                     } else {
                         self.play_first(audio)?;
                     }
