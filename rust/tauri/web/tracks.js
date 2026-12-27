@@ -145,7 +145,15 @@ function renderList() {
       el.classList.toggle("striped", row.striped);
       el.classList.toggle("active", isPlaying(row));
       el.classList.toggle("child", row.list !== null || state.grouping !== "None");
-      el.title = track.unavailable ? track.path + "\n文件不存在或无法访问" : track.path;
+      const hint = [track.path];
+      if (track.title) hint.push("标题：" + track.title);
+      if (track.artist) hint.push("歌手：" + track.artist);
+      if (track.album) hint.push("专辑：" + track.album);
+      if (row.list === null) {
+        hint.push(track.playlist_names ? "所在歌单：" + track.playlist_names : "未加入歌单");
+        if (track.unavailable) hint.push("文件不存在或无法访问");
+      }
+      el.title = hint.join("\n");
       const fields = element("div");
       fields.className = "fields";
       fields.append(element("span", track.title));
@@ -342,9 +350,9 @@ function contextMenu(row) {
   } else if (row?.list != null) {
     entries.push(...imports(row.list), ["排序歌单", () => send({ Sort: row.list })], null,
       ["重命名", () => ask("重命名歌单", row.name, name => send({ Rename: [row.list, name] }))],
-      [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？音乐库中的歌曲会保留。", null, () => send({ Delete: row.list }))], null);
+      [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？此操作无法撤销，音乐文件会保留。", null, () => send({ Delete: row.list }))], null);
   }
-  if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "", name => send({ Create: name }))]);
+  if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "新建歌单", name => send({ Create: name }))]);
   else entries.push(["分组方式", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
     ["重新读取歌曲信息", () => send("RescanLibrary")]);
   const scope = state.playlist === null ? "Library" : "Playlists";

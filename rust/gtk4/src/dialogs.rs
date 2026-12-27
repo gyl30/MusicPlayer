@@ -21,6 +21,14 @@ fn pick(
         Some("添加"),
         Some("取消"),
     );
+    if !folder {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("音频文件"));
+        for extension in player_core::AUDIO_EXTENSIONS {
+            filter.add_suffix(extension);
+        }
+        chooser.add_filter(&filter);
+    }
     chooser.set_select_multiple(true);
     let player = player.clone();
     glib::spawn_future_local(async move {
@@ -60,11 +68,14 @@ pub(super) fn ask(
     let body = dialog.content_area();
     inherit_theme(parent, &body);
     body.set_spacing(12);
-    body.append(&gtk::Label::new(Some(title)));
+    let label = gtk::Label::new(Some(title));
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_max_width_chars(38);
+    body.append(&label);
     let input = value.map(|name| {
         let input = gtk::Entry::builder()
             .text(name)
-            .max_length(120)
             .activates_default(true)
             .build();
         body.append(&input);
@@ -75,6 +86,10 @@ pub(super) fn ask(
     } else {
         ResponseType::Cancel
     });
+    if let Some(entry) = &input {
+        gtk::prelude::GtkWindowExt::set_focus(&dialog, Some(entry));
+        entry.select_region(0, -1);
+    }
     dialog.connect_response(move |d, response| {
         if response == ResponseType::Accept {
             let text = input.as_ref().map(|e| e.text().trim().to_string());
@@ -294,11 +309,7 @@ impl Actions<'_> {
                 Choice::Folder => pick(&parent, &player, source, true),
                 Choice::Edit(id) => {
                     let state = player.snapshot();
-                    let old = state
-                        .playlists
-                        .iter()
-                        .find(|p| Some(p.id) == id)
-                        .map_or("", |p| &p.name);
+                    let old = player_desktop::library::playlist_name(&state, id);
                     ask(
                         &parent,
                         if id.is_some() {

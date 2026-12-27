@@ -152,7 +152,10 @@ async fn pick(
     let files = if folder {
         dialog.pick_folders().await
     } else {
-        dialog.pick_files().await
+        dialog
+            .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
+            .pick_files()
+            .await
     };
     if let Some(files) = files {
         let player = player.upgrade().ok_or("播放器已退出")?;

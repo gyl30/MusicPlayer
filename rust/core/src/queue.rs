@@ -76,15 +76,12 @@ impl Order {
     }
 
     pub fn adjacent(&mut self, current: TrackId, mode: Mode, action: Advance) -> Option<TrackId> {
+        if mode == Mode::SingleLoop && action == Advance::Finished {
+            return Some(current);
+        }
         let n = self.original.len();
         if n == 0 {
             return None;
-        }
-        if mode == Mode::SingleLoop
-            && action == Advance::Finished
-            && self.original.contains(&current)
-        {
-            return Some(current);
         }
         if self.removed_position.is_some() && self.original.contains(&current) {
             self.removed_position = None;
@@ -216,7 +213,7 @@ mod properties {
                 } else {
                     (prev, next)
                 };
-                let finished = if mode == Mode::SingleLoop && remaining.contains(&current) {
+                let finished = if mode == Mode::SingleLoop {
                     Some(current)
                 } else {
                     next

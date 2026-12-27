@@ -17,6 +17,7 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
         id: row.get(0)?,
         path: row.get(1)?,
+        playlist_names: None,
         unavailable: false,
         title: row.get(2)?,
         artist: row.get(3)?,
@@ -78,14 +79,14 @@ impl Library {
         let mut db = Connection::open(dir.join("library.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(3))?;
         db.execute_batch("
-            PRAGMA foreign_keys=ON;
+            PRAGMA foreign_keys=OFF;
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS tracks(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL,
                 title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL,
                 play_count INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL);
+            CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS entries(
                 list INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
                 track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -97,6 +98,26 @@ impl Library {
             INSERT INTO lists(name) SELECT '默认列表' WHERE NOT EXISTS (SELECT 1 FROM lists);
         ")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let unique_names: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list('lists') WHERE origin='u')",
+            [],
+            |row| row.get(0),
+        )?;
+        if unique_names {
+            // 保留删除过的最高编号，旧会话中的歌单 ID 不能指向新歌单。
+            tx.execute_batch("
+                CREATE TABLE new_lists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+                INSERT INTO new_lists SELECT id, name FROM lists;
+                UPDATE sqlite_sequence SET seq=MAX(seq, (SELECT seq FROM sqlite_sequence WHERE name='lists'))
+                    WHERE name='new_lists';
+                DROP TABLE lists;
+                ALTER TABLE new_lists RENAME TO lists;
+            ")?;
+            ensure!(
+                !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+                "歌单升级后存在无效关联"
+            );
+        }
         let has_count: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='play_count')",
             [],
@@ -109,6 +130,7 @@ impl Library {
             )?;
         }
         tx.commit()?;
+        db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self(db))
     }
 
@@ -173,10 +195,10 @@ impl Library {
         )?)
     }
 
-    pub fn restore_list(
+    pub fn containing_list(
         &self,
         track: TrackId,
-        preferred: PlaylistId,
+        preferred: Option<PlaylistId>,
     ) -> Result<Option<PlaylistId>> {
         Ok(self
             .0

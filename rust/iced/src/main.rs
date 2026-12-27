@@ -608,15 +608,9 @@ impl App {
                     }
                     Choice::Send(cmd) => return self.send(cmd),
                     Choice::Edit(id) => {
-                        let name = self
-                            .state
-                            .playlists
-                            .iter()
-                            .find(|p| Some(p.id) == id)
-                            .map(|p| p.name.clone())
-                            .unwrap_or_default();
-                        self.popup = Popup::Name(id, name);
-                        return operation::focus("name");
+                        let name = player_desktop::library::playlist_name(&self.state, id);
+                        self.popup = Popup::Name(id, name.into());
+                        return operation::focus("name").chain(operation::select_all("name"));
                     }
                     Choice::Confirm(prompt, cmd) => self.popup = Popup::Confirm(prompt, cmd),
                     Choice::Files | Choice::Folder => {
@@ -785,7 +779,9 @@ impl App {
         let files = if folder {
             dialog.pick_folder().map(|p| vec![p])
         } else {
-            dialog.pick_files()
+            dialog
+                .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
+                .pick_files()
         };
         files.map_or_else(Task::none, |files| {
             self.send(Command::ImportTo(self.library.source(), files))

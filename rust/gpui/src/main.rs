@@ -144,6 +144,8 @@ impl View {
         }
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
             self.menu = vec![(label, Choice::Send(cmd))];
+            self.menu_index = None;
+            self.parent_menu.clear();
         }
         self.state = next;
         if self.editing && self.editor.pending_submit {
@@ -201,16 +203,13 @@ impl View {
         self.searching = matches!(purpose, Purpose::Search);
         let value = match purpose {
             Purpose::Search => self.state.query.clone(),
-            Purpose::Create => String::new(),
-            Purpose::Rename(id) => self
-                .state
-                .playlists
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| p.name.clone())
-                .unwrap_or_default(),
+            Purpose::Create => "新建歌单".into(),
+            Purpose::Rename(id) => {
+                player_desktop::library::playlist_name(&self.state, Some(id)).into()
+            }
         };
         self.editor = Editor::new(purpose, value);
+        self.editor.select_all();
         self.editing = true;
     }
 
@@ -234,6 +233,9 @@ impl View {
             }
             Purpose::Create | Purpose::Rename(_) => {
                 if accept {
+                    if self.editor.text.trim().is_empty() {
+                        return;
+                    }
                     let text = self.editor.text.clone();
                     let command = if let Purpose::Rename(id) = self.editor.purpose {
                         Command::Rename(id, text)

@@ -10,7 +10,7 @@ export struct LyricRow {
 }
 
 export struct Song {
-    title: string, artist: string, album: string, duration: string,
+    title: string, artist: string, album: string, duration: string, hint: string,
     header: bool, striped: bool, expanded: bool, expandable: bool, active: bool, selected: bool
 }
 export enum ListStep { up, down, home, end }
@@ -65,7 +65,7 @@ export component PlayerWindow inherits Window {
     in-out property <[MenuItem]> options;
     in property <bool> in-submenu;
     in property <bool> compact-menu;
-    in property <bool> cleanup-menu;
+    in property <bool> confirmation;
     in property <int> menu-height;
     callback next-option(int, bool) -> int;
     pure callback lyric-button(bool, bool) -> LyricButton;
@@ -145,7 +145,7 @@ export component PlayerWindow inherits Window {
             lyrics-list.content-y += abs(root.lyric-delta) > 0.5px ? root.lyric-delta * 0.1 : root.lyric-delta;
         }
     }
-    changed editing => { if root.editing {root.searching = false; input.focus();} }
+    changed editing => { if root.editing {root.searching = false; input.focus(); input.select-all();} }
     changed lyrics => { root.resize-for-lyrics(root.lyrics); root.reflow-lyrics(); root.resume-follow(); }
     in-out property <int> menu-index: -1;
     forward-focus: keys;
@@ -397,6 +397,7 @@ export component PlayerWindow inherits Window {
                             enabled: root.playlist && !song.header;
                             allow-move: true; data: root.drag-data(index);
                             area := TouchArea {
+                                if !song.header: Tooltip { text: @markdown("\{song.hint}"); }
                                 mouse-cursor: pointer;
                                 pointer-event(e) => {
                                     if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
@@ -488,24 +489,24 @@ export component PlayerWindow inherits Window {
     if root.options.length > 0: Rectangle {
         TouchArea {pointer-event(e) => {if e.kind == PointerEventKind.down {root.options = [];}}}
         Rectangle {
-            width: root.cleanup-menu ? min(410px, root.width - 10px) : root.compact-menu ? 130px : 208px;
+            width: root.confirmation ? min(410px, root.width - 10px) : root.compact-menu ? 130px : 208px;
             height: min(root.height - 10px, root.menu-height * 1px + 10px + self.header);
-            property <length> header: root.in-submenu ? 32px : 0px;
+            property <length> header: root.in-submenu || root.confirmation ? 32px : 0px;
             x: clamp(root.menu-x,5px,root.width - self.width - 5px);
             y: clamp(root.menu-y,5px,root.height - self.height - 5px);
             border-radius: root.compact-menu ? 0px : 6px; border-width: 1px; border-color: Colors.edge; background: Colors.surface;
             drop-shadow-blur: 14px; drop-shadow-color: #0003;
-            if root.in-submenu: Rectangle {
+            if root.in-submenu || root.confirmation: Rectangle {
                 x: 5px; y: 5px; width: parent.width - 10px; height: 32px;
                 background: back.has-hover ? Colors.tint : transparent;
-                Label { x: 8px; text: "‹  返回"; }
+                Label { x: 8px; text: root.confirmation ? "取消" : "‹  返回"; }
                 back := TouchArea { mouse-cursor: pointer; clicked => {root.act(menu-back,0);} }
             }
             menu-list := ScrollView {
                 content-height: root.menu-height * 1px;
                 x: 5px; y: 5px + parent.header; width: parent.width - 10px; height: parent.height - 10px - parent.header;
                 property <int> current: root.menu-index;
-                property <length> row-size: root.compact-menu ? 29px : 32px;
+                property <length> row-size: root.confirmation ? 76px : root.compact-menu ? 29px : 32px;
                 property <length> top: self.current >= 0 && self.current < root.options.length ? root.options[self.current].top * 1px : 0px;
                 changed current => {
                     if self.current < 0 { self.content-y = 0px; }
@@ -518,6 +519,7 @@ export component PlayerWindow inherits Window {
                     if option.separator: Rectangle {height: 1px; background: Colors.edge;}
                     if !option.separator: Label {
                         x: root.compact-menu ? 20px : 8px; width: parent.width - self.x - 14px; text: option.label;
+                        wrap: root.confirmation ? word-wrap : no-wrap;
                         color: option.enabled ? Colors.ink : Colors.menu-disabled;
                     }
                     if option.submenu: Label {x: parent.width - 10px; text: "›"; color: option.enabled ? Colors.muted : Colors.menu-disabled;}

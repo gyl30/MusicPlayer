@@ -6,11 +6,15 @@
 
 ## Linux 开发环境
 
-在 Ubuntu 或 Debian 上，先安装编译工具、ALSA 开发文件和中文字体。
+在 Ubuntu 或 Debian 上，先安装编译工具、ALSA 和 FFmpeg 开发文件及中文字体。
 
 ```sh
-sudo apt-get install build-essential pkg-config libasound2-dev fonts-noto-cjk
+sudo apt-get install build-essential pkg-config libasound2-dev fonts-noto-cjk \
+    libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
 ```
+
+Cargo 通过 `ffmpeg-next` 链接本机 FFmpeg，启用 `format` 和 `software-resampling`。
+构建时 bindgen 需要 libclang。Rust 版无需先构建 Qt 版。
 
 根据目标补充系统依赖。下表列出 Linux 上主要的附加依赖。
 
@@ -47,10 +51,11 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 
 | 操作 | 方法 |
 | --- | --- |
-| 导入 | 选择「音乐库」或目标歌单，用加号选文件或文件夹。把文件拖到歌单名或其中的歌曲上可指定目标歌单 |
+| 导入 | 选择「音乐库」或目标歌单，用加号选文件或文件夹。文件选择器和目录扫描共用支持的扩展名，包括 Rust 版保留的 `.aac`。把文件拖到歌单名或其中的歌曲上可指定目标歌单 |
 | 查找 | 按 Ctrl+F 打开搜索，再按一次全选搜索词。按回车选中首条匹配歌曲，再按回车播放。按 Esc 退出搜索 |
 | 列表导航 | 列表获焦后按 Home 或 End 跳到首行或末行，按住 Shift 可从原位置连续选择。在歌单首曲按 ↑ 可回到标题，按回车展开或折叠 |
-| 管理歌单 | 在歌单页右键新建，在歌单名上右键排序、重命名或删除。至少保留一个歌单 |
+| 管理歌单 | 在歌单页右键新建，默认名称为「新建歌单」，允许重名。在歌单名上右键排序、重命名或删除。至少保留一个歌单 |
+| 查看详情 | 悬停在歌曲上查看歌名、歌手、专辑和完整路径。在音乐库中还可查看所属歌单 |
 | 管理歌曲 | 展开歌单，拖到歌曲的上半行或下半行可插到它之前或之后，右键复制或移动到其他歌单。在音乐库右键可按歌手、专辑分组 |
 | 清理失效文件 | 右键选择清理并核对数量。歌单页只移除所有歌单里的失效关联，音乐库页同时删除对应的曲库记录 |
 | 播放 | 双击歌曲或按空格播放，空格暂停或继续。左右键跳转 5 秒，Ctrl 加左右键切歌。拖动进度条时预览时间，松开后跳转 |
@@ -69,28 +74,33 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 ## 数据和播放
 
 `player-core` 使用 rodio 和 Symphonia 播放、lofty 读取标签、rusqlite 保存曲库。
+当 rodio 无法打开音频或 lofty 无法读取文件时，改用 FFmpeg 读取本地只读文件流，
+支持播放 Opus 和读取 WebM 的标签与内嵌歌词。
 播放线程持有播放器和数据库连接，文件夹扫描由另一个线程分批返回结果。
 `player-desktop` 提供行选择、歌单菜单、系统托盘、封面取色和 SVG 图标。
 Tauri 的静态页面通过本地命令接收状态变化。
 
 - Linux 默认数据库通常位于 `~/.local/share/musicplayerrust/library.sqlite3`。
   用环境变量 `MUSICPLAYER_DATA_DIR` 指定其他目录。C++ 版继续使用自己的数据库。
-- 六个 Rust 目标共享歌曲、歌单和播放次数。首次打开旧数据库时会自动补充播放次数字段。
+- 六个 Rust 目标共享歌曲、歌单和播放次数。首次打开旧数据库时会自动补充播放次数字段，
+  移除歌单名的唯一性限制，保留歌单编号、曲目顺序和会话。
   移除歌单曲目保留曲库记录，从音乐库删除会同步移除
   所有歌单中的对应记录。这些操作都保留磁盘上的音频文件。
 - 各目标按可执行文件名分别保存窗口大小、主题、音量、播放模式、当前歌曲和进度。
   启动时恢复上次位置，等待用户开始播放。点击停止会清空当前歌曲和播放位置。
 - 支持列表循环、单曲循环、随机和顺序播放。切换页面和搜索不会重置播放队列。
+  从音乐库点播时，优先按歌曲所属的第一个歌单续播，无所属歌单时按音乐库续播。
+  自动跳过播放失败的歌曲后，界面保留失败提示。
   顺序播放时在最后一首手动点下一首保留原状态，自然播完后停止。
 - 歌词优先读取同名的 `.lrc` 或 `.LRC`，再查找内嵌标签。封面优先使用内嵌图片，
   其次查找同目录下的 cover、folder、front、album 图片。无封面时按文件路径生成图案。
-- 音频测试覆盖 MP3、FLAC、PCM WAV、AAC、M4A 和 MP4 中的 AAC、Ogg 和 WebM 中的 Vorbis。
-  文件扩展名不能确定实际编码，Symphonia 与 Qt 版所用的 FFmpeg 解码范围不同。
+- 音频测试覆盖 MP3、FLAC、PCM WAV、AAC、M4A 和 MP4 中的 AAC、Ogg 和 WebM 中的 Vorbis 与 Opus。
+  文件扩展名不能确定实际编码，后备解码能力取决于本机 FFmpeg 启用的解码器。
 
 ## 验收
 
 常规核心测试无需音频设备。带 `--include-ignored` 的测试还需要可用的音频输出和
-包含 libmp3lame、libvorbis 编码器的 FFmpeg，只播放临时生成的静音文件。
+包含 libmp3lame、libvorbis 和 libopus 编码器的 FFmpeg，只播放临时生成的静音文件。
 
 ```sh
 cargo test --workspace --locked
@@ -128,7 +138,7 @@ GTK4 另测在首帧显示时立即点击静音，退出后核对保存的音量
 当前歌词文字与背景配色。
 
 `check_ui_interaction.py` 使用相同的窗口环境和临时静音 WAV，需要可用的音频输出。
-它检查连续扩选与收缩、方向键滚动、Home 和 End 首尾定位、歌单标题回车折叠与展开、
+它检查悬停详情、创建同名歌单后仅重命名目标歌单、连续扩选与收缩、方向键滚动、Home 和 End 首尾定位、歌单标题回车折叠与展开、
 搜索焦点、浅色与深色主题的播放标记，
 以及自然续播保留选区、手动切歌让选区跟随播放行的行为。
 搜索部分覆盖空白输入、重复按 Ctrl+F 替换搜索词，以及宽窗口保留歌词侧栏、窄窗口收起覆盖歌词。

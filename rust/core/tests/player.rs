@@ -619,3 +619,56 @@ fn removing_after_a_reorder_uses_the_latest_neighbors() {
     });
     assert_eq!(next.current.unwrap().id, right);
 }
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn library_play_uses_first_membership_without_switching_pages() {
+    let dir = tempdir().unwrap();
+    let files = ["1.wav", "2.wav", "3.wav"].map(|name| dir.path().join(name));
+    for file in &files {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "library").unwrap();
+    let first = player.snapshot().playlist.unwrap();
+    player.send(ImportTo(None, files.to_vec()));
+    let state = until(&player, |s| s.tracks.len() == 3);
+    let [a, b, c] = [0, 1, 2].map(|i| state.tracks[i].id);
+    player.send(AddTo(first, vec![a, c]));
+    player.send(Create("另一个歌单".into()));
+    let second = until(&player, |s| s.playlists.len() == 2).playlist.unwrap();
+    player.send(AddTo(second, vec![a]));
+    player.send(Open(None));
+    player.send(Search("1".into()));
+    player.send(Play(a));
+    let view = until(&player, |s| s.playback == Playback::Playing);
+    assert_eq!(view.playlist, None);
+    assert_eq!(view.playing_list, Some(first));
+    player.send(Next);
+    let next = until(&player, |s| s.current.as_ref().is_some_and(|t| t.id != a));
+    assert_eq!(next.current.unwrap().id, c);
+    player.send(Search(String::new()));
+    player.send(Play(b));
+    let free = until(&player, |s| s.current.as_ref().is_some_and(|t| t.id == b));
+    assert_eq!(free.playing_list, None);
+    player.send(Next);
+    until(&player, |s| s.current.as_ref().is_some_and(|t| t.id == c));
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn automatic_skip_keeps_the_missing_file_notice() {
+    let dir = tempdir().unwrap();
+    let files = ["missing.wav", "next.wav"].map(|name| dir.path().join(name));
+    for file in &files {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "skip").unwrap();
+    player.send(Import(files.to_vec()));
+    let state = until(&player, |s| s.tracks.len() == 2);
+    fs::remove_file(&files[0]).unwrap();
+    player.send(Play(state.tracks[0].id));
+    let next = until(&player, |s| s.playback == Playback::Playing);
+    assert_eq!(next.current.unwrap().id, state.tracks[1].id);
+    assert!(next.status.contains("missing.wav"), "{}", next.status);
+    until(&player, |s| s.status.is_empty());
+}

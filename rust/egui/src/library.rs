@@ -15,7 +15,7 @@ use player_desktop::{
 };
 
 pub enum Dialog {
-    Name(Option<PlaylistId>, String),
+    Name(Option<PlaylistId>, String, bool),
     Confirm(String, Command),
 }
 
@@ -82,7 +82,7 @@ impl App {
                 } else if let Some(first) = s.playlists.first() {
                     self.player.send(Command::Open(Some(first.id)));
                 } else {
-                    self.dialog = Some(Dialog::Name(None, String::new()));
+                    self.dialog = Some(Dialog::Name(None, "新建歌单".into(), true));
                 }
             }
             if active {
@@ -213,7 +213,9 @@ impl App {
         let files = if folder {
             picker.pick_folder().map(|p| vec![p])
         } else {
-            picker.pick_files()
+            picker
+                .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
+                .pick_files()
         };
         if let Some(files) = files {
             self.player.send(Command::ImportTo(list, files));
@@ -240,7 +242,7 @@ impl App {
             }
         }
         if ui.button("新建歌单").clicked() {
-            self.dialog = Some(Dialog::Name(None, String::new()));
+            self.dialog = Some(Dialog::Name(None, "新建歌单".into(), true));
             ui.close();
         }
     }
@@ -299,13 +301,8 @@ impl App {
                     self.player.send(cmd);
                 }
                 Choice::Edit(id) => {
-                    let name = s
-                        .playlists
-                        .iter()
-                        .find(|p| Some(p.id) == id)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default();
-                    self.dialog = Some(Dialog::Name(id, name));
+                    let name = player_desktop::library::playlist_name(s, id);
+                    self.dialog = Some(Dialog::Name(id, name.into(), true));
                 }
                 Choice::Confirm(prompt, cmd) => self.dialog = Some(Dialog::Confirm(prompt, cmd)),
                 Choice::Disabled | Choice::Separator | Choice::Submenu(_) => {}
@@ -358,6 +355,15 @@ impl App {
                     }
                     let list = row.list;
                     let header = row.id().is_none();
+                    let hit = if header {
+                        hit
+                    } else {
+                        hit.on_hover_ui_at_pointer(|ui| {
+                            if let Some(text) = row.tooltip() {
+                                ui.label(text);
+                            }
+                        })
+                    };
                     let play = row.play();
                     if hit.clicked()
                         || ((hit.secondary_clicked() || hit.drag_started()) && !selected)
@@ -475,14 +481,21 @@ impl App {
             ui.set_width(300.);
             let mut enter = false;
             let command = match dialog {
-                Dialog::Name(id, text) => {
+                Dialog::Name(id, text, opening) => {
                     ui.heading(if id.is_some() {
                         "重命名歌单"
                     } else {
                         "新建歌单"
                     });
-                    let edit = ui.text_edit_singleline(text);
-                    edit.request_focus();
+                    let mut edit = TextEdit::singleline(text).show(ui);
+                    if std::mem::take(opening) {
+                        edit.response.request_focus();
+                        let end = CCursor::new(text.chars().count());
+                        edit.state
+                            .cursor
+                            .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+                        edit.state.store(ctx, edit.response.id);
+                    }
                     enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     (!text.trim().is_empty()).then(|| match *id {
                         Some(id) => Command::Rename(id, text.clone()),

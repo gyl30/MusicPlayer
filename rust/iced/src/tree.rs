@@ -6,7 +6,9 @@ use iced::{
     Center, Color, Element, Fill,
     advanced::text::Paragraph as _,
     border, color, mouse, padding,
-    widget::{Column, button, column, container, mouse_area, row, scrollable, space, stack, text},
+    widget::{
+        Column, button, column, container, mouse_area, row, scrollable, space, stack, text, tooltip,
+    },
 };
 use player_core::{Command, Grouping, Theme};
 use player_desktop::library::Menu;
@@ -256,7 +258,7 @@ impl App {
                 container::Style::default()
             }
         });
-        mouse_area(
+        let area = mouse_area(
             container(line)
                 .padding(padding::horizontal(inset))
                 .width(Fill)
@@ -265,7 +267,15 @@ impl App {
         .on_press(Message::Select(i))
         .on_double_click(Message::Activate(i))
         .on_release(Message::Drop(i))
-        .on_right_press(Message::Menu(Menu::Context(Some(i))))
-        .into()
+        .on_right_press(Message::Menu(Menu::Context(Some(i))));
+        if let Some(hint) = r.tooltip() {
+            tooltip(area, text(hint).size(13), tooltip::Position::FollowCursor)
+                .style(container::bordered_box)
+                .padding(5)
+                .delay(std::time::Duration::from_millis(600))
+                .into()
+        } else {
+            area.into()
+        }
     }
 }

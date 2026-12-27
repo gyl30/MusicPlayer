@@ -381,6 +381,7 @@ fn branch(state: &Snapshot, row: &Row) -> gtk::Box {
 fn song(state: &Snapshot, row: &Row, columns: bool) -> gtk::Box {
     let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     widget.add_css_class("song");
+    widget.set_tooltip_text(row.tooltip().as_deref());
     if row.list.is_some() || state.grouping != Grouping::None {
         widget.add_css_class("child");
     }

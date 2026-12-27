@@ -40,11 +40,22 @@ impl Catalog {
             .as_ref()
             .is_none_or(|(group, _)| *group != grouping)
         {
+            let mut names = HashMap::<TrackId, String>::new();
+            for list in self.lists.iter() {
+                for track in list.tracks.iter() {
+                    let entry = names.entry(track.id).or_default();
+                    if !entry.is_empty() {
+                        entry.push('、');
+                    }
+                    entry.push_str(&list.name);
+                }
+            }
             self.library = Some((
                 grouping,
                 db.tracks(None, grouping)?
                     .into_iter()
                     .map(|mut track| {
+                        track.playlist_names = names.remove(&track.id).map(String::into_boxed_str);
                         track.unavailable = !std::path::Path::new(&track.path).is_file();
                         Arc::new(track)
                     })
@@ -168,6 +179,38 @@ impl SearchIndex {
 mod properties {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn filtered_library_lists_each_membership_once_in_playlist_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let first = db.playlists()?[0].id;
+        db.rename(first, "乙")?;
+        let second = db.create("甲")?;
+        let song = Track {
+            path: "one.wav".into(),
+            ..Default::default()
+        };
+        for list in [second, first] {
+            db.import(Some(list), std::slice::from_ref(&song))?;
+        }
+        let mut catalog = Catalog::default();
+        let lists = db.playlists()?;
+        let mut view = Snapshot {
+            query: "one".into(),
+            ..Default::default()
+        };
+        catalog.refresh(&db, &lists)?;
+        catalog.display(&db, &mut view)?;
+        assert_eq!(view.tracks[0].playlist_names.as_deref(), Some("乙、甲"));
+        let id = view.tracks[0].id;
+        db.remove(Some(first), &[id])?;
+        db.remove(Some(second), &[id])?;
+        catalog.refresh(&db, &lists)?;
+        catalog.display(&db, &mut view)?;
+        assert_eq!(view.tracks[0].playlist_names, None);
+        Ok(())
+    }
 
     #[test]
     fn searches_match_qt_simple_case_folding_in_both_views() -> Result<()> {

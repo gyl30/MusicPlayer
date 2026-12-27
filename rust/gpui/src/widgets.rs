@@ -133,23 +133,44 @@ pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }
 
-pub struct LyricsTooltip(pub gpui::WeakEntity<View>, pub Palette);
+pub enum Tooltip {
+    Lyrics(gpui::WeakEntity<View>, Palette),
+    Song(gpui::WeakEntity<View>, Palette, usize),
+}
 
-impl Render for LyricsTooltip {
+impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !window.is_window_hovered() {
             return div();
         }
-        let text = self.0.upgrade().map_or("", |view| {
-            let view = view.read(cx);
-            player_desktop::transport::lyrics_tooltip(!view.state.lyrics.is_empty(), view.lyrics)
-        });
+        let (text, palette) = match self {
+            Self::Lyrics(view, palette) => {
+                let Some(view) = view.upgrade() else {
+                    return div();
+                };
+                let view = view.read(cx);
+                let tip = player_desktop::transport::lyrics_tooltip(
+                    !view.state.lyrics.is_empty(),
+                    view.lyrics,
+                );
+                (tip.to_owned(), *palette)
+            }
+            Self::Song(view, palette, index) => {
+                let Some(text) = view
+                    .upgrade()
+                    .and_then(|v| v.read(cx).library.rows.get(*index)?.tooltip())
+                else {
+                    return div();
+                };
+                (text, *palette)
+            }
+        };
         div()
             .rounded_md()
             .border_1()
-            .border_color(self.1.border)
-            .bg(self.1.surface)
-            .text_color(self.1.fg)
+            .border_color(palette.border)
+            .bg(palette.surface)
+            .text_color(palette.fg)
             .text_size(px(13.))
             .px(px(8.))
             .py(px(4.))

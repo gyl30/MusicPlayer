@@ -221,6 +221,7 @@ impl View {
             .enumerate()
             .map(|(i, r)| Song {
                 title: r.title().into(),
+                hint: r.tooltip().unwrap_or_default().into(),
                 artist: r.artist().into(),
                 album: r.album().into(),
                 duration: r.duration.as_str().into(),
@@ -255,6 +256,7 @@ impl View {
             && entries
                 .iter()
                 .any(|(_, choice)| matches!(choice, Choice::Separator));
+        let confirmation = player_desktop::library::is_confirmation(&entries);
         let mut height = 0;
         let labels = entries
             .iter()
@@ -268,6 +270,8 @@ impl View {
                 };
                 height += if item.separator {
                     3
+                } else if confirmation {
+                    76
                 } else if compact {
                     29
                 } else {
@@ -277,10 +281,7 @@ impl View {
             })
             .collect::<Vec<_>>();
         ui.set_menu_index(-1);
-        ui.set_cleanup_menu(matches!(
-            entries.as_slice(),
-            [(_, Choice::Send(Command::ConfirmCleanup(_)))]
-        ));
+        ui.set_confirmation(confirmation);
         ui.set_compact_menu(compact);
         ui.set_menu_height(height);
         ui.set_in_submenu(!self.parent.is_empty());
@@ -309,7 +310,9 @@ impl View {
             Choice::Send(command) => Some(command),
             Choice::Files | Choice::Folder => {
                 let paths = if matches!(choice, Choice::Files) {
-                    rfd::FileDialog::new().pick_files()?
+                    rfd::FileDialog::new()
+                        .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
+                        .pick_files()?
                 } else {
                     vec![rfd::FileDialog::new().pick_folder()?]
                 };
@@ -317,14 +320,7 @@ impl View {
             }
             Choice::Edit(id) => {
                 self.rename = id;
-                ui.set_name(
-                    self.snapshot
-                        .playlists
-                        .iter()
-                        .find(|p| Some(p.id) == id)
-                        .map_or("", |p| p.name.as_str())
-                        .into(),
-                );
+                ui.set_name(player_desktop::library::playlist_name(&self.snapshot, id).into());
                 ui.set_prompt(
                     if id.is_some() {
                         "修改歌单名称"

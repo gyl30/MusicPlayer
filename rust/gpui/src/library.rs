@@ -1,7 +1,7 @@
 use crate::{
     View,
     editor::Purpose,
-    widgets::{LyricsTooltip, Palette, TrackDrag, gradient, row},
+    widgets::{Palette, Tooltip, TrackDrag, gradient, row},
 };
 use gpui::{prelude::*, *};
 use player_core::Command;
@@ -44,6 +44,7 @@ impl View {
             Choice::Disabled | Choice::Separator | Choice::Submenu(_) => None,
             Choice::Send(c) => Some(c),
             Choice::Files => rfd::FileDialog::new()
+                .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
                 .pick_files()
                 .map(|paths| Command::ImportTo(self.library.source(), paths)),
             Choice::Folder => rfd::FileDialog::new()
@@ -87,7 +88,14 @@ impl View {
             player_core::Theme::Xp => 0x8a877b,
             player_core::Theme::Mac => 0x8a8a8a,
         });
-        let row_height = if song_menu { 29. } else { 32. };
+        let confirmation = player_desktop::library::is_confirmation(&self.menu);
+        let row_height = if confirmation {
+            76.
+        } else if song_menu {
+            29.
+        } else {
+            32.
+        };
         let height = px(self
             .menu
             .iter()
@@ -99,12 +107,14 @@ impl View {
                 }
             })
             .sum::<f32>()
-            + if submenu { 42. } else { 10. })
+            + if submenu || confirmation { 42. } else { 10. })
         .min(size.height - px(12.));
-        let width = match self.menu.as_slice() {
-            [(_, Choice::Send(Command::ConfirmCleanup(_)))] => px(410.).min(size.width - px(12.)),
-            _ if song_menu => px(130.),
-            _ => px(208.),
+        let width = if confirmation {
+            px(410.).min(size.width - px(12.))
+        } else if song_menu {
+            px(130.)
+        } else {
+            px(208.)
         };
         let border = px(if p.xp { 3. } else { 1. });
         let pos = self.menu_origin - point(border, border);
@@ -146,7 +156,7 @@ impl View {
                     .p(px(4.))
                     .bg(p.surface)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .when(submenu, |d| {
+                    .when(submenu || confirmation, |d| {
                         d.child(
                             row()
                                 .id("back")
@@ -156,7 +166,11 @@ impl View {
                                 .px(px(8.))
                                 .cursor_pointer()
                                 .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
-                                .child("‹  返回")
+                                .child(if confirmation {
+                                    "取消"
+                                } else {
+                                    "‹  返回"
+                                })
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.menu_back();
                                     cx.notify()
@@ -189,7 +203,12 @@ impl View {
                                     .rounded_md()
                                     .pl(px(if song_menu { 20. } else { 8. }))
                                     .pr(px(5.))
-                                    .child(div().flex_1().truncate().child(text.clone()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .when(!confirmation, |d| d.truncate())
+                                            .child(text.clone()),
+                                    )
                                     .when(submenu, |d| d.child("›"))
                                     .when(!enabled, |d| d.text_color(disabled))
                                     .when(enabled, |d| {
@@ -387,7 +406,7 @@ impl View {
                     .role(Role::Button)
                     .aria_label(lyrics.label)
                     .aria_description(tip)
-                    .tooltip(move |_, cx| cx.new(|_| LyricsTooltip(view.clone(), p)).into())
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip::Lyrics(view.clone(), p)).into())
                     .on_click(cx.listener(|s, _, win, cx| s.toggle_lyrics(win, cx))),
             )
             .child(popup("theme", Menu::Theme))
@@ -628,9 +647,14 @@ impl View {
                                         cx.notify()
                                     }));
                                 if !header {
-                                    line = line.on_drag(TrackDrag(i), |drag, _, _, cx| {
-                                        cx.new(|_| drag.clone())
-                                    });
+                                    let view = cx.weak_entity();
+                                    line = line
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| Tooltip::Song(view.clone(), p, i)).into()
+                                        })
+                                        .on_drag(TrackDrag(i), |drag, _, _, cx| {
+                                            cx.new(|_| drag.clone())
+                                        });
                                 }
                                 if let Some(id) = item.list {
                                     line = line

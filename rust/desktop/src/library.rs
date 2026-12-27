@@ -53,6 +53,35 @@ impl Row {
         self.song.as_ref().map_or("", |song| &song.album)
     }
 
+    pub fn tooltip(&self) -> Option<String> {
+        let song = self.song.as_ref()?;
+        let mut text = song.path.clone();
+        for (label, value) in [
+            ("标题", &song.title),
+            ("歌手", &song.artist),
+            ("专辑", &song.album),
+        ] {
+            if !value.is_empty() {
+                text.push('\n');
+                text.push_str(label);
+                text.push('：');
+                text.push_str(value);
+            }
+        }
+        if self.list.is_none() {
+            if let Some(names) = &song.playlist_names {
+                text.push_str("\n所在歌单：");
+                text.push_str(names);
+            } else {
+                text.push_str("\n未加入歌单");
+            }
+            if song.unavailable {
+                text.push_str("\n文件不存在或无法访问");
+            }
+        }
+        Some(text)
+    }
+
     pub fn is_current(&self, state: &Snapshot) -> bool {
         (self.list.is_none() || self.list == state.playing_list)
             && state
@@ -531,6 +560,24 @@ pub enum Menu {
 
 pub type Entries = Vec<(String, Choice)>;
 
+pub fn playlist_name(state: &Snapshot, id: Option<PlaylistId>) -> &str {
+    state
+        .playlists
+        .iter()
+        .find(|p| Some(p.id) == id)
+        .map_or("新建歌单", |p| p.name.as_str())
+}
+
+pub fn is_confirmation(entries: &Entries) -> bool {
+    matches!(
+        entries.as_slice(),
+        [(
+            _,
+            Choice::Send(Command::ConfirmCleanup(_) | Command::Remove(..) | Command::Delete(_))
+        )]
+    )
+}
+
 impl Library {
     pub fn menu(&self, state: &Snapshot, menu: Menu) -> Entries {
         use Choice::*;
@@ -629,7 +676,13 @@ impl Library {
             if state.playlists.len() > 1 {
                 entries.push((
                     "删除歌单".into(),
-                    Confirm("确认删除该歌单".into(), Command::Delete(id)),
+                    Confirm(
+                        format!(
+                            "删除歌单“{}”？此操作无法撤销，音乐文件会保留。",
+                            playlist_name(state, Some(id))
+                        ),
+                        Command::Delete(id),
+                    ),
                 ));
             } else {
                 entries.push(("删除歌单（至少保留一个）".into(), Disabled));
@@ -722,6 +775,29 @@ mod tests {
             playlists: Arc::new(lists),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tooltips_show_only_the_metadata_available_in_each_view() {
+        let mut song = Arc::new(Track {
+            title: "甲".into(),
+            artist: "乙".into(),
+            path: "/音乐/a.wav".into(),
+            ..Default::default()
+        });
+        let tip = |list, song: &Arc<Track>| Row::song(0, song, list).tooltip().unwrap();
+        let base = "/音乐/a.wav\n标题：甲\n歌手：乙";
+        assert_eq!(tip(Some(1), &song), base);
+        assert_eq!(tip(None, &song), format!("{base}\n未加入歌单"));
+        let metadata = Arc::make_mut(&mut song);
+        metadata.album = "丙".into();
+        metadata.playlist_names = Some("一、二".into());
+        metadata.unavailable = true;
+        assert_eq!(
+            tip(None, &song),
+            format!("{base}\n专辑：丙\n所在歌单：一、二\n文件不存在或无法访问")
+        );
+        assert!(Row::default().tooltip().is_none());
     }
 
     #[test]

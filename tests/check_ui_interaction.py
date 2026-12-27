@@ -10,6 +10,7 @@ import sys
 import time
 import wave
 
+from PIL import ImageChops
 from Xlib import display
 from check_ui_layout import capture, click, wait_for
 from fuzz_ui import MENU
@@ -379,11 +380,70 @@ def check_remove(ui, window, screen, db, case):
         confirm_remove(ui, window, screen)
 
 
+def check_names(ui, window, screen, root):
+    def menu(y):
+        xdo("mousemove", 170, y, "click", 3)
+        time.sleep(.4)
+
+    def focus_editor():
+        time.sleep(.4)
+        if ui == "gtk4":
+            editor = wait_for(lambda: gtk_dialog(window, screen), "歌单编辑器未打开")
+            xdo("windowfocus", editor.id)
+
+    qt = ui == "qt"
+    path = root / ("share/MusicPlayer/music_library.db" if qt else "rust/library.sqlite3")
+    with closing(sqlite3.connect(path)) as db:
+        def names():
+            table = "Playlists" if qt else "lists"
+            return [row[0] for row in db.execute(f"SELECT name FROM {table} ORDER BY rowid")]
+
+        for count in (1, 2):
+            menu(390)
+            if ui == "iced":
+                xdo("key", "Home", "Return")
+            else:
+                click(219, 409)
+            focus_editor()
+            xdo("key", "Return")
+            wait_for(lambda: names() == ["默认列表"] + ["新建歌单"] * count, "未保留默认歌单名称或重名歌单")
+            xdo("windowfocus", window.id)
+            time.sleep(.3)
+        menu(330)
+        if ui in ("egui", "qt"):
+            click(219, 437)
+        else:
+            xdo("key", "Home", "Down", "Down", "Down", "Return")
+        focus_editor()
+        xdo("type", "after")
+        xdo("key", "Return")
+        wait_for(lambda: names() == ["默认列表", "after", "新建歌单"], "改名未替换选中的名称或改错了歌单")
+
+
+def check_tooltips(screen):
+    def frame():
+        return capture(screen.screen().root).crop((0, 185, 720, 560))
+
+    for x, y, row in [(22, 290, 330), (45, 246, 290)]:
+        click(x, y)
+        time.sleep(.7)
+        before = frame()
+        xdo("mousemove", 116, row, "mousemove", 120, row)
+
+        def visible():
+            bounds = ImageChops.difference(before, frame()).getbbox()
+            return bounds and bounds[3] - bounds[1] > 40 and bounds[2] - bounds[0] > 100
+
+        wait_for(visible, "悬停提示未出现在歌曲行外")
+        xdo("mousemove", 1100, 800)
+        time.sleep(.4)
+
+
 def check(ui, binary, case):
     root = profile_root()
     removal = case in ("remove", "stale", "switch")
-    paths = [] if case == "notice" else samples(root)
-    if removal or case == "cleanup":
+    paths = [] if case in ("notice", "names") else samples(root)
+    if removal or case in ("cleanup", "tooltips"):
         paths = paths[:2]
     screen = display.Display()
     app = subprocess.Popen([binary, *([] if ui == "qt" else paths)], env=player_env(root / "rust"))
@@ -391,9 +451,13 @@ def check(ui, binary, case):
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
         time.sleep(1)
-        if ui == "qt":
+        if ui == "qt" and paths:
             import_qt(window)
-        if case in ("search-playlist", "search-library"):
+        if case == "names":
+            check_names(ui, window, screen, root)
+        elif case == "tooltips":
+            check_tooltips(screen)
+        elif case in ("search-playlist", "search-library"):
             check_search(window, case == "search-library")
         elif case == "seek":
             check_seek(window, root / "rust/library.sqlite3")
@@ -452,7 +516,7 @@ def main():
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup"]
-        cases.extend(["search-playlist", "search-library", "boundaries"])
+        cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries"])
         if ui == "gpui":
             cases.append("clipboard")
         if ui == "gtk4":

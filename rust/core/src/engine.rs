@@ -252,7 +252,7 @@ impl Engine {
             && self.retries == 0
             && let (Some(list), Some(track)) = (self.state.playing_list, &self.state.current)
         {
-            self.state.playing_list = self.db.restore_list(track.id, list)?;
+            self.state.playing_list = self.db.containing_list(track.id, Some(list))?;
             if self.state.playing_list.is_none() {
                 self.stop(audio);
             }
@@ -288,20 +288,23 @@ impl Engine {
         let duration = match audio.start(Path::new(&track.path), self.state.volume, ms) {
             Ok(duration) => duration,
             Err(err) => {
+                let err = err.context(format!("无法播放 {}", track.path));
                 self.retries += 1;
                 if self.retries >= 5 {
                     self.stop(audio);
                     return Err(err.context("连续 5 首歌曲播放失败，已停止播放"));
                 }
                 self.retry = crossbeam_channel::after(Duration::from_millis(200));
-                return Err(err.context(format!("无法播放 {}", track.title)));
+                return Err(err);
             }
         };
+        if self.retries == 0 {
+            self.set_status(String::new());
+        }
         self.retries = 0;
         self.state.duration_ms = duration.unwrap_or(track.duration_ms);
         self.state.position_ms = ms;
         self.state.playback = Playback::Playing;
-        self.set_status(String::new());
         Ok(())
     }
 
@@ -482,7 +485,10 @@ impl Engine {
                 self.start(id, Start::PlayAt(0), audio)?;
             }
             Play(id) => {
-                self.state.playing_list = s.playlist;
+                s.playing_list = match s.playlist {
+                    Some(list) => Some(list),
+                    None => self.db.containing_list(id, None)?,
+                };
                 self.reset_order()?;
                 self.start(id, Start::PlayAt(0), audio)?;
             }

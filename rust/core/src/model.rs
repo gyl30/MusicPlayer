@@ -44,6 +44,8 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_names: Option<Box<str>>,
     pub unavailable: bool,
     pub duration_ms: u64,
 }
