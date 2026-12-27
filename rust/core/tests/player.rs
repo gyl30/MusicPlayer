@@ -141,6 +141,69 @@ fn library_rechecks_availability_when_reopened() {
 }
 
 #[test]
+fn folder_import_orders_paths_naturally_and_skips_hidden_entries() {
+    let dir = tempdir().unwrap();
+    for folder in ["disc 2", "disc 10", ".cache"] {
+        fs::create_dir(dir.path().join(folder)).unwrap();
+    }
+    let expected = ["b.WAV", "disc 2/a.wav", "disc 10/a.wav", "end.wav"];
+    for name in expected
+        .into_iter()
+        .chain([".cache/skip.wav", ".hidden.wav"])
+    {
+        silence(&dir.path().join(name));
+    }
+    let player = Player::open(dir.path(), "folders").unwrap();
+    player.send(Import(vec![dir.path().into()]));
+    let state = until(&player, |s| !s.scanning && !s.tracks.is_empty());
+    let paths: Vec<_> = state
+        .tracks
+        .iter()
+        .map(|t| Path::new(&t.path).strip_prefix(dir.path()).unwrap())
+        .collect();
+    assert_eq!(paths, expected.map(Path::new));
+}
+
+#[test]
+fn pending_files_recover_in_place_on_import_and_restart() {
+    let dir = tempdir().unwrap();
+    let broken = dir.path().join("broken.wav");
+    let missing = dir.path().join("missing.wav");
+    let valid = dir.path().join("valid.wav");
+    fs::write(&broken, b"not audio").unwrap();
+    silence(&valid);
+    let player = Player::open(dir.path(), "pending").unwrap();
+    player.send(Import(vec![broken.clone(), valid.clone(), missing.clone()]));
+    let state = until(&player, |s| !s.scanning && !s.tracks.is_empty());
+    let summary = |s: &Snapshot| {
+        s.tracks
+            .iter()
+            .map(|t| (t.title.clone(), t.duration_ms))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        summary(&state),
+        [
+            ("broken".into(), 0),
+            ("valid".into(), 12000),
+            ("missing".into(), 0)
+        ]
+    );
+    let ids = |s: &Snapshot| s.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    silence(&missing);
+    player.send(Import(vec![valid]));
+    let repaired = until(&player, |s| !s.scanning && s.tracks[2].duration_ms == 12000);
+    assert_eq!(ids(&state), ids(&repaired));
+    assert_eq!(repaired.tracks[0].duration_ms, 0);
+    assert_eq!(repaired.status, "选择的歌曲已存在于当前歌单。");
+    drop(player);
+    silence(&broken);
+    let player = Player::open(dir.path(), "pending").unwrap();
+    let restored = until(&player, |s| !s.scanning && s.tracks[0].duration_ms == 12000);
+    assert_eq!(ids(&state), ids(&restored));
+}
+
+#[test]
 fn recursive_import_and_cleanup_do_not_delete_files() {
     let dir = tempdir().unwrap();
     let child = dir.path().join("嵌套");
@@ -150,8 +213,12 @@ fn recursive_import_and_cleanup_do_not_delete_files() {
     fs::write(child.join("bad.mp3"), b"bad").unwrap();
     let player = Player::open(dir.path(), "one").unwrap();
     player.send(Import(vec![dir.path().into(), wav.clone()]));
-    let view = until(&player, |s| !s.scanning && s.tracks.len() == 1);
-    player.send(Remove(view.playlist, vec![view.tracks[0].id]));
+    let view = until(&player, |s| !s.scanning && s.tracks.len() == 2);
+    assert_eq!(view.tracks[0].duration_ms, 0);
+    player.send(Remove(
+        view.playlist,
+        view.tracks.iter().map(|t| t.id).collect(),
+    ));
     until(&player, |s| s.tracks.is_empty());
     assert!(wav.is_file());
     player.send(Import(vec![wav.clone()]));
@@ -161,7 +228,8 @@ fn recursive_import_and_cleanup_do_not_delete_files() {
     let preview = until(&player, |s| s.cleanup.is_some()).cleanup.unwrap();
     player.send(ConfirmCleanup(preview.id));
     player.send(Open(None));
-    until(&player, |s| s.playlist.is_none() && s.tracks.is_empty());
+    let remaining = until(&player, |s| s.playlist.is_none() && s.tracks.len() == 1);
+    assert_eq!(remaining.tracks[0].file_name(), "bad.mp3");
     assert!(child.join("bad.mp3").is_file());
 }
 

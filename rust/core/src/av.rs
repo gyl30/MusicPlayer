@@ -115,8 +115,8 @@ fn tags(dict: ffmpeg::DictionaryRef<'_>) -> impl Iterator<Item = (&[u8], &[u8])>
     .filter(|(_, value)| !value.is_empty() && value.len() <= 1024 * 1024)
 }
 
-pub fn inspect(path: &Path, track: &mut Track) -> Result<()> {
-    let input = Input::open(path)?;
+pub fn inspect(track: &mut Track) -> Result<()> {
+    let input = Input::open(Path::new(&track.path))?;
     track.duration_ms = input.duration.unwrap_or_default().as_millis() as u64;
     if let Some(title) = input.tag(c"title").filter(|t| !t.trim().is_empty()) {
         track.title = title;

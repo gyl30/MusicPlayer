@@ -21,10 +21,24 @@ pub fn supported(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s)))
 }
 
-pub fn inspect(path: &Path) -> Result<Track> {
-    let path = path.canonicalize()?;
-    ensure!(path.is_file(), "请选择普通文件");
-    let mut track = Track {
+pub fn file_track(path: &Path) -> Result<Track> {
+    let path = match path.canonicalize() {
+        Ok(path) => {
+            ensure!(path.is_file(), "请选择普通文件");
+            path
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let absolute = std::path::absolute(path)?;
+            ensure!(!path.is_symlink(), "链接目标不存在");
+            absolute
+                .parent()
+                .context("缺少上级目录")?
+                .canonicalize()?
+                .join(absolute.file_name().context("缺少文件名")?)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Track {
         path: path
             .to_str()
             .context("文件名不是有效的 Unicode")?
@@ -35,8 +49,13 @@ pub fn inspect(path: &Path) -> Result<Track> {
             .to_string_lossy()
             .into_owned(),
         ..Default::default()
-    };
-    if let Ok(audio) = Probe::open(&path)?
+    })
+}
+
+pub fn inspect(track: &mut Track) -> Result<()> {
+    let path = Path::new(&track.path);
+    ensure!(path.is_file(), "请选择普通文件");
+    if let Ok(audio) = Probe::open(path)?
         .options(ParseOptions::new().read_cover_art(false))
         .read()
     {
@@ -50,12 +69,12 @@ pub fn inspect(path: &Path) -> Result<Track> {
             track.album = decode(&tag.album().unwrap_or_default());
         }
     } else {
-        crate::av::inspect(&path, &mut track)?;
+        crate::av::inspect(track)?;
     }
     track.title = display_text(&track.title);
     track.artist = display_text(&track.artist);
     track.album = display_text(&track.album);
-    Ok(track)
+    Ok(())
 }
 
 fn display_text(raw: &str) -> String {
@@ -344,7 +363,8 @@ mod tests {
             .unwrap()
             .write_all(&fields)
             .unwrap();
-        let track = inspect(&audio).unwrap();
+        let mut track = file_track(&audio).unwrap();
+        inspect(&mut track).unwrap();
         assert_eq!(
             (
                 track.title.as_str(),

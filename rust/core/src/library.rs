@@ -51,11 +51,14 @@ impl Grouping {
 }
 
 /// 与 Qt 的中文 QCollator 一致，忽略大小写，按数值比较歌名中的数字。
-fn sort_tracks(tracks: &mut [Track], grouping: Grouping) {
+pub(crate) fn natural_order() -> icu_collator::CollatorBorrowed<'static> {
     let mut options = CollatorOptions::default();
     options.strength = Some(Strength::Secondary);
-    let collator =
-        Collator::try_new(locale!("zh-u-kn").into(), options).expect("缺少内置中文排序数据");
+    Collator::try_new(locale!("zh-u-kn").into(), options).expect("缺少内置中文排序数据")
+}
+
+fn sort_tracks(tracks: &mut [Track], grouping: Grouping) {
+    let collator = natural_order();
     let unknown = grouping.unknown_name();
     tracks.sort_by(|a, b| {
         let left = grouping.group_name(a);
@@ -86,6 +89,7 @@ impl Library {
                 title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, duration INTEGER NOT NULL,
                 play_count INTEGER NOT NULL DEFAULT 0
             );
+            CREATE INDEX IF NOT EXISTS pending_tracks ON tracks(path) WHERE duration < 0;
             CREATE TABLE IF NOT EXISTS lists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS entries(
                 list INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
@@ -260,18 +264,30 @@ impl Library {
             let mut upsert = tx.prepare(
                 "INSERT INTO tracks(path,title,artist,album,duration) VALUES(?,?,?,?,?)
                  ON CONFLICT(path) DO UPDATE SET title=excluded.title,artist=excluded.artist,
-                 album=excluded.album,duration=excluded.duration RETURNING id",
+                 album=excluded.album,duration=excluded.duration WHERE excluded.duration >= 0 RETURNING id",
             )?;
             let mut append = tx.prepare(
                 "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(position),-1)+1
                  FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING",
             )?;
             for t in tracks {
-                let duration = i64::try_from(t.duration_ms)?;
-                let id: TrackId = upsert
+                // 负数表示等待重试，不能用零时长的占位项覆盖已读取的标签。
+                let duration = if t.unavailable {
+                    -1
+                } else {
+                    i64::try_from(t.duration_ms)?
+                };
+                let id: TrackId = match upsert
                     .query_row(params![t.path, t.title, t.artist, t.album, duration], |r| {
                         r.get(0)
-                    })?;
+                    })
+                    .optional()?
+                {
+                    Some(id) => id,
+                    None => tx.query_row("SELECT id FROM tracks WHERE path=?", [&t.path], |r| {
+                        r.get(0)
+                    })?,
+                };
                 if let Some(list) = list
                     && append.execute([list, id])? == 0
                 {
@@ -284,7 +300,15 @@ impl Library {
     }
 
     pub fn paths(&self) -> Result<Vec<std::path::PathBuf>> {
-        let mut stmt = self.0.prepare("SELECT path FROM tracks ORDER BY id")?;
+        self.track_paths("SELECT path FROM tracks ORDER BY id")
+    }
+
+    pub fn pending_paths(&self) -> Result<Vec<std::path::PathBuf>> {
+        self.track_paths("SELECT path FROM tracks WHERE duration < 0")
+    }
+
+    fn track_paths(&self, sql: &str) -> Result<Vec<std::path::PathBuf>> {
+        let mut stmt = self.0.prepare(sql)?;
         Ok(stmt
             .query_map([], |row| {
                 row.get::<_, String>(0).map(std::path::PathBuf::from)

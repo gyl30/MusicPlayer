@@ -2,7 +2,7 @@ use crate::{
     library::Library,
     playback::Output,
     queue::{Advance, Order},
-    scan::{Batch, Request, Scanner},
+    scan::{Batch, Request, ScanKind, Scanner},
     *,
 };
 use anyhow::ensure;
@@ -120,6 +120,10 @@ impl Engine {
         engine.reload(&mut Output::default())?;
         if engine.state.current.is_some() {
             engine.reset_order()?;
+        }
+        let pending = engine.db.pending_paths()?;
+        if !pending.is_empty() {
+            engine.enqueue(pending, ScanKind::Recover)?;
         }
         Ok(engine)
     }
@@ -408,13 +412,17 @@ impl Engine {
         self.maintain(audio)
     }
 
-    fn enqueue(&mut self, paths: Vec<PathBuf>, refresh: bool) -> Result<()> {
+    fn enqueue(&mut self, paths: Vec<PathBuf>, kind: ScanKind) -> Result<()> {
         ensure!(!paths.is_empty(), "没有可导入的文件");
-        self.scanner.enqueue(Request {
-            paths,
-            list: self.state.playlist,
-            refresh,
-        })?;
+        let retry = if matches!(kind, ScanKind::Import(_)) {
+            self.db.pending_paths()?
+        } else {
+            Vec::new()
+        };
+        self.scanner.enqueue(Request { paths, retry, kind })?;
+        if kind == ScanKind::Recover {
+            return Ok(());
+        }
         if self.pending == 0 {
             self.imported = 0;
             self.duplicates = 0;
@@ -426,7 +434,26 @@ impl Engine {
         Ok(())
     }
 
+    fn rescan(&mut self, tracks: &[Track]) -> Result<()> {
+        self.db.rescan(tracks)?;
+        if let Some(current) = &self.state.current
+            && tracks.iter().any(|t| t.path == current.path)
+            && let Some(track) = self.db.get(current.id)?
+        {
+            self.state.current = Some(track);
+            self.load_artwork();
+        }
+        Ok(())
+    }
+
     fn receive(&mut self, batch: Batch) -> Result<()> {
+        if batch.kind == ScanKind::Recover {
+            if !batch.tracks.is_empty() {
+                self.rescan(&batch.tracks)?;
+                self.refresh_tracks_and_order()?;
+            }
+            return Ok(());
+        }
         if batch.finished {
             self.pending -= 1;
         }
@@ -434,20 +461,13 @@ impl Engine {
         self.failed += batch.failed;
         self.duplicates += batch.duplicates;
         if !batch.tracks.is_empty() {
-            if batch.refresh {
-                self.db.rescan(&batch.tracks)?;
-                self.imported += batch.tracks.len();
-                if let Some(current) = &self.state.current
-                    && batch.tracks.iter().any(|t| t.path == current.path)
-                    && let Some(track) = self.db.get(current.id)?
-                {
-                    self.state.current = Some(track);
-                    self.load_artwork();
-                }
-            } else {
-                let duplicates = self.db.import(batch.list, &batch.tracks)?;
+            if let ScanKind::Import(list) = batch.kind {
+                let duplicates = self.db.import(list, &batch.tracks)?;
                 self.imported += batch.tracks.len() - duplicates;
                 self.duplicates += duplicates;
+            } else {
+                self.rescan(&batch.tracks)?;
+                self.imported += batch.tracks.len();
             }
             self.refresh_tracks_and_order()?;
         }
@@ -476,15 +496,15 @@ impl Engine {
         use Command::*;
         let s = &mut self.state;
         match command {
-            Import(paths) => self.enqueue(paths, false)?,
+            Import(paths) => self.enqueue(paths, ScanKind::Import(self.state.playlist))?,
             ImportTo(playlist, paths) => {
                 if playlist != s.playlist {
                     self.open(playlist, audio)?;
                     ensure!(self.state.playlist == playlist, "目标歌单已删除");
                 }
-                self.enqueue(paths, false)?;
+                self.enqueue(paths, ScanKind::Import(self.state.playlist))?;
             }
-            RescanLibrary => self.enqueue(self.db.paths()?, true)?,
+            RescanLibrary => self.enqueue(self.db.paths()?, ScanKind::Refresh)?,
             Rescan(ids) => {
                 let mut paths = Vec::new();
                 for id in ids {
@@ -492,7 +512,7 @@ impl Engine {
                         paths.push(PathBuf::from(t.path));
                     }
                 }
-                self.enqueue(paths, true)?;
+                self.enqueue(paths, ScanKind::Refresh)?;
             }
             WindowSize(w, h, maximized) => s.window_size = window_size((w, h, maximized)),
             SetTheme(theme) => s.theme = theme,
