@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Frame, Key, Modifiers, Sense, Ui, UiBuilder, ve
 use player_core::{Command, Player, Snapshot, Theme};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Entries, Library, SearchState, removal_prompt},
+    library::{Entries, Library, ListKey, SearchState, removal_prompt},
     tint::cover_gradient,
 };
 use skin::{Skin, area, label};
@@ -308,15 +308,26 @@ impl App {
         let list_visible = !self.lyrics || ctx.content_rect().width() >= BESIDE_MIN_WIDTH;
         ctx.input_mut(|i| {
             if list_visible {
-                for key in [Key::ArrowDown, Key::ArrowUp] {
+                for (key, direction) in [
+                    (Key::ArrowDown, ListKey::Down),
+                    (Key::ArrowUp, ListKey::Up),
+                    (Key::Home, ListKey::Home),
+                    (Key::End, ListKey::End),
+                ] {
                     let extend = i.consume_key(Modifiers::SHIFT, key);
                     if extend || i.consume_key(Modifiers::NONE, key) {
-                        self.reveal = self.library.navigate(key == Key::ArrowDown, extend);
+                        self.reveal = self.library.navigate(direction, extend);
                         if self.reveal.is_some() && self.library.source() != s.playlist {
                             self.player.send(Command::Open(self.library.source()));
                         }
                         return;
                     }
+                }
+                if i.key_pressed(Key::Enter)
+                    && let Some(index) = self.library.focused_header()
+                {
+                    self.library.toggle(index, s);
+                    return;
                 }
             }
             let command = if i.key_pressed(Key::Space) {

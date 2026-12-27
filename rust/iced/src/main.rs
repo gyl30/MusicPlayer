@@ -16,7 +16,7 @@ use iced::{
 use player_core::{Command, Player, PlaylistId, Snapshot};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Choice, Entries, Library, Menu, SearchState},
+    library::{Choice, Entries, Library, ListKey, Menu, SearchState},
     lyrics::Scroll,
     transport::VolumeKey,
 };
@@ -300,19 +300,10 @@ impl App {
             return Task::none();
         }
         match key.as_ref() {
-            Key::Named(direction @ (Named::ArrowDown | Named::ArrowUp))
-                if !self.lyrics || self.size.width >= BESIDE_MIN_WIDTH =>
-            {
-                let Some(i) = self
-                    .library
-                    .navigate(direction == Named::ArrowDown, mods.shift())
-                else {
-                    return Task::none();
-                };
-                self.focus = None;
-                self.open_source();
-                self.reveal(i)
-            }
+            Key::Named(Named::ArrowDown) => self.navigate_list(ListKey::Down, mods.shift()),
+            Key::Named(Named::ArrowUp) => self.navigate_list(ListKey::Up, mods.shift()),
+            Key::Named(Named::Home) => self.navigate_list(ListKey::Home, mods.shift()),
+            Key::Named(Named::End) => self.navigate_list(ListKey::End, mods.shift()),
             Key::Named(Named::Space) => self.send(Command::Toggle),
             Key::Named(Named::ArrowLeft) if mods.command() => self.send(Command::Previous),
             Key::Named(Named::ArrowRight) if mods.command() => self.send(Command::Next),
@@ -322,10 +313,14 @@ impl App {
             Key::Named(Named::ArrowRight) => self.send(Command::Seek(
                 (self.state.position_ms + 5000).min(self.state.duration_ms),
             )),
-            Key::Named(Named::Enter) => self
-                .library
-                .play_selected()
-                .map_or_else(Task::none, |cmd| self.send(cmd)),
+            Key::Named(Named::Enter) => {
+                if let Some(i) = self.library.focused_header() {
+                    return self.handle(Message::Activate(i));
+                }
+                self.library
+                    .play_selected()
+                    .map_or_else(Task::none, |cmd| self.send(cmd))
+            }
             Key::Named(Named::Delete) => {
                 let ids = self.library.selection();
                 if ids.is_empty() {
@@ -344,6 +339,18 @@ impl App {
             }
             _ => Task::none(),
         }
+    }
+
+    fn navigate_list(&mut self, key: ListKey, extend: bool) -> Task<Message> {
+        if self.lyrics && self.size.width < BESIDE_MIN_WIDTH {
+            return Task::none();
+        }
+        let Some(i) = self.library.navigate(key, extend) else {
+            return Task::none();
+        };
+        self.focus = None;
+        self.open_source();
+        self.reveal(i)
     }
 
     fn reveal(&mut self, i: usize) -> Task<Message> {

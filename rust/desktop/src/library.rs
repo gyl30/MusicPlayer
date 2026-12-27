@@ -33,6 +33,12 @@ impl Row {
         self.song.as_ref().map(|song| song.id)
     }
 
+    fn target(&self) -> Option<Target> {
+        self.id()
+            .map(Target::Track)
+            .or_else(|| self.list.map(|_| Target::Playlist))
+    }
+
     pub fn title(&self) -> &str {
         self.song.as_ref().map_or(&self.header, |song| &song.title)
     }
@@ -62,9 +68,23 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Playlist,
+    Track(TrackId),
+}
+
+#[derive(Clone, Copy)]
+pub enum ListKey {
+    Up,
+    Down,
+    Home,
+    End,
+}
+
 #[derive(Clone, Copy)]
 struct Cursor {
-    track: TrackId,
+    target: Target,
     index: Option<usize>,
 }
 
@@ -75,7 +95,7 @@ pub struct Library {
     playing: Option<(PlaylistId, TrackId)>,
     collapsed: HashSet<String>,
     selected: HashSet<TrackId>,
-    anchor: Option<TrackId>,
+    anchor: Option<Target>,
     cursor: Option<Cursor>,
     source: Option<PlaylistId>,
     grouping: Grouping,
@@ -240,22 +260,25 @@ impl Library {
                 .map(|track| track.id)
                 .filter(|id| self.selected.contains(id))
                 .collect();
-            self.cursor = self.cursor.filter(|c| self.selected.contains(&c.track));
-            self.anchor = self.anchor.filter(|id| self.selected.contains(id));
+            let retained = |target: &Target| match target {
+                Target::Playlist => true,
+                Target::Track(id) => self.selected.contains(id),
+            };
+            self.cursor = self.cursor.filter(|c| retained(&c.target));
+            self.anchor = self.anchor.filter(retained);
         }
         if let Some(cursor) = self.cursor {
             self.cursor = Some(Cursor {
-                index: self.visible_index(Some(cursor.track)),
+                index: self.visible_index(cursor.target),
                 ..cursor
             });
         }
     }
 
-    fn visible_index(&self, id: Option<TrackId>) -> Option<usize> {
-        let id = id?;
+    fn visible_index(&self, target: Target) -> Option<usize> {
         self.rows
             .iter()
-            .position(|row| row.list == self.source && row.id() == Some(id))
+            .position(|row| row.list == self.source && row.target() == Some(target))
     }
 
     pub fn current_index(&self, state: &Snapshot) -> Option<usize> {
@@ -285,28 +308,40 @@ impl Library {
 
     pub fn selected(&self, index: usize) -> bool {
         self.rows.get(index).is_some_and(|r| {
-            r.list == self.source && r.id().is_some_and(|id| self.selected.contains(&id))
+            r.list == self.source
+                && match r.target() {
+                    Some(Target::Track(id)) => self.selected.contains(&id),
+                    Some(Target::Playlist) => {
+                        self.focused_header() == Some(index)
+                            || self.anchor == Some(Target::Playlist)
+                    }
+                    None => false,
+                }
         })
+    }
+
+    pub fn focused_header(&self) -> Option<usize> {
+        self.cursor.filter(|c| c.target == Target::Playlist)?.index
     }
 
     pub fn select(&mut self, index: usize, ctrl: bool, shift: bool) {
         let Some(row) = self.rows.get(index) else {
             return;
         };
-        let (list, track) = (row.list, row.id());
-        if list != self.source || track.is_none() {
+        let (list, target) = (row.list, row.target());
+        if list != self.source || target.is_none() {
             self.clear();
             self.source = list;
         }
-        let Some(id) = track else { return };
+        let Some(target) = target else { return };
         self.cursor = Some(Cursor {
-            track: id,
+            target,
             index: Some(index),
         });
-        if !ctrl {
+        if !ctrl || target == Target::Playlist {
             self.selected.clear();
         }
-        if shift && let Some(start) = self.visible_index(self.anchor) {
+        if shift && let Some(start) = self.anchor.and_then(|a| self.visible_index(a)) {
             self.selected.extend(
                 self.rows[start.min(index)..=start.max(index)]
                     .iter()
@@ -314,8 +349,10 @@ impl Library {
                     .filter_map(|r| r.id()),
             );
         } else {
-            self.anchor = Some(id);
-            toggle(&mut self.selected, id);
+            self.anchor = Some(target);
+            if let Target::Track(id) = target {
+                toggle(&mut self.selected, id);
+            }
         }
     }
 
@@ -334,16 +371,18 @@ impl Library {
     }
 
     /// 光标跟随方向键，Shift 扩选时起点不动。扩选不跨歌单，也不选中分组标题。
-    pub fn navigate(&mut self, down: bool, extend: bool) -> Option<usize> {
+    pub fn navigate(&mut self, key: ListKey, extend: bool) -> Option<usize> {
         let cursor = self.cursor.and_then(|c| c.index);
         let eligible = |row: &Row| {
-            row.id().is_some() && (!extend || cursor.is_none() || row.list == self.source)
+            let edge = matches!(key, ListKey::Home | ListKey::End);
+            (row.id().is_some() || edge && row.list.is_some())
+                && (!extend || cursor.is_none() || row.list == self.source)
         };
-        let index = if down || cursor.is_none() {
-            let start = cursor.map_or(0, |i| i + 1);
-            start + self.rows[start..].iter().position(eligible)?
-        } else {
-            self.rows[..cursor?].iter().rposition(eligible)?
+        let index = match (key, cursor) {
+            (ListKey::End, _) => self.rows.iter().rposition(eligible)?,
+            (ListKey::Home, _) | (_, None) => self.rows.iter().position(eligible)?,
+            (ListKey::Up, Some(i)) => self.rows[..i].iter().rposition(eligible)?,
+            (ListKey::Down, Some(i)) => i + 1 + self.rows[i + 1..].iter().position(eligible)?,
         };
         self.select(index, false, extend);
         Some(index)
@@ -384,10 +423,11 @@ impl Library {
         let source = self.rows.get(from)?;
         let target = self.rows.get(to)?;
         let list = target.list?;
+        let id = source.id()?;
         let ids = if self.selected(from) {
             self.selection()
         } else {
-            vec![source.id()?]
+            vec![id]
         };
         let before = match target.id() {
             None => None,
@@ -671,17 +711,63 @@ mod tests {
         lib.toggle(1, &state);
         lib.toggle(0, &state);
         lib.select(1, false, false);
-        assert_eq!(lib.navigate(true, true), Some(2));
-        assert_eq!(lib.navigate(true, true), Some(3));
-        assert_eq!(lib.navigate(true, true), None);
+        assert_eq!(lib.navigate(ListKey::Down, true), Some(2));
+        assert_eq!(lib.navigate(ListKey::Down, true), Some(3));
+        assert_eq!(lib.navigate(ListKey::Down, true), None);
         assert_eq!(lib.selection(), [1, 2, 3]);
-        assert_eq!(lib.navigate(false, true), Some(2));
+        assert_eq!(lib.navigate(ListKey::Up, true), Some(2));
         assert_eq!(lib.selection(), [1, 2]);
         assert!(matches!(lib.play_selected(), Some(Command::PlayIn(1, 2))));
-        assert_eq!(lib.navigate(true, false), Some(3));
-        assert_eq!(lib.navigate(true, false), Some(5));
+        assert_eq!(lib.navigate(ListKey::Down, false), Some(3));
+        assert_eq!(lib.navigate(ListKey::Down, false), Some(5));
         assert_eq!(lib.selection(), [1]);
         assert_eq!(lib.source(), Some(2));
+    }
+
+    #[test]
+    fn playlist_edges_focus_headers_and_keep_ranges_in_one_playlist() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        assert_eq!(lib.navigate(ListKey::End, false), Some(1));
+        assert_eq!(lib.source(), Some(2));
+        assert_eq!(lib.focused_header(), Some(1));
+        lib.toggle(0, &state);
+        assert_eq!(lib.focused_header(), Some(4));
+        assert!(lib.selected(4));
+        assert!(lib.selection().is_empty());
+        assert!(lib.play_selected().is_none());
+        assert!(lib.reorder(4, 1, false).is_none());
+        lib.toggle(4, &state);
+        assert_eq!(lib.navigate(ListKey::End, false), Some(7));
+        assert!(matches!(lib.play_selected(), Some(Command::PlayIn(2, 3))));
+        assert_eq!(lib.navigate(ListKey::Home, false), Some(0));
+        assert_eq!(lib.navigate(ListKey::Down, false), Some(1));
+        assert_eq!(lib.focused_header(), None);
+        assert_eq!(lib.navigate(ListKey::End, true), Some(3));
+        assert_eq!(lib.selection(), [1, 2, 3]);
+        assert_eq!(lib.navigate(ListKey::Home, true), Some(0));
+        assert!(lib.selected(0));
+        assert_eq!(lib.selection(), [1]);
+        assert!(lib.play_selected().is_none());
+    }
+
+    #[test]
+    fn library_edges_skip_group_headers_and_hidden_tracks() {
+        let mut state = snapshot();
+        state.playlist = None;
+        state.grouping = Grouping::Artist;
+        state.tracks = state.tree[0].tracks.clone();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        assert_eq!(lib.navigate(ListKey::End, false), Some(3));
+        assert_eq!(lib.navigate(ListKey::Home, true), Some(1));
+        assert_eq!(lib.selection(), [1, 2, 3]);
+        assert!(matches!(lib.play_selected(), Some(Command::Play(1))));
+        lib.toggle(0, &state);
+        assert_eq!(lib.navigate(ListKey::Home, false), None);
+        assert_eq!(lib.navigate(ListKey::End, false), None);
+        assert!(lib.play_selected().is_none());
     }
 
     #[test]
@@ -748,7 +834,7 @@ mod tests {
         lib.toggle(0, &state);
         assert_eq!(lib.select_first(&state), Some(1));
         assert!(matches!(lib.play_selected(), Some(Command::PlayIn(1, 1))));
-        lib.navigate(true, true);
+        lib.navigate(ListKey::Down, true);
         assert_eq!(lib.selection(), [1, 2]);
 
         let mut next = state.clone();
@@ -791,7 +877,7 @@ mod tests {
         assert!(lib.play_selected().is_none());
         lib.sync(Some(&filtered), &state);
         assert_eq!(lib.selection(), [3]);
-        assert_eq!(lib.navigate(false, true), Some(2));
+        assert_eq!(lib.navigate(ListKey::Up, true), Some(2));
         assert_eq!(lib.selection(), [2, 3]);
         lib.sync(Some(&state), &filtered);
         lib.select(1, false, false);

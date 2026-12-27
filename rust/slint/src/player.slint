@@ -13,6 +13,7 @@ export struct Song {
     title: string, artist: string, album: string, duration: string,
     header: bool, striped: bool, expanded: bool, expandable: bool, active: bool, selected: bool
 }
+export enum ListStep { up, down, home, end }
 export enum Action {
     previous, toggle, next, stop, mute, mode, play, seek-line, open, expand,
     back, forward, select-all, remove, choose, menu-back, submit, submit-search, select, context, import-menu, theme-menu, mode-menu
@@ -84,7 +85,7 @@ export component PlayerWindow inherits Window {
     private property <length> frame: Colors.xp ? 3px : 1px;
     callback act(Action, int);
     callback search(string);
-    callback navigate(bool, bool) -> int;
+    callback navigate(ListStep, bool) -> int;
     public function focus-result(index: int) {
         keys.focus();
         root.reveal(index);
@@ -163,9 +164,15 @@ export component PlayerWindow inherits Window {
                 }
                 return accept;
             }
-            if (!root.lyrics || root.beside) && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
-                root.reveal(root.navigate(event.text == Key.DownArrow, event.modifiers.shift));
-                return accept;
+            if !root.lyrics || root.beside {
+                if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                    root.reveal(root.navigate(event.text == Key.DownArrow ? ListStep.down : ListStep.up, event.modifiers.shift));
+                    return accept;
+                }
+                if event.text == Key.Home || event.text == Key.End {
+                    root.reveal(root.navigate(event.text == Key.Home ? ListStep.home : ListStep.end, event.modifiers.shift));
+                    return accept;
+                }
             }
             if event.text == " " { root.act(toggle, 0); return accept; }
             if event.text == Key.LeftArrow { root.act(event.modifiers.control ? previous : back, 0); return accept; }

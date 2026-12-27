@@ -12,7 +12,7 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowOptions, div, img, prelude::*, px, size,
 };
 use player_core::*;
-use player_desktop::library::{Choice, Entries, Library};
+use player_desktop::library::{Choice, Entries, Library, ListKey};
 use player_desktop::{Tray, TrayEvent};
 use std::{rc::Rc, sync::Arc, time::Instant};
 use widgets::{Palette, row};
@@ -232,6 +232,7 @@ impl View {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        let list_visible = !self.lyrics || window.viewport_size().width >= px(700.);
         if !self.menu.is_empty() {
             let n = self.menu.len();
             match key {
@@ -319,20 +320,19 @@ impl View {
                 }
                 _ => return,
             }
+        } else if list_visible && let Some(direction) = list_key(key) {
+            if let Some(i) = self
+                .library
+                .navigate(direction, event.keystroke.modifiers.shift)
+            {
+                self.open_source();
+                window.focus(&self.focus, cx);
+                self.songs.scroll_to_item(i, ScrollStrategy::Center);
+            }
         } else {
             match key {
                 "a" if ctrl => {
                     self.library.select_all();
-                }
-                "up" | "down" if !self.lyrics || window.viewport_size().width >= px(700.) => {
-                    if let Some(i) = self
-                        .library
-                        .navigate(key == "down", event.keystroke.modifiers.shift)
-                    {
-                        self.open_source();
-                        window.focus(&self.focus, cx);
-                        self.songs.scroll_to_item(i, ScrollStrategy::Center);
-                    }
                 }
                 "space" => self.player.send(Command::Toggle),
                 "left" if ctrl => self.player.send(Command::Previous),
@@ -344,7 +344,9 @@ impl View {
                     .player
                     .send(Command::Seek(self.state.position_ms.saturating_add(5000))),
                 "enter" => {
-                    if let Some(c) = self.library.play_selected() {
+                    if list_visible && let Some(i) = self.library.focused_header() {
+                        self.library.toggle(i, &self.state);
+                    } else if let Some(c) = self.library.play_selected() {
                         self.player.send(c)
                     }
                 }
@@ -376,6 +378,16 @@ impl View {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+fn list_key(key: &str) -> Option<ListKey> {
+    match key {
+        "up" => Some(ListKey::Up),
+        "down" => Some(ListKey::Down),
+        "home" => Some(ListKey::Home),
+        "end" => Some(ListKey::End),
+        _ => None,
     }
 }
 

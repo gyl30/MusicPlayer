@@ -3,12 +3,14 @@ const list = $("tracks"), panel = $("panel");
 const selected = new Set(), expanded = new Set(), collapsed = new Set(), searchClosed = new Set();
 let tree = [], tracks = [], rows = [], source = null, anchor = null, cursor = null, drag, searchTimer, lastList;
 const ids = () => rows.filter(r => r.list === source && r.track && selected.has(r.track.id)).map(r => r.track.id);
-const selectedRow = row => row.list === source && selected.has(row.track?.id);
+const selectedRow = row => row.list === source && (row.track
+  ? selected.has(row.track.id)
+  : row.list !== null && (row === rows[cursor] || row === rows[anchor]));
 
 const isPlaying = row => row.track && row.track.id === state.current?.id && (row.list === null || row.list === state.playing_list);
 
 function rebuild() {
-  const oldCursor = rows[cursor]?.track?.id, oldAnchor = rows[anchor]?.track?.id;
+  const oldCursor = rows[cursor], oldAnchor = rows[anchor];
   rows = [];
   function branch(list, name, songs, total, open) {
     rows.push({ list, name, total, open, expandable: songs.length > 0 });
@@ -34,12 +36,12 @@ function rebuild() {
     const visible = new Set(ids());
     for (const id of selected) if (!visible.has(id)) selected.delete(id);
   }
-  const restore = id => {
-    if (!selected.has(id)) return null;
+  const restore = (row, id = row?.track?.id) => {
+    if (!selected.has(id) && !(row && !row.track && row.list === source && source !== null)) return null;
     const i = rows.findIndex(r => r.list === source && r.track?.id === id);
     return i < 0 ? null : i;
   };
-  cursor = restore(oldCursor) ?? restore(selected.values().next().value);
+  cursor = restore(oldCursor) ?? restore(null, selected.values().next().value);
   anchor = restore(oldAnchor) ?? cursor;
   drag = null;
   renderList();
@@ -122,6 +124,7 @@ function renderList() {
     const el = element("div");
     el.dataset.index = i;
     el.setAttribute("role", "treeitem");
+    el.setAttribute("aria-selected", selectedRow(row));
     if (!row.track) {
       el.className = "branch";
       const arrow = element("img");
@@ -136,7 +139,6 @@ function renderList() {
       el.classList.toggle("striped", row.striped);
       el.classList.toggle("active", isPlaying(row));
       el.classList.toggle("child", row.list !== null || state.grouping !== "None");
-      el.setAttribute("aria-selected", selectedRow(row));
       el.title = track.path;
       const fields = element("div");
       fields.className = "fields";
@@ -205,13 +207,13 @@ function select(index, event) {
   const row = rows[index];
   cursor = index;
   const extend = event.ctrlKey || event.metaKey;
-  if (source !== row.list || !row.track) {
+  if (source !== row.list || row.list === null && !row.track) {
     selected.clear();
     anchor = null;
     source = row.list;
   }
   if (source !== state.playlist) send({ Open: source });
-  if (!extend) selected.clear();
+  if (!extend || !row.track) selected.clear();
   if (event.shiftKey && anchor !== null) {
     for (const r of rows.slice(Math.min(anchor, index), Math.max(anchor, index) + 1)) {
       if (r.list === source && r.track) selected.add(r.track.id);
@@ -225,7 +227,7 @@ function select(index, event) {
   }
   for (const el of list.querySelectorAll("[data-index]")) {
     const row = rows[el.dataset.index];
-    el.setAttribute("aria-selected", row.track ? selectedRow(row) : Number(el.dataset.index) === anchor);
+    el.setAttribute("aria-selected", selectedRow(row));
   }
 }
 function activate(row) {
@@ -412,15 +414,15 @@ document.onkeydown = event => {
   } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete") remove();
-  else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && rows.length) {
+  else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && rows.length) {
     if (!lyrics.hidden && innerWidth < 700) return;
-    const delta = event.key === "ArrowDown" ? 1 : -1;
-    let next = cursor === null ? 0 : cursor + delta;
-    while (rows[next] && !rows[next].track) next += delta;
-    if (!rows[next] || (event.shiftKey && cursor !== null && rows[next].list !== source)) {
-      event.preventDefault();
-      return;
-    }
+    const edge = event.key === "Home" || event.key === "End";
+    const delta = event.key === "End" || event.key === "ArrowUp" && cursor !== null ? -1 : 1;
+    let next = edge || cursor === null ? (delta > 0 ? 0 : rows.length - 1) : cursor + delta;
+    const eligible = row => (row.track || edge && row.list !== null)
+      && (!event.shiftKey || cursor === null || row.list === source);
+    while (rows[next] && !eligible(rows[next])) next += delta;
+    if (!rows[next]) return event.preventDefault();
     select(next, event);
     list.focus();
     reveal(next);

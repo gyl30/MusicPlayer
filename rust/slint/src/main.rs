@@ -1,10 +1,10 @@
-slint::slint! { export { PlayerWindow, Song, Colors, Action, MenuItem, LyricButton, LyricRow, VolumeStep } from "player.slint"; }
+slint::slint! { export { PlayerWindow, Song, Colors, Action, MenuItem, LyricButton, LyricRow, ListStep, VolumeStep } from "player.slint"; }
 mod frame;
 
 use player_core::*;
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Choice, Entries, Library, Menu},
+    library::{Choice, Entries, Library, ListKey, Menu},
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -337,6 +337,11 @@ impl View {
         }
     }
 
+    fn toggle(&mut self, ui: &PlayerWindow, index: usize) {
+        self.library.toggle(index, &self.snapshot);
+        self.rows(ui);
+    }
+
     fn command(
         &mut self,
         ui: &PlayerWindow,
@@ -352,7 +357,13 @@ impl View {
             Action::Stop => Command::Stop,
             Action::Mode => Command::CycleMode,
             Action::Mute => Command::Mute,
-            Action::Play if index == usize::MAX => self.library.play_selected()?,
+            Action::Play if index == usize::MAX => {
+                if let Some(i) = self.library.focused_header() {
+                    self.toggle(ui, i);
+                    return None;
+                }
+                self.library.play_selected()?
+            }
             Action::Play => self.library.rows.get(index)?.play()?,
             Action::SeekLine => Command::Seek(state.lyrics.get(index)?.ms),
             Action::Back => Command::Seek(state.position_ms.saturating_sub(5000)),
@@ -367,9 +378,6 @@ impl View {
                     self.library.select_all();
                 } else {
                     self.library.select(index, self.ctrl, self.shift);
-                    if action == Action::Expand {
-                        self.library.toggle(index, state);
-                    }
                     if self
                         .library
                         .rows
@@ -380,7 +388,7 @@ impl View {
                     }
                 }
                 if action == Action::Expand {
-                    self.rows(ui);
+                    self.toggle(ui, index);
                 } else {
                     self.refresh_selection();
                 }
@@ -493,9 +501,15 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or(-1)
     });
     let model = view.clone();
-    ui.on_navigate(move |down, extend| {
+    ui.on_navigate(move |step, extend| {
+        let key = match step {
+            ListStep::Up => ListKey::Up,
+            ListStep::Down => ListKey::Down,
+            ListStep::Home => ListKey::Home,
+            ListStep::End => ListKey::End,
+        };
         let mut view = model.borrow_mut();
-        let Some(index) = view.library.navigate(down, extend) else {
+        let Some(index) = view.library.navigate(key, extend) else {
             return -1;
         };
         view.open_source(&controller);

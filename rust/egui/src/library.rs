@@ -582,7 +582,7 @@ fn paint_row(
             Align2::LEFT_CENTER,
             row.title(),
             k.font(size, true),
-            k.muted,
+            colors.detail,
         );
     } else {
         let color = colors.title;

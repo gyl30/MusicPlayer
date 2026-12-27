@@ -116,7 +116,12 @@ impl App {
         let size = if width >= 460. { 15. } else { 13. };
         let playing = r.is_current(&self.state);
         let colors = k.song(playing, self.library.selected(i));
-        let contents: Element<_> = if r.id().is_none() {
+        let inset = if k.classic || r.id().is_none() {
+            0.
+        } else {
+            4.
+        };
+        let line = if r.id().is_none() {
             let arrow: Element<_> = if r.expandable {
                 let name = if r.expanded {
                     "chevron-down"
@@ -134,25 +139,24 @@ impl App {
             } else {
                 space().width(22).into()
             };
-            row![
+            let header = row![
                 arrow,
                 text(elide(r.title(), size, true, width - scrollbar - 98., false))
                     .font(font(true))
                     .size(size)
-                    .color(k.muted)
+                    .color(colors.detail)
                     .wrapping(text::Wrapping::None)
             ]
             .padding(padding::bottom(if k.classic { 0 } else { 2 }))
             .align_y(Center)
-            .height(height)
-            .into()
+            .height(height);
+            container(header).width(Fill)
         } else {
             let grouping = if r.list.is_none() {
                 self.state.grouping
             } else {
                 Grouping::None
             };
-            let inset = if k.classic { 0. } else { 4. };
             let left = if r.list.is_some() || grouping != Grouping::None {
                 34.
             } else {
@@ -219,36 +223,33 @@ impl App {
                 duration
             ]
             .align_y(Center);
-            let line = container(cells)
+            container(cells)
                 .padding(
                     padding::left(left - inset)
                         .right(12. - inset)
                         .bottom(if k.classic { 0 } else { 2 }),
                 )
                 .center_y(if k.classic { height } else { height - 3. })
-                .style(move |_| {
-                    if let Some(bg) = colors.background {
-                        container::background(bg).border(border::rounded(if k.classic {
-                            0
-                        } else {
-                            8
-                        }))
-                    } else if k.theme == Theme::Mac && r.striped {
-                        container::background(color!(0xf1f5fa))
-                    } else {
-                        container::Style::default()
-                    }
-                });
+        };
+        let line = line.style(move |_| {
+            if let Some(bg) = colors.background {
+                container::background(bg).border(border::rounded(if k.classic { 0 } else { 8 }))
+            } else if k.theme == Theme::Mac && r.striped {
+                container::background(color!(0xf1f5fa))
+            } else {
+                container::Style::default()
+            }
+        });
+        mouse_area(
             container(line)
                 .padding(padding::horizontal(inset))
-                .center_y(height)
-                .into()
-        };
-        mouse_area(container(contents).width(Fill).height(height))
-            .on_press(Message::Select(i))
-            .on_double_click(Message::Activate(i))
-            .on_release(Message::Drop(i))
-            .on_right_press(Message::Menu(Menu::Context(Some(i))))
-            .into()
+                .width(Fill)
+                .center_y(height),
+        )
+        .on_press(Message::Select(i))
+        .on_double_click(Message::Activate(i))
+        .on_release(Message::Drop(i))
+        .on_right_press(Message::Menu(Menu::Context(Some(i))))
+        .into()
     }
 }
