@@ -1225,7 +1225,7 @@ private slots:
     void library_long_duration()
     {
         const QString path = temp_.filePath("library-long.flac");
-        encode({"-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "36610",
+        encode({"-f", "lavfi", "-i", "anullsrc=r=1000:cl=mono:n=8192", "-t", "36610",
                 "-compression_level", "0", "-frame_size", "8192", "-threads", "1", path});
         playlist_manager manager;
         manager.initialize_and_load();
@@ -2831,11 +2831,13 @@ private slots:
         qApp->setStyleSheet(style.readAll());
         const QString short_file = temp_.filePath("list-short.wav");
         encode({"-i", tone_, "-t", "0.02", short_file});
+        const QByteArray sample = read_file(short_file);
+        QVERIFY(!sample.isEmpty());
         QStringList paths;
         for (int i = 0; i < 1200; ++i)
         {
             const auto path = temp_.filePath(QString("列表歌曲-%1.wav").arg(i));
-            QVERIFY(QFile::copy(short_file, path));
+            write_file(path, sample);
             paths.append(path);
         }
         playlist_window window;
@@ -5215,11 +5217,13 @@ private slots:
     {
         const QString short_file = temp_.filePath("short-import.wav");
         encode({"-i", tone_, "-t", "0.02", short_file});
+        const QByteArray sample = read_file(short_file);
+        QVERIFY(!sample.isEmpty());
         QStringList paths;
         for (int i = 0; i < 500; ++i)
         {
             const QString path = temp_.filePath(QString("import-%1.wav").arg(i));
-            QVERIFY(QFile::copy(short_file, path));
+            write_file(path, sample);
             paths.append(path);
         }
         const QString corrupt = temp_.filePath("bad-import.wav");
