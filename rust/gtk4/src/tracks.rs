@@ -253,7 +253,7 @@ impl Tracks {
         if expanded {
             self.replace();
         }
-        self.reveal(view, index);
+        Self::reveal(view, index);
         let row = self
             .visible
             .borrow()
@@ -264,9 +264,9 @@ impl Tracks {
         row.unwrap_or_else(|| view.clone().upcast()).grab_focus();
     }
 
-    fn reveal(&self, view: &gtk::ListView, index: usize) {
+    fn reveal(view: &gtk::ListView, index: usize) {
         let pos = index as u32;
-        self.selection.select_item(pos, true);
+        let _ = view.activate_action("list.select-item", Some(&(pos, false, false).to_variant()));
         let _ = view.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
     }
 
@@ -347,7 +347,7 @@ impl Tracks {
             .then(|| self.library.borrow().current_index(state))
             .flatten();
         if let Some(i) = reveal {
-            self.reveal(view, i);
+            Self::reveal(view, i);
         }
         self.library.borrow().empty_hint(state)
     }

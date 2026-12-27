@@ -419,8 +419,11 @@ document.onkeydown = event => {
     const edge = event.key === "Home" || event.key === "End";
     const delta = event.key === "End" || event.key === "ArrowUp" && cursor !== null ? -1 : 1;
     let next = edge || cursor === null ? (delta > 0 ? 0 : rows.length - 1) : cursor + delta;
-    const eligible = row => (row.track || edge && row.list !== null)
-      && (!event.shiftKey || cursor === null || row.list === source);
+    const eligible = row => {
+      const sameList = cursor !== null && row.list === source;
+      const focusable = row.track || row.list !== null && (edge || sameList);
+      return focusable && (!event.shiftKey || cursor === null || sameList);
+    };
     while (rows[next] && !eligible(rows[next])) next += delta;
     if (!rows[next]) return event.preventDefault();
     select(next, event);

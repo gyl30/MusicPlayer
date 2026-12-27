@@ -373,10 +373,15 @@ impl Library {
     /// 光标跟随方向键，Shift 扩选时起点不动。扩选不跨歌单，也不选中分组标题。
     pub fn navigate(&mut self, key: ListKey, extend: bool) -> Option<usize> {
         let cursor = self.cursor.and_then(|c| c.index);
+        let edge = matches!(key, ListKey::Home | ListKey::End);
         let eligible = |row: &Row| {
-            let edge = matches!(key, ListKey::Home | ListKey::End);
-            (row.id().is_some() || edge && row.list.is_some())
-                && (!extend || cursor.is_none() || row.list == self.source)
+            let same_list = cursor.is_some() && row.list == self.source;
+            let focusable = match row.target() {
+                Some(Target::Track(_)) => true,
+                Some(Target::Playlist) => edge || same_list,
+                None => false,
+            };
+            focusable && (!extend || cursor.is_none() || same_list)
         };
         let index = match (key, cursor) {
             (ListKey::End, _) => self.rows.iter().rposition(eligible)?,
