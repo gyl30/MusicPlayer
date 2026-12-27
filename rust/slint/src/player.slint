@@ -110,7 +110,9 @@ export component PlayerWindow inherits Window {
     }
     function open-search() {
         if root.lyrics && !root.beside {root.lyrics = false;}
-        root.editing = false; root.searching = true; input.focus();
+        root.editing = false; root.searching = true;
+        input.focus();
+        input.select-all();
     }
     public function resume-follow() {
         hold.running = false;
@@ -163,7 +165,7 @@ export component PlayerWindow inherits Window {
             if event.text == " " { root.act(toggle, 0); return accept; }
             if event.text == Key.LeftArrow { root.act(event.modifiers.control ? previous : back, 0); return accept; }
             if event.text == Key.RightArrow { root.act(event.modifiers.control ? next : forward, 0); return accept; }
-            if event.modifiers.control && event.text == "f" { root.open-search(); return accept; }
+            if !root.editing && event.modifiers.control && event.text == "f" { root.open-search(); return accept; }
             if event.modifiers.control && event.text == "a" { root.act(select-all, 0); return accept; }
             if event.text == Key.Return {root.act(play, -1);return accept;}
             if event.text == Key.Delete {root.popup(remove, 0, 36px, 272px);return accept;}

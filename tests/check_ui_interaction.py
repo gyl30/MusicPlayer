@@ -98,18 +98,35 @@ def check_list(window, ui):
              "手动切回第一首时，选区应跟随播放行")
     click(120, 410)
     xdo("key", "Tab")
+
+    def one_match():
+        return ink((35, 356, 210, 385)) > 60 and ink((35, 397, 210, 468)) < 10
+
     xdo("key", "--delay", 100, "ctrl+f")
     xdo("type", "zz-no-match")
     wait_for(lambda: ink((25, 311, 480, 465)) < 10 and ink((110, 470, 440, 580)) > 80,
              "按钮获焦后 Ctrl+F 输入应显示无匹配提示")
-    xdo("key", "--delay", 100, "ctrl+a")
+    xdo("key", "--delay", 100, "ctrl+f")
     xdo("type", "sample-03")
-    wait_for(lambda: ink((35, 356, 210, 385)) > 60 and ink((35, 397, 210, 468)) < 10,
-             "Ctrl+A 应替换搜索词并只保留匹配的一行")
+    wait_for(one_match, "再次按 Ctrl+F 后输入应替换原搜索词，只保留匹配的一行")
     xdo("key", "--delay", 100, "ctrl+a", "BackSpace")
     wait_for(lambda: ink((35, 434, 210, 464)) > 60, "清空搜索词后应恢复展开的歌单")
     xdo("key", "Escape")
     wait_for(lambda: ink((35, 514, 230, 545)) > 45, "关闭搜索后列表未恢复")
+    click(474, 246)
+    wait_for(lambda: capture(window).width == 900, "歌词侧栏未展开")
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "sample-1")
+    wait_for(lambda: capture(window).width == 900 and ink((35, 356, 210, 385)) > 60,
+             "搜索时应保留歌词侧栏")
+    xdo("windowsize", window.id, 540, 740)
+    wait_for(lambda: capture(window).width == 540 and ink((35, 356, 210, 465)) < 10,
+             "缩窗后歌词未覆盖列表")
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "sample-06")
+    wait_for(one_match, "Ctrl+F 应收起覆盖歌词并替换原搜索词")
+    xdo("key", "Escape")
+    wait_for(lambda: ink((35, 514, 230, 545)) > 45, "收起覆盖歌词后未恢复歌单")
     click(513, 246)
     x, y, gap = MENU[ui]
     click(x, y + gap)

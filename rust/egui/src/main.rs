@@ -296,8 +296,7 @@ impl App {
         }
         // 快速组合键可能在一帧内按下并释放，用按键事件携带的修饰键判断。
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
-            self.search = true;
-            ctx.memory_mut(|m| m.request_focus("search".into()));
+            self.open_search(ctx);
         }
         if self.search && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.close_search(ctx);

@@ -159,6 +159,20 @@ impl View {
         cx.notify();
     }
 
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lyrics && window.viewport_size().width < px(700.) {
+            self.toggle_lyrics(window, cx);
+        }
+        if self.searching {
+            window.focus(&self.focus, cx);
+            self.editing = true;
+        } else {
+            self.start_edit(Purpose::Search, window, cx);
+        }
+        self.editor.select_all();
+        window.notify_text_selection_changed(&self.focus);
+    }
+
     fn start_edit(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.searching = matches!(purpose, Purpose::Search);
@@ -255,9 +269,8 @@ impl View {
         } else if !self.focus.is_focused(window) && matches!(key, "enter" | "space") {
             // 交给当前按钮的键盘点击处理，避免同时触发全局播放快捷键。
             return;
-        } else if ctrl && key == "f" && self.searching {
-            window.focus(&self.focus, cx);
-            self.editing = true;
+        } else if ctrl && key == "f" && (!self.editing || self.searching) {
+            self.open_search(window, cx);
         } else if self.editing {
             match key {
                 "escape" => self.finish_edit(false),
@@ -285,12 +298,6 @@ impl View {
             match key {
                 "a" if ctrl => {
                     self.library.select_all();
-                }
-                "f" if ctrl => {
-                    if self.lyrics && window.viewport_size().width < px(700.) {
-                        self.toggle_lyrics(window, cx)
-                    }
-                    self.start_edit(Purpose::Search, window, cx)
                 }
                 "up" | "down" if !self.lyrics || window.viewport_size().width >= px(700.) => {
                     if let Some(i) = self

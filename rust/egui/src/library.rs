@@ -1,10 +1,12 @@
 use super::{
-    App,
+    App, BESIDE_MIN_WIDTH,
     skin::{Skin, area, label, rgb},
 };
 use eframe::egui::{
     self, Align2, Button, Color32, Popup, ScrollArea, Sense, StrokeKind, TextEdit, Ui, UiBuilder,
-    pos2, vec2,
+    pos2,
+    text::{CCursor, CCursorRange},
+    vec2,
 };
 use player_core::{Command, Grouping, PlaylistId, Snapshot, Theme};
 use player_desktop::{
@@ -94,8 +96,7 @@ impl App {
             if self.search {
                 self.close_search(ui.ctx());
             } else {
-                self.search = true;
-                ui.memory_mut(|m| m.request_focus("search".into()));
+                self.open_search(ui.ctx());
             }
         }
         let add = k.button(ui, "add", "添加音乐", pos2(right - 76., y), 20);
@@ -165,6 +166,22 @@ impl App {
             ui.memory_mut(|m| m.request_focus("search".into()));
         }
         body + 39.
+    }
+
+    pub(super) fn open_search(&mut self, ctx: &egui::Context) {
+        if self.lyrics && ctx.content_rect().width() < BESIDE_MIN_WIDTH {
+            self.toggle_lyrics(ctx);
+        }
+        self.search = true;
+        let id = "search".into();
+        ctx.memory_mut(|m| m.request_focus(id));
+        if let Some(mut state) = TextEdit::load_state(ctx, id) {
+            let end = CCursor::new(self.query.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+            state.store(ctx, id);
+        }
     }
 
     pub fn close_search(&mut self, ctx: &egui::Context) {

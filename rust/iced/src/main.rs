@@ -254,6 +254,17 @@ impl App {
         Task::none()
     }
 
+    fn open_search(&mut self) -> Task<Message> {
+        self.focus = None;
+        self.search = true;
+        let focus = operation::focus("search").chain(operation::select_all("search"));
+        if self.lyrics && self.size.width < BESIDE_MIN_WIDTH {
+            self.handle(Message::Lyrics).chain(focus)
+        } else {
+            focus
+        }
+    }
+
     fn key(&mut self, key: Key, mods: Modifiers) -> Task<Message> {
         if let Some(task) = self.navigation(&key, mods) {
             return task;
@@ -310,11 +321,7 @@ impl App {
                 );
                 Task::none()
             }
-            Key::Character("f") if mods.command() => {
-                self.focus = None;
-                self.search = true;
-                operation::focus("search")
-            }
+            Key::Character("f") if mods.command() => self.open_search(),
             Key::Character("a") if mods.command() => {
                 self.library.select_all();
                 Task::none()
@@ -501,11 +508,10 @@ impl App {
                 return window::oldest().and_then(window::toggle_maximize);
             }
             Message::Search => {
-                self.search = !self.search;
-                if self.search {
-                    self.focus = None;
-                    return operation::focus("search");
+                if !self.search {
+                    return self.open_search();
                 }
+                self.search = false;
                 if !self.query.is_empty() {
                     return self.send(Command::Search(String::new()));
                 }

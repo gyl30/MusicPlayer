@@ -373,10 +373,7 @@ impl View {
                         if s.searching {
                             s.finish_edit(false)
                         } else {
-                            if s.lyrics && window.viewport_size().width < px(700.) {
-                                s.toggle_lyrics(window, cx)
-                            }
-                            s.start_edit(Purpose::Search, window, cx)
+                            s.open_search(window, cx)
                         }
                         cx.notify();
                     })),
