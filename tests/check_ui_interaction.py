@@ -107,8 +107,11 @@ def check_list(window, ui):
     wait_for(lambda: ink((25, 311, 480, 465)) < 10 and ink((110, 470, 440, 580)) > 80,
              "按钮获焦后 Ctrl+F 输入应显示无匹配提示")
     xdo("key", "--delay", 100, "ctrl+f")
-    xdo("type", "sample-03")
-    wait_for(one_match, "再次按 Ctrl+F 后输入应替换原搜索词，只保留匹配的一行")
+    xdo("type", "sample-0")
+    wait_for(lambda: ink((35, 434, 210, 464)) > 60, "再次按 Ctrl+F 后输入应替换原搜索词")
+    xdo("key", "--delay", 100, "ctrl+f", "Right")
+    xdo("type", "3")
+    wait_for(one_match, "按右键应保留原词，追加 3 后只匹配 sample-03，不能同时匹配 sample-13")
     xdo("key", "--delay", 100, "ctrl+a", "BackSpace")
     wait_for(lambda: ink((35, 434, 210, 464)) > 60, "清空搜索词后应恢复展开的歌单")
     xdo("key", "Escape")
