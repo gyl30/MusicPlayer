@@ -1927,30 +1927,49 @@ private slots:
     void list_row_background()
     {
         auto restore = preserve_theme();
+        // 经由歌单加载行，让空列表提示与实际内容同步。
+        {
+            playlist_manager manager;
+            manager.initialize_and_load();
+            const qint64 id = manager.get_all_playlists().first().id;
+            QStringList paths;
+            for (int i = 0; i < 3; ++i)
+            {
+                paths.append(temp_.filePath(QString("歌曲%1.wav").arg(i)));
+                QVERIFY(QFile::copy(tone_, paths.last()));
+            }
+            QVERIFY(manager.add_songs_to_playlist(id, paths));
+            QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 0, 3000);
+        }
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {
             save_theme(theme);
             playlist_window window;
             window.show();
+            window.resize(540, 740);
             auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
             auto* group = tree->topLevelItem(0);
-            QList<QTreeWidgetItem*> songs;
-            for (int i = 0; i < 3; ++i) songs.append(new QTreeWidgetItem(group, {QString("歌曲%1").arg(i), "1:00"}));
             group->setExpanded(true);
-            songs[1]->setData(0, kPlayingRole, true);
             window.activateWindow();
             tree->setFocus();
             QTRY_VERIFY(tree->hasFocus());
+            QCOMPARE(group->childCount(), 3);
+            const QList<QTreeWidgetItem*> songs{group->child(0), group->child(1), group->child(2)};
+            songs[1]->setData(0, kPlayingRole, true);
 
             // 圆角色块内避开文字的上下两条像素；颜色不一致时返回无效颜色。
             const auto background = [tree](QTreeWidgetItem* item)
             {
                 const QImage image = viewport_image(tree);
                 const QRect row = tree->visualItemRect(item);
-                const QColor color = image.pixelColor(14, row.top() + 4);
-                for (int x = 14; x < image.width() - 14; ++x)
+                const qreal scale = image.devicePixelRatio();
+                const int inset = qRound(14 * scale);
+                const int top = qRound((row.top() + 4) * scale);
+                const int bottom = qRound((row.bottom() - 4) * scale);
+                const QColor color = image.pixelColor(inset, top);
+                for (int x = inset; x < image.width() - inset; ++x)
                 {
-                    if (image.pixelColor(x, row.top() + 4) != color || image.pixelColor(x, row.bottom() - 4) != color) return QColor();
+                    if (image.pixelColor(x, top) != color || image.pixelColor(x, bottom) != color) return QColor();
                 }
                 return color;
             };
