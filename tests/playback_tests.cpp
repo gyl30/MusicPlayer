@@ -1225,7 +1225,8 @@ private slots:
     void library_long_duration()
     {
         const QString path = temp_.filePath("library-long.flac");
-        encode({"-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "36610", path});
+        encode({"-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "36610",
+                "-compression_level", "0", "-frame_size", "8192", "-threads", "1", path});
         playlist_manager manager;
         manager.initialize_and_load();
         music_library_view view(&manager);
