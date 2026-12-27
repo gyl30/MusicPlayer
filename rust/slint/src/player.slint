@@ -129,9 +129,12 @@ export component PlayerWindow inherits Window {
         input.focus();
         input.select-all();
     }
+    public function align-lyrics() {
+        if !hold.running { lyrics-list.content-y = root.lyric-target; }
+    }
     public function resume-follow() {
         hold.running = false;
-        lyrics-list.content-y = root.lyric-target;
+        root.align-lyrics();
     }
     hold := Timer {
         interval: root.hold-ms * 1ms;

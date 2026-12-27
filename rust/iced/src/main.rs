@@ -399,7 +399,7 @@ impl App {
             if previous.is_none() && !changed {
                 self.lyric_scroll.reset(self.state.line);
             }
-            if changed || previous.is_none() {
+            if previous.is_none() {
                 self.animate_lyrics = false;
             }
             if changed || previous != Some(size) {

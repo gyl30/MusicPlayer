@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 static TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([0-9]+):([0-9]{2})(?:[.:]([0-9]{2,3}))?\]").unwrap());
 static OFFSET: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*\[offset:\s*([+-]?[0-9]+)\s*\]").unwrap());
+    LazyLock::new(|| Regex::new(r"(?-u)^\s*\[(?iu:offset):\s*([+-]?[0-9]+)\s*\]").unwrap());
 
 pub fn parse(text: &str) -> Vec<Line> {
     const MAX_MS: i64 = 60_000 * 60_000;
@@ -82,6 +82,20 @@ mod tests {
             [(1023, "甲乙"), (1023, "翻译"), (3020, "甲乙")]
         );
     }
+
+    #[test]
+    fn offset_requires_ascii_spacing_like_qt() {
+        assert_eq!(parse("[00:01]甲\n[off\u{17f}et:\u{b}+100]")[0].ms, 900);
+        for tag in [
+            "\u{3000}[offset:500]",
+            "[offset:\u{a0}+500]",
+            "[offset:500\u{2002}]",
+        ] {
+            let text = format!("[00:01]甲\n[OFFSET:\t+100 ]\n{tag}");
+            assert_eq!(parse(&text)[0].ms, 900);
+        }
+    }
+
     #[test]
     fn clamps_times() {
         assert_eq!(

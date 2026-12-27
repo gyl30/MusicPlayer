@@ -84,7 +84,7 @@ impl View {
         ui.set_lines(ModelRc::new(VecModel::from(rows)));
         ui.set_normal_font(layout.font(false));
         ui.set_active_font(layout.font(true));
-        ui.invoke_resume_follow();
+        ui.invoke_align_lyrics();
     }
 
     fn update(&mut self, ui: &PlayerWindow, player: &Player) {
@@ -93,13 +93,11 @@ impl View {
         let update = self.library.sync(Some(last), &next);
         let active = last.playing_list != next.playing_list
             || last.current.as_ref().map(|t| t.id) != next.current.as_ref().map(|t| t.id);
-        if active {
-            ui.invoke_resume_follow();
-        }
+        let new_lyrics = !Arc::ptr_eq(&last.lyrics, &next.lyrics);
         if last.status != next.status {
             ui.set_status(next.status.as_str().into());
         }
-        let lyrics_changed = last.theme != next.theme || !Arc::ptr_eq(&last.lyrics, &next.lyrics);
+        let lyrics_changed = last.theme != next.theme || new_lyrics;
         if lyrics_changed {
             ui.set_has_lyrics(!next.lyrics.is_empty());
         }
@@ -171,6 +169,9 @@ impl View {
         self.snapshot = next;
         if lyrics_changed {
             self.reflow(ui);
+        }
+        if active || new_lyrics {
+            ui.invoke_resume_follow();
         }
         if update.rebuilt {
             self.rows(ui);

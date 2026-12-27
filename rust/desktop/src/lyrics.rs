@@ -288,11 +288,16 @@ pub struct Scroll {
 
 impl Scroll {
     pub fn reflow(&mut self, state: &Snapshot, width: f32, height: f32) -> bool {
-        let changed = self.layout.update(state, width, height);
-        if changed {
+        let holding = self.resume.is_some() && Arc::ptr_eq(&self.layout.source, &state.lyrics);
+        if !self.layout.update(state, width, height) {
+            return false;
+        }
+        if holding {
+            self.offset = self.offset.min(self.layout.max_offset());
+        } else {
             self.reset(state.line);
         }
-        changed
+        true
     }
 
     pub fn offset(&self) -> f32 {
@@ -448,6 +453,32 @@ mod tests {
             assert!(scroll.reflow(&state, width, height));
             assert_eq!(scroll.offset(), scroll.layout.max_offset());
         }
+    }
+
+    #[test]
+    fn manual_scroll_survives_reflow_until_the_deadline_or_song_change() {
+        let mut state = lyrics(&["a"; 10]);
+        state.line = Some(0);
+        let mut scroll = Scroll::default();
+        scroll.reflow(&state, 350., 480.);
+        let start = Instant::now();
+        scroll.wheel(90., start);
+        state.line = Some(1);
+        assert!(scroll.reflow(&state, 420., 480.));
+        assert!(scroll.step(state.line, start + Duration::from_secs(1)));
+        assert_eq!(scroll.offset(), 90.);
+        state.theme = Theme::Xp;
+        assert!(scroll.reflow(&state, 420., 480.));
+        assert!(scroll.step(state.line, start + Duration::from_secs(2)));
+        assert_eq!(scroll.offset(), 90.);
+        scroll.step(state.line, start + HOLD + Duration::from_millis(16));
+        assert!(scroll.offset() < 90.);
+
+        scroll.wheel(90., start + HOLD);
+        let next = lyrics(&["new", "song"]);
+        assert!(scroll.reflow(&next, 420., 480.));
+        assert_eq!(scroll.offset(), 0.);
+        assert!(!scroll.step(next.line, start + HOLD));
     }
 
     #[test]

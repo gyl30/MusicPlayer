@@ -198,7 +198,7 @@ function centerLine(smooth = false) {
 }
 
 function resumeLyrics() {
-  clearTimeout(holdLyrics);
+  clearTimeout(holdLyrics?.timer);
   holdLyrics = null;
 }
 
@@ -207,10 +207,13 @@ lyrics.addEventListener("wheel", event => {
   if (!event.deltaY || lyrics.dataset.available !== "true") return;
   resumeLyrics();
   lyrics.scrollTop += wheelDelta(event, 60);
-  holdLyrics = setTimeout(() => {
-    resumeLyrics();
-    centerLine(true);
-  }, 3000);
+  holdLyrics = {
+    offset: lyrics.scrollTop,
+    timer: setTimeout(() => {
+      resumeLyrics();
+      centerLine(true);
+    }, 3000)
+  };
 }, { passive: false });
 
 function layoutLyrics() {
@@ -223,7 +226,8 @@ function layoutLyrics() {
   const first = inset(lyrics.firstElementChild);
   const last = inset(lyrics.lastElementChild);
   lyrics.style.paddingBlock = first + " " + last;
-  centerLine();
+  if (holdLyrics) lyrics.scrollTop = holdLyrics.offset;
+  else centerLine();
 }
 new ResizeObserver(layoutLyrics).observe(lyrics, { box: "border-box" });
 

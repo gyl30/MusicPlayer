@@ -114,7 +114,10 @@ def exercise(ui, screen, window, folder, output):
     lyrics = snap("lyrics", .9)
     xdo("mousemove", 680, 400, "click", "--repeat", 3, "--delay", 105, 5, "mousemove", 1190, 805)
     moved = snap("manual")
-    held = snap("hold", 1.8)
+    xdo("windowsize", window.id, 650, 740)
+    time.sleep(.3)
+    xdo("windowsize", window.id, 900, 740)
+    held = snap("hold", 1.1)
     returned = snap("return", 2.6)
     for stage, image, target in [("初始", lyrics, 391), ("手动", moved, 211),
                                  ("保持", held, 211), ("恢复", returned, 391)]:
