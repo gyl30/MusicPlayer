@@ -104,7 +104,6 @@ def check_boundaries(window):
     xdo("key", "Return")
     wait_for(song_rows_visible, "再次回车未展开原歌单")
     click(45, 246)
-    click(120, 410)
     last()
     xdo("key", "Home")
     wait_for(lambda: selected_height(274, 310) > 20 and selected_height(315, 650) == 0,
