@@ -503,8 +503,11 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or(-1)
     });
     let model = view.clone();
+    let window = ui.as_weak();
     ui.on_navigate(move |step, extend| {
         let key = match step {
+            ListStep::PageUp => ListKey::PageUp(window.unwrap().get_page_rows()),
+            ListStep::PageDown => ListKey::PageDown(window.unwrap().get_page_rows()),
             ListStep::Up => ListKey::Up,
             ListStep::Down => ListKey::Down,
             ListStep::Home => ListKey::Home,

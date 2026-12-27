@@ -1,7 +1,7 @@
 use super::{button, dialogs, gtk, icon, label, set_icon};
 use gtk::{gdk, prelude::*};
 use player_core::{Command, Grouping, Player, PlaylistId, Snapshot, Theme, TrackId};
-use player_desktop::library::{Library, Menu, Row};
+use player_desktop::library::{Library, ListKey, Menu, Row};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -213,6 +213,29 @@ impl Tracks {
                 tracks.toggle(i);
             }
         });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let tracks = self.clone();
+        keys.connect_key_pressed(move |controller, key, _, modifiers| {
+            let Some(view) = controller.widget().and_downcast::<gtk::ListView>() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let rows = view.height() as f32 / if view.width() < 460 { 34. } else { 40. };
+            let step = match key {
+                gdk::Key::Page_Up => ListKey::PageUp(rows),
+                gdk::Key::Page_Down => ListKey::PageDown(rows),
+                _ => return gtk::glib::Propagation::Proceed,
+            };
+            let extend = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            let index = tracks.library.borrow_mut().navigate(step, extend);
+            if let Some(index) = index {
+                tracks.selection.block_signal(&tracks.changed);
+                tracks.focus_row(&view, index, extend);
+                tracks.selection.unblock_signal(&tracks.changed);
+            }
+            gtk::glib::Propagation::Stop
+        });
+        view.add_controller(keys);
         let menu = gtk::GestureClick::builder().button(3).build();
         let tracks = self.clone();
         let player = player.clone();
@@ -256,7 +279,11 @@ impl Tracks {
         if expanded {
             self.replace();
         }
-        Self::reveal(view, index);
+        self.focus_row(view, index, false);
+    }
+
+    fn focus_row(&self, view: &gtk::ListView, index: usize, extend: bool) {
+        Self::reveal(view, index, extend);
         let row = self
             .visible
             .borrow()
@@ -267,9 +294,9 @@ impl Tracks {
         row.unwrap_or_else(|| view.clone().upcast()).grab_focus();
     }
 
-    fn reveal(view: &gtk::ListView, index: usize) {
+    fn reveal(view: &gtk::ListView, index: usize, extend: bool) {
         let pos = index as u32;
-        let _ = view.activate_action("list.select-item", Some(&(pos, false, false).to_variant()));
+        let _ = view.activate_action("list.select-item", Some(&(pos, false, extend).to_variant()));
         let _ = view.activate_action("list.scroll-to-item", Some(&pos.to_variant()));
     }
 
@@ -350,7 +377,7 @@ impl Tracks {
             .then(|| self.library.borrow().current_index(state))
             .flatten();
         if let Some(i) = reveal {
-            Self::reveal(view, i);
+            Self::reveal(view, i, false);
         }
         self.library.borrow().empty_hint(state)
     }

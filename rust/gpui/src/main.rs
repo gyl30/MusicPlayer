@@ -342,14 +342,24 @@ impl View {
                 }
                 _ => return,
             }
-        } else if list_visible && let Some(direction) = list_key(key) {
+        } else if list_visible
+            && let Some(direction) = list_key(key, {
+                let songs = self.songs.0.borrow();
+                songs.base_handle.bounds().size
+            })
+        {
             if let Some(i) = self
                 .library
                 .navigate(direction, event.keystroke.modifiers.shift)
             {
                 self.open_source();
                 window.focus(&self.focus, cx);
-                self.songs.scroll_to_item(i, ScrollStrategy::Center);
+                let strategy = match direction {
+                    ListKey::PageUp(_) => ScrollStrategy::Top,
+                    ListKey::PageDown(_) => ScrollStrategy::Bottom,
+                    _ => ScrollStrategy::Center,
+                };
+                self.songs.scroll_to_item(i, strategy);
             }
         } else {
             match key {
@@ -403,10 +413,13 @@ impl View {
     }
 }
 
-fn list_key(key: &str) -> Option<ListKey> {
+fn list_key(key: &str, size: gpui::Size<Pixels>) -> Option<ListKey> {
+    let rows = f32::from(size.height) / if size.width < px(460.) { 34. } else { 40. };
     match key {
         "up" => Some(ListKey::Up),
         "down" => Some(ListKey::Down),
+        "pageup" => Some(ListKey::PageUp(rows)),
+        "pagedown" => Some(ListKey::PageDown(rows)),
         "home" => Some(ListKey::Home),
         "end" => Some(ListKey::End),
         _ => None,

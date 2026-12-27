@@ -104,6 +104,29 @@ def check_clipboard(window):
              "剪切后搜索结果未清空")
 
 
+def check_pages(window):
+    click(45, 246)
+    click(120, 410)
+    xdo("key", "Home")
+    time.sleep(.35)
+    selected = capture(window).getpixel((370, 290))
+
+    def highlighted():
+        image = capture(window)
+        return sum(image.getpixel((370, y)) == selected for y in range(273, 725))
+
+    xdo("key", "--delay", 100, "shift+Next")
+    wait_for(lambda: highlighted() > 365, "Shift+PageDown 未扩选一页")
+    xdo("key", "--delay", 100, "shift+Prior")
+    wait_for(lambda: 25 < highlighted() < 45, "Shift+PageUp 未缩回首行")
+    xdo("key", "End")
+    wait_for(lambda: capture(window).getpixel((370, 705)) == selected, "End 未定位末曲")
+    xdo("key", "Prior")
+    wait_for(lambda: capture(window).getpixel((370, 290)) == selected, "PageUp 未向上翻页")
+    xdo("key", "Return")
+    time.sleep(.45)
+
+
 def check_boundaries(window):
     def song_rows_visible():
         return sum(max(p) < 165 for p in capture(window).crop((35, 392, 230, 506)).getdata()) > 60
@@ -461,6 +484,8 @@ def check(ui, binary, case):
             check_search(window, case == "search-library")
         elif case == "seek":
             check_seek(window, root / "rust/library.sqlite3")
+        elif case == "pages":
+            check_pages(window)
         elif case == "boundaries":
             check_boundaries(window)
         elif case == "clipboard":
@@ -480,11 +505,11 @@ def check(ui, binary, case):
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
-        if ui != "qt" and case in ("search-playlist", "search-library", "boundaries"):
+        if ui != "qt" and case in ("search-playlist", "search-library", "boundaries", "pages"):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 state = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
                 current = db.execute("SELECT path FROM tracks WHERE id=?", (state["current"],)).fetchone()
-            expected = paths[-1] if case == "boundaries" else paths[9]
+            expected = paths[{"boundaries": -1, "pages": 5}.get(case, 9)]
             if current != (str(expected),):
                 raise AssertionError(f"应播放 {expected.stem}，实际曲目为 {current}")
         if case == "seek":
@@ -516,7 +541,7 @@ def main():
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup"]
-        cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries"])
+        cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")
         if ui == "gtk4":

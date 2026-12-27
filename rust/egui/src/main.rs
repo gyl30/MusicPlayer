@@ -53,6 +53,7 @@ fn main() -> anyhow::Result<()> {
                 library: Library::default(),
                 previous: None,
                 reveal: None,
+                page_rows: 0.,
                 search: SearchState::Closed,
                 window_size,
                 title: String::new(),
@@ -86,6 +87,7 @@ struct App {
     library: Library,
     previous: Option<Snapshot>,
     reveal: Option<usize>,
+    page_rows: f32,
     search: SearchState,
     window_size: (u32, u32, bool),
     title: String,
@@ -317,6 +319,8 @@ impl App {
                 for (key, direction) in [
                     (Key::ArrowDown, ListKey::Down),
                     (Key::ArrowUp, ListKey::Up),
+                    (Key::PageUp, ListKey::PageUp(self.page_rows)),
+                    (Key::PageDown, ListKey::PageDown(self.page_rows)),
                     (Key::Home, ListKey::Home),
                     (Key::End, ListKey::End),
                 ] {

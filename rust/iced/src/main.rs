@@ -291,6 +291,16 @@ impl App {
         match key.as_ref() {
             Key::Named(Named::ArrowDown) => self.navigate_list(ListKey::Down, mods.shift()),
             Key::Named(Named::ArrowUp) => self.navigate_list(ListKey::Up, mods.shift()),
+            Key::Named(page @ (Named::PageUp | Named::PageDown)) => {
+                let list = self.panel_layout().list;
+                let rows = list.height / Self::row_height(list.width);
+                let step = if page == Named::PageUp {
+                    ListKey::PageUp(rows)
+                } else {
+                    ListKey::PageDown(rows)
+                };
+                self.navigate_list(step, mods.shift())
+            }
             Key::Named(Named::Home) => self.navigate_list(ListKey::Home, mods.shift()),
             Key::Named(Named::End) => self.navigate_list(ListKey::End, mods.shift()),
             Key::Named(Named::Space) => self.send(Command::Toggle),

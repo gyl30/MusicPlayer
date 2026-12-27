@@ -439,17 +439,26 @@ document.onkeydown = event => {
   } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete") remove();
-  else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) && rows.length) {
+  else if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key) && rows.length) {
     if (!lyrics.hidden && innerWidth < 700) return;
     const edge = event.key === "Home" || event.key === "End";
-    const delta = event.key === "End" || event.key === "ArrowUp" && cursor !== null ? -1 : 1;
-    let next = edge || cursor === null ? (delta > 0 ? 0 : rows.length - 1) : cursor + delta;
+    const page = cursor !== null && (event.key === "PageUp" || event.key === "PageDown");
+    const backwards = event.key === "End" || cursor !== null && ["ArrowUp", "PageUp"].includes(event.key);
+    const delta = backwards ? -1 : 1;
+    let next = edge || cursor === null ? (backwards ? rows.length - 1 : 0) : cursor + delta;
     const eligible = row => {
       const sameList = cursor !== null && row.list === source;
       const focusable = row.track || row.list !== null && (edge || sameList);
       return focusable && (!event.shiftKey || cursor === null || sameList);
     };
-    while (rows[next] && !eligible(rows[next])) next += delta;
+    if (page) {
+      const distance = Math.floor(delta * list.clientHeight / rowHeight()) || delta;
+      next = Math.max(0, Math.min(rows.length - 1, cursor + distance));
+      while (next !== cursor && !eligible(rows[next])) next -= delta;
+      if (next === cursor) return event.preventDefault();
+    } else {
+      while (rows[next] && !eligible(rows[next])) next += delta;
+    }
     if (!rows[next]) return event.preventDefault();
     select(next, event);
     list.focus();

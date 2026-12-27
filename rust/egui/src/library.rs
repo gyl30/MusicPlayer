@@ -322,6 +322,7 @@ impl App {
         let bounds = k.panel(ui);
         let count = self.library.rows.len();
         let height = if width >= 460. { 40. } else { 34. };
+        self.page_rows = bounds.height() / height;
 
         let mut toggle = None;
         let mut rows = ui.new_child(UiBuilder::new().max_rect(bounds));

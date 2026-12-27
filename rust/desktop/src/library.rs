@@ -107,6 +107,8 @@ enum Target {
 
 #[derive(Clone, Copy)]
 pub enum ListKey {
+    PageUp(f32),
+    PageDown(f32),
     Up,
     Down,
     Home,
@@ -436,6 +438,16 @@ impl Library {
         let index = match (key, cursor) {
             (ListKey::End, _) => self.rows.iter().rposition(eligible)?,
             (ListKey::Home, _) | (_, None) => self.rows.iter().position(eligible)?,
+            (ListKey::PageUp(rows), Some(i)) => {
+                let start = i.saturating_sub((rows.ceil() as usize).max(1));
+                start + self.rows[start..i].iter().position(eligible)?
+            }
+            (ListKey::PageDown(rows), Some(i)) => {
+                let end = i
+                    .saturating_add((rows as usize).max(1))
+                    .min(self.rows.len() - 1);
+                i + 1 + self.rows[i + 1..=end].iter().rposition(eligible)?
+            }
             (ListKey::Up, Some(i)) => self.rows[..i].iter().rposition(eligible)?,
             (ListKey::Down, Some(i)) => i + 1 + self.rows[i + 1..].iter().position(eligible)?,
         };
@@ -909,6 +921,25 @@ mod tests {
         assert!(lib.selected(0));
         assert_eq!(lib.selection(), [1]);
         assert!(lib.play_selected().is_none());
+    }
+
+    #[test]
+    fn pages_use_the_viewport_and_keep_the_selection_anchor() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        lib.toggle(1, &state);
+        lib.toggle(0, &state);
+        lib.select(1, false, false);
+        assert_eq!(lib.navigate(ListKey::PageDown(1.5), true), Some(2));
+        assert_eq!(lib.selection(), [1, 2]);
+        assert_eq!(lib.navigate(ListKey::PageDown(8.), true), Some(3));
+        assert_eq!(lib.selection(), [1, 2, 3]);
+        assert_eq!(lib.navigate(ListKey::PageUp(1.5), true), Some(1));
+        assert_eq!(lib.selection(), [1]);
+        assert_eq!(lib.navigate(ListKey::PageDown(8.), false), Some(7));
+        assert_eq!(lib.navigate(ListKey::PageDown(8.), false), None);
+        assert_eq!(lib.navigate(ListKey::PageUp(8.), false), Some(1));
     }
 
     #[test]
