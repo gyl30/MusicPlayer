@@ -138,7 +138,14 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
     let mut lines = external_lyrics(path);
     let mut cover = None;
     let available = path.is_file();
-    if available && let Ok(file) = lofty::read_from_path(path) {
+    if available && let Ok(input) = crate::av::Input::open(path) {
+        cover = input.cover().and_then(thumbnail);
+        if lines.is_empty()
+            && let Some(lyrics) = input.lyrics()
+        {
+            lines = lyrics::parse(&lyrics);
+        }
+    } else if available && let Ok(file) = lofty::read_from_path(path) {
         for tag in file.tags() {
             if lines.is_empty() {
                 for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics, ItemKey::Comment] {
@@ -154,11 +161,6 @@ pub fn artwork(path: &Path) -> (Arc<Vec<Line>>, Option<Arc<Vec<u8>>>) {
                 cover = tag.pictures().first().and_then(|p| thumbnail(p.data()));
             }
         }
-    } else if available
-        && lines.is_empty()
-        && let Some(lyrics) = crate::av::lyrics(path)
-    {
-        lines = lyrics::parse(&lyrics);
     }
     (
         Arc::new(lines),
@@ -220,6 +222,74 @@ mod tests {
         assert!(pixel()[0] > 240);
         write("cover.png", [0, 255, 0]);
         assert!(pixel()[0] > 240);
+    }
+
+    fn tagged_audio(audio: &Path, cover: Option<&Path>) {
+        let mut command = std::process::Command::new("ffmpeg");
+        command.args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc",
+            "-t",
+            "0.1",
+            "-metadata",
+            "lyrics-eng=[00:00]English",
+            "-metadata",
+            "lyrics-chi=[00:00]容器歌词",
+            "-metadata",
+            "comment=[00:00]备注",
+        ]);
+        if let Some(art) = cover {
+            command.arg("-attach").arg(art).args([
+                "-metadata:s:t",
+                "mimetype=image/png",
+                "-metadata:s:t",
+                "filename=cover.png",
+                "-metadata:s:a",
+                "lyrics-chi=[00:00]音轨歌词",
+                "-c:a",
+                "libopus",
+                "-f",
+                "matroska",
+            ]);
+        }
+        assert!(command.arg(audio).status().unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "需要 FFmpeg 生成带多语言歌词的 FLAC"]
+    fn localized_lyrics_precede_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("曲目.flac");
+        tagged_audio(&audio, None);
+        let (lines, _) = artwork(&audio);
+        assert_eq!(lines.first().map(|l| l.text.as_str()), Some("容器歌词"));
+    }
+
+    #[test]
+    #[ignore = "需要 FFmpeg 生成带附件和多语言歌词的 Matroska"]
+    fn stream_overrides_container_and_external_lyrics_keep_attached_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let art = dir.path().join("front.png");
+        let audio = dir.path().join("曲目.webm");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([0, 0, 255]))
+            .save(&art)
+            .unwrap();
+        tagged_audio(&audio, Some(&art));
+        let (embedded, _) = artwork(&audio);
+        image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0]))
+            .save(&art)
+            .unwrap();
+        fs::write(audio.with_extension("lrc"), "[00:01]外置歌词").unwrap();
+        let (lines, cover) = artwork(&audio);
+        assert_eq!(lines[0].text, "外置歌词");
+        let pixel = image::load_from_memory(&cover.unwrap()).unwrap().to_rgb8();
+        assert_eq!(pixel.get_pixel(0, 0).0, [0, 0, 255]);
+        assert_eq!(embedded.first().map(|l| l.text.as_str()), Some("音轨歌词"));
     }
 
     #[test]

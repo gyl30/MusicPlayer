@@ -16,7 +16,7 @@ use std::{
 
 const MICROS: Rational = Rational(1, 1_000_000);
 
-struct Input {
+pub(super) struct Input {
     file: format::context::Input,
     audio: usize,
     time_base: Rational,
@@ -24,7 +24,7 @@ struct Input {
 }
 
 impl Input {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         static INIT: OnceLock<Result<(), Error>> = OnceLock::new();
         (*INIT.get_or_init(ffmpeg::init))?;
         let io = format::context::StreamIo::from_read_seek(File::open(path)?)?;
@@ -53,21 +53,66 @@ impl Input {
         })
     }
 
-    fn tag(&self, key: &CStr) -> Option<String> {
+    pub(super) fn tag(&self, key: &CStr) -> Option<String> {
         let stream = self.file.stream(self.audio)?;
-        let value = |dict: ffmpeg::DictionaryRef<'_>| {
-            // FFmpeg 的标签可能不是 UTF-8。只在所属字典存活时读取，返回独立字符串。
-            unsafe {
-                let entry =
-                    ffmpeg::ffi::av_dict_get(dict.as_ptr(), key.as_ptr(), std::ptr::null(), 0)
-                        .as_ref()?;
-                let bytes = CStr::from_ptr(entry.value).to_bytes();
-                (!bytes.is_empty() && bytes.len() <= 1024 * 1024)
-                    .then(|| crate::tag_text::text_file(bytes).into_owned())
-            }
-        };
-        value(self.file.metadata()).or_else(|| value(stream.metadata()))
+        tags(self.file.metadata())
+            .chain(tags(stream.metadata()))
+            .find(|(name, _)| name.eq_ignore_ascii_case(key.to_bytes()))
+            .map(|(_, value)| crate::tag_text::text_file(value).into_owned())
     }
+
+    pub(super) fn lyrics(&self) -> Option<String> {
+        let stream = self.file.stream(self.audio)?;
+        tags(stream.metadata())
+            .chain(tags(self.file.metadata()))
+            .filter_map(|(key, value)| {
+                let key = key.to_ascii_lowercase();
+                let priority = match key.as_slice() {
+                    b"lyrics" => 0,
+                    k if k.starts_with(b"lyrics-") => 1,
+                    b"uslt" => 2,
+                    b"comment" => 3,
+                    _ => return None,
+                };
+                Some(((priority, key), value))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, value)| crate::tag_text::text_file(value).into_owned())
+    }
+
+    pub(super) fn cover(&self) -> Option<&[u8]> {
+        let stream = self.file.streams().find(|s| {
+            s.disposition()
+                .contains(format::stream::Disposition::ATTACHED_PIC)
+        })?;
+        // attached_pic 由输入上下文持有，切片的借用期限不超过该上下文。
+        unsafe {
+            let pic = &(*stream.as_ptr()).attached_pic;
+            if pic.data.is_null() || !(1..=16 * 1024 * 1024).contains(&pic.size) {
+                return None;
+            }
+            Some(std::slice::from_raw_parts(pic.data, pic.size as usize))
+        }
+    }
+}
+
+fn tags(dict: ffmpeg::DictionaryRef<'_>) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut entry = std::ptr::null_mut();
+    // FFmpeg 字典的键和值均为以 NUL 结尾的字节串，可能不是 UTF-8。只在字典存活时借用。
+    std::iter::from_fn(move || unsafe {
+        entry = ffmpeg::ffi::av_dict_get(
+            dict.as_ptr(),
+            c"".as_ptr(),
+            entry,
+            ffmpeg::ffi::AV_DICT_IGNORE_SUFFIX,
+        );
+        let tag = entry.as_ref()?;
+        Some((
+            CStr::from_ptr(tag.key).to_bytes(),
+            CStr::from_ptr(tag.value).to_bytes(),
+        ))
+    })
+    .filter(|(_, value)| !value.is_empty() && value.len() <= 1024 * 1024)
 }
 
 pub fn inspect(path: &Path, track: &mut Track) -> Result<()> {
@@ -79,13 +124,6 @@ pub fn inspect(path: &Path, track: &mut Track) -> Result<()> {
     track.artist = input.tag(c"artist").unwrap_or_default();
     track.album = input.tag(c"album").unwrap_or_default();
     Ok(())
-}
-
-pub fn lyrics(path: &Path) -> Option<String> {
-    let input = Input::open(path).ok()?;
-    [c"lyrics", c"uslt", c"comment"]
-        .iter()
-        .find_map(|key| input.tag(key))
 }
 
 pub struct Audio {
