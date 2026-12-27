@@ -80,6 +80,48 @@ def check_clipboard(window):
              "剪切后搜索结果未清空")
 
 
+def check_boundaries(window):
+    def song_rows_visible():
+        return sum(max(p) < 165 for p in capture(window).crop((35, 392, 230, 506)).getdata()) > 60
+
+    click(22, 290)
+    wait_for(song_rows_visible, "未展开歌单")
+    click(120, 410)
+    selected = capture(window).getpixel((370, 410))
+
+    def selected_height(start, end):
+        image = capture(window)
+        return sum(image.getpixel((370, y)) == selected for y in range(start, end))
+
+    def last():
+        xdo("key", "End")
+        wait_for(lambda: selected_height(645, 735) > 20 and selected_height(280, 645) == 0,
+                 "End 未选中并显示末曲")
+
+    last()
+    xdo("key", "Home", "Return")
+    wait_for(lambda: not song_rows_visible(), "歌单 Home 后回车未折叠歌单")
+    xdo("key", "Return")
+    wait_for(song_rows_visible, "再次回车未展开原歌单")
+    click(45, 246)
+    click(120, 410)
+    last()
+    xdo("key", "Home")
+    wait_for(lambda: selected_height(274, 310) > 20 and selected_height(315, 650) == 0,
+             "音乐库 Home 未单选首曲")
+    click(120, 410)
+    xdo("key", "--delay", 100, "shift+End")
+    wait_for(lambda: selected_height(400, 700) > 230, "Shift+End 未扩选至末曲")
+    xdo("key", "--delay", 100, "shift+Home")
+    wait_for(lambda: selected_height(280, 425) > 110 and selected_height(435, 650) == 0,
+             "Shift+Home 未从原锚点选到首曲")
+    last()
+    title = (189, 56, 400, 126)
+    before = capture(window).crop(title)
+    xdo("key", "Return")
+    wait_for(lambda: capture(window).crop(title) != before, "末曲未播放")
+
+
 def check_list(window, ui):
     def ink(box):
         return sum(max(pixel) < 165 for pixel in capture(window).crop(box).getdata())
@@ -265,6 +307,8 @@ def check(ui, binary, case):
             import_qt(window)
         if case in ("search-playlist", "search-library"):
             check_search(window, case == "search-library")
+        elif case == "boundaries":
+            check_boundaries(window)
         elif case == "clipboard":
             check_clipboard(window)
         elif removal:
@@ -279,12 +323,13 @@ def check(ui, binary, case):
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
-        if ui != "qt" and case in ("search-playlist", "search-library"):
+        if ui != "qt" and case in ("search-playlist", "search-library", "boundaries"):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 state = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
                 current = db.execute("SELECT path FROM tracks WHERE id=?", (state["current"],)).fetchone()
-            if current != (str(paths[9]),):
-                raise AssertionError(f"应播放 sample-09，实际曲目为 {current}")
+            expected = paths[-1] if case == "boundaries" else paths[9]
+            if current != (str(expected),):
+                raise AssertionError(f"应播放 {expected.stem}，实际曲目为 {current}")
         if removal:
             with closing(sqlite3.connect(database)) as db:
                 count = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
@@ -309,7 +354,7 @@ def main():
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale"]
-        cases.extend(["search-playlist", "search-library"])
+        cases.extend(["search-playlist", "search-library", "boundaries"])
         if ui == "gpui":
             cases.append("clipboard")
         if ui == "gtk4":
