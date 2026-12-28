@@ -17,6 +17,7 @@ class QTreeWidgetItem;
 class QCloseEvent;
 class QHBoxLayout;
 class QPushButton;
+class QLabel;
 class QLineEdit;
 class QStackedWidget;
 class QTimer;
@@ -170,7 +171,7 @@ class playlist_window : public QMainWindow
     bool lyrics_open_ = false;
     QPushButton* theme_button_ = nullptr;
     QHBoxLayout* title_layout_ = nullptr;
-    QList<QWidget*> title_labels_;
+    QLabel* title_label_ = nullptr;
     // 依次为最小化、最大化、关闭。
     QList<QPushButton*> window_buttons_;
     QList<QWidget*> resize_handles_;

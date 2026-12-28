@@ -1981,13 +1981,17 @@ private slots:
         QVERIFY(rect_of("windowCloseButton").left() < 20);
         QVERIFY(rect_of("windowCloseButton").right() < rect_of("windowMinButton").left());
         QVERIFY(rect_of("windowMinButton").right() < rect_of("windowMaxButton").left());
-        QVERIFY(rect_of("windowMaxButton").right() < rect_of("appLogo").left());
-        const int title_center = (rect_of("appLogo").left() + rect_of("appTitleText").right()) / 2;
+        QVERIFY(!window.findChild<QWidget*>("appLogo"));
+        auto* title = window.findChild<QLabel*>("appTitleText");
+        QVERIFY(title);
+        QCOMPARE(title->text(), QString("MusicPlayer"));
+        QVERIFY(rect_of("windowMaxButton").right() < rect_of("appTitleText").left());
+        const int title_center = rect_of("appTitleText").center().x();
         QVERIFY2(qAbs(title_center - window.width() / 2) <= 6, qPrintable(QString::number(title_center)));
         QVERIFY(same_after_restart());
 
         QCOMPARE(choose_theme(window, "亮色模式"), QStringList{"Mac 风格"});
-        QTRY_VERIFY(rect_of("appLogo").left() < 20);
+        QTRY_VERIFY(rect_of("appTitleText").left() < 20);
         QCOMPARE(current_theme(), app_theme::light);
         QCOMPARE(window.size(), before);
         QCOMPARE(settings.value("appearance/theme").toString(), QString("light"));

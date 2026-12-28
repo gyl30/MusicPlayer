@@ -14,15 +14,10 @@ impl App {
         let k = self.art.skin;
         let xp = k.theme == Theme::Xp;
         let mac = k.theme == Theme::Mac;
-        let title = row![
-            self.art.icon("app_icon", 22),
-            text("MusicPlayer")
-                .font(k.caption_font(!mac))
-                .size(if xp { 15 } else { 13 })
-                .color(if xp { Color::WHITE } else { k.fg })
-        ]
-        .spacing(5)
-        .align_y(Center);
+        let title = text("MusicPlayer")
+            .font(k.caption_font(!mac))
+            .size(if xp { 15 } else { 13 })
+            .color(if xp { Color::WHITE } else { k.fg });
         let title = container(title).width(Fill).height(Fill).align_y(Center);
         let title = if mac {
             title.align_x(Center)

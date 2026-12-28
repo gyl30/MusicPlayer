@@ -1,13 +1,11 @@
-use super::{gtk, icon, set_icon};
+use super::{gtk, set_icon};
 use gtk::{gdk, prelude::*};
 use player_core::Theme;
 
 pub fn mount(root: &gtk::Box, window: &gtk::ApplicationWindow) -> impl Fn(Theme, bool) + use<> {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     bar.add_css_class("caption");
-    let brand = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    brand.append(&icon(Theme::Light, "app_icon", 20));
-    brand.append(&gtk::Label::new(Some("MusicPlayer")));
+    let brand = gtk::Label::new(Some("MusicPlayer"));
     let handle = gtk::WindowHandle::new();
     handle.set_hexpand(true);
     handle.set_child(Some(&brand));

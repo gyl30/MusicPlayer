@@ -76,7 +76,6 @@ async fn poll(
             "lyrics-active",
             "lyrics-unavailable",
             "theme",
-            "app_icon",
             "song",
             "minimize",
             "maximize",

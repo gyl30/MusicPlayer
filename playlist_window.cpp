@@ -484,18 +484,10 @@ void playlist_window::setup_ui()
     title_layout_ = new QHBoxLayout(title_bar);
     title_layout_->setSpacing(3);
 
-    auto* app_logo = new QLabel(title_bar);
-    app_logo->setObjectName("appLogo");
-    app_logo->setPixmap(QIcon(":/icons/app_icon.svg").pixmap(22, 22));
-    app_logo->setFixedSize(24, 24);
-    app_logo->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto* title_label = new QLabel("MusicPlayer", title_bar);
-    title_label->setObjectName("appTitleText");
-    connect(playlist_manager_->analysis(), &library_analysis::progress_changed, title_label, [title_label](const QString& text)
-    {
-        title_label->setText(text.isEmpty() ? QStringLiteral("MusicPlayer") : text);
-    });
-    title_label->setAttribute(Qt::WA_TransparentForMouseEvents);
+    title_label_ = new QLabel("MusicPlayer", title_bar);
+    title_label_->setObjectName("appTitleText");
+    title_label_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connect(playlist_manager_->analysis(), &library_analysis::progress_changed, title_bar, &QWidget::setToolTip);
     auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
     minimize_button->setAccessibleName("最小化");
@@ -515,7 +507,6 @@ void playlist_window::setup_ui()
     close_button->setObjectName("windowCloseButton");
     close_button->setAccessibleName("关闭");
     close_button->setFocusPolicy(Qt::NoFocus);
-    title_labels_ = {app_logo, title_label};
     window_buttons_ = {minimize_button, maximize_button, close_button};
     arrange_title_bar();
 
@@ -690,14 +681,14 @@ void playlist_window::arrange_title_bar()
         // 从左到右为关闭、最小化、最大化。
         for (const int index : {2, 0, 1}) title_layout_->addWidget(window_buttons_[index]);
         title_layout_->addStretch();
-        for (auto* label : title_labels_) title_layout_->addWidget(label);
+        title_layout_->addWidget(title_label_);
         title_layout_->addStretch();
         // 与左侧按钮占用的宽度相抵，使标题居中。
         title_layout_->addSpacing(kMacTitleBalance);
         return;
     }
     title_layout_->setContentsMargins(12, 0, 6, 0);
-    for (auto* label : title_labels_) title_layout_->addWidget(label);
+    title_layout_->addWidget(title_label_);
     title_layout_->addStretch();
     for (auto* button : window_buttons_) title_layout_->addWidget(button);
 }

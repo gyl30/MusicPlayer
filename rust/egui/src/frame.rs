@@ -55,18 +55,15 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
     } else {
         21.
     };
-    let x = if mac {
-        width / 2. - 38.
-    } else if xp {
-        26.
-    } else {
-        24.
-    };
-    skin.icon(ui, "app_icon", pos2(x, y), 22);
+    let x = if mac { width / 2. } else { 13. };
     label(
         ui,
-        pos2(x + 16., if skin.classic { y + 1. } else { y }),
-        Align2::LEFT_CENTER,
+        pos2(x, if skin.classic { y + 1. } else { y }),
+        if mac {
+            Align2::CENTER_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        },
         "MusicPlayer",
         skin.font(if xp { 15. } else { 13. }, !mac),
         if xp { Color32::WHITE } else { skin.fg },

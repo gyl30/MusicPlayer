@@ -6,9 +6,7 @@ use gpui::{ResizeEdge::*, prelude::*, *};
 
 impl View {
     pub fn title_bar(&self, p: Palette, zoomed: bool) -> impl IntoElement {
-        let title = row()
-            .gap(px(6.))
-            .child(p.image("app_icon", 20))
+        let title = div()
             .text_size(px(13.))
             .when(!p.mac, |d| d.font_weight(FontWeight::BOLD))
             .when(p.mac, |d| d.text_color(rgb(0x1e1e1e)))

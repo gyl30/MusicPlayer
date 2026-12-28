@@ -87,14 +87,10 @@ export component TitleBar inherits Rectangle {
     background: Colors.xp ? @linear-gradient(180deg,#3c8cf6,#2d74ea 8%,#1462dd 18%,#0a5ad8 55%,#0853cf 88%,#0640ae)
         : Colors.mac ? @linear-gradient(180deg,#e4e4e4,#cfcfcf 5%,#a7a7a7) : transparent;
     if Colors.mac: Rectangle { y: parent.height - 1px; height: 1px; background: #515151; }
-    Image {
-        x: Colors.mac ? parent.width / 2 - 48px : 13px;
-        width: 20px; height: 20px;
-        source: Colors.icon(Colors.theme, "app_icon", 20);
-    }
     Label {
-        x: Colors.mac ? parent.width / 2 - 22px : 39px;
+        x: Colors.mac ? (parent.width - self.width) / 2 : 13px;
         width: 108px;
+        horizontal-alignment: Colors.mac ? center : left;
         text: "MusicPlayer";
         color: Colors.xp ? white : Colors.mac ? #1e1e1e : Colors.ink;
         font-size: Colors.xp ? 15px : 13px;

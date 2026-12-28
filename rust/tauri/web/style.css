@@ -31,9 +31,9 @@ body {
   user-select: none; -webkit-user-select: none; overflow: hidden;
 }
 body.playing { background-image: linear-gradient(var(--top), var(--bg) 55%) }
-header, #brand, #content, #buttons, nav, #tools, #filter, .row, .branch { display: flex; align-items: center }
+header, #content, #buttons, nav, #tools, #filter, .row, .branch { display: flex; align-items: center }
 header { height: var(--frame); flex: none; background: var(--bar); padding: 0 5px 0 13px }
-#brand { font-weight: bold; gap: 6px; flex: 1 }
+#brand { font-weight: bold; flex: 1 }
 button, input { color: inherit; font: inherit; min-width: 0 }
 button {
   display: inline-grid; place-content: center; background: none; padding: 0;
