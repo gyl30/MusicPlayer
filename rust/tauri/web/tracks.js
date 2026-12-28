@@ -8,6 +8,7 @@ const selectedRow = row => row.list === source && (row.track
   : row === rows[cursor] || row.list !== null && row === rows[anchor]);
 
 const isPlaying = row => row.track && row.track.id === state.current?.id && (row.list === null || row.list === state.playing_list);
+const groupName = t => state.grouping === "Artist" ? t.artist.trim() || "未知歌手" : t.album.trim() || "未知专辑";
 
 function dropPlaylist(x, y) {
   const el = document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)?.closest("[data-index]");
@@ -31,7 +32,7 @@ function rebuild() {
   } else {
     const groups = new Map();
     for (const t of tracks) {
-      const name = state.grouping === "Artist" ? t.artist.trim() || "未知歌手" : t.album.trim() || "未知专辑";
+      const name = groupName(t);
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(t);
     }
@@ -110,6 +111,19 @@ function updateHint(height) {
 }
 
 const above = element("div"), below = element("div");
+let pattern;
+
+function field(text) {
+  if (!pattern || !text) return element("span", text);
+  const span = element("span");
+  let offset = 0;
+  for (const match of text.matchAll(pattern)) {
+    span.append(text.slice(offset, match.index), element("mark", match[0]));
+    offset = match.index + match[0].length;
+  }
+  span.append(text.slice(offset));
+  return span;
+}
 
 function renderList(scrolling = false) {
   if (!state) return;
@@ -152,7 +166,9 @@ function renderList(scrolling = false) {
         arrow.src = icons[row.open ? "chevron-down" : "chevron-right"];
         el.setAttribute("aria-expanded", row.open);
       } else arrow.style.visibility = "hidden";
-      el.append(arrow, element("span", row.name + " [" + row.total + "]"));
+      const name = row.list === null ? field(row.name) : element("span", row.name);
+      name.append(" [" + row.total + "]");
+      el.append(arrow, name);
     } else {
       const track = row.track;
       el.className = "row";
@@ -170,10 +186,10 @@ function renderList(scrolling = false) {
       el.dataset.hint = hint.join("\n");
       const fields = element("div");
       fields.className = "fields";
-      fields.append(element("span", track.title));
+      fields.append(field(track.title));
       const details = element("div");
-      if (row.list !== null || state.grouping !== "Artist") details.append(element("span", track.artist));
-      if (columns && (row.list !== null || state.grouping !== "Album")) details.append(element("span", track.album));
+      if (row.list !== null || state.grouping !== "Artist") details.append(field(track.artist));
+      if (columns && (row.list !== null || state.grouping !== "Album")) details.append(field(track.album));
       fields.append(details);
       el.append(fields, element("time", track.unavailable ? "失效" : track.duration_ms ? clock(track.duration_ms) : "--:--"));
     }
@@ -201,12 +217,27 @@ function updateTracks(previous, frame) {
     anchor = cursor = null;
   }
   const filterChanged = previous?.query !== state.query;
-  if (filterChanged) searchClosed.clear();
+  if (filterChanged) {
+    searchClosed.clear();
+    pattern = state.query ? new RegExp(state.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu") : null;
+  }
+  if (filterChanged || frame.tracks_changed || frame.tree_changed) {
+    const count = library ? tracks.length : tree.reduce((n, b) => n + b.tracks.length, 0);
+    $("results").textContent = state.query ? count + " 首" : "";
+  }
   if (reset || filterChanged) list.scrollTop = 0;
   const changedSong = previous?.current?.id !== state.current?.id || previous?.playing_list !== state.playing_list;
   let opened = false;
-  if (changedSong && state.current && state.playing_list !== null) {
-    opened = !library && (state.query ? searchClosed.has(state.playing_list) : !expanded.has(state.playing_list));
+  const locate = previous && previous.locate_request !== state.locate_request;
+  if (locate) {
+    uncoverList();
+    $("filter").hidden = true;
+    search.value = "";
+    list.focus();
+    if (library && state.current && state.grouping !== "None") opened = collapsed.delete(groupName(state.current));
+  }
+  if ((changedSong || locate) && state.current && state.playing_list !== null) {
+    opened ||= !library && (state.query ? searchClosed.has(state.playing_list) : !expanded.has(state.playing_list));
     expanded.add(state.playing_list);
     searchClosed.delete(state.playing_list);
   }
@@ -219,7 +250,7 @@ function updateTracks(previous, frame) {
       el.classList.toggle("active", isPlaying(rows[el.dataset.index]));
     }
   }
-  if (changedSong && !library && state.manual_step && state.playing_list !== null) {
+  if (locate || changedSong && !library && state.manual_step && state.playing_list !== null) {
     const index = rows.findIndex(isPlaying);
     if (index >= 0) {
       select(index, {});
@@ -434,6 +465,12 @@ list.oncontextmenu = event => {
 
 const search = $("search");
 let submittedSearch = null;
+$("title").parentElement.ondblclick = () => {
+  if (!state?.current) return;
+  clearTimeout(searchTimer);
+  submittedSearch = null;
+  send("LocateCurrent");
+};
 
 function focusFirstMatch() {
   submittedSearch = null;
@@ -506,6 +543,8 @@ document.onkeydown = event => {
     submittedSearch = search.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
     send({ Search: submittedSearch });
     if (submittedSearch === state.query) focusFirstMatch();
+  } else if (ctrl && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z" && event.target !== search) {
+    if (!event.repeat) send("UndoRemove");
   } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete" && !ctrl && !event.shiftKey && !event.altKey) {

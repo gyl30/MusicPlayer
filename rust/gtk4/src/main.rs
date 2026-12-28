@@ -16,6 +16,7 @@ use player_core::{Command, Player, Snapshot, Theme};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -174,7 +175,13 @@ fn build(app: &gtk::Application, player: &Player) {
     tools.append(&add);
     tools.append(&lyrics_toggle);
     tools.append(&theme);
-    left.append(&search);
+    let filter = gtk::Box::new(Horizontal, 8);
+    filter.append(&search);
+    let results = gtk::Label::new(None);
+    results.add_css_class("hint");
+    results.set_margin_bottom(8);
+    filter.append(&results);
+    left.append(&filter);
 
     let tracks = tracks::Tracks::new();
     let view = tracks.view(player);
@@ -301,6 +308,24 @@ fn build(app: &gtk::Application, player: &Player) {
         }
         if restyle || state.cover_changed(old) {
             tint(&root, &state);
+        }
+        if old.is_some_and(|s| s.locate_request != state.locate_request) {
+            search.set_text("");
+            search.hide();
+            if window.width() < 700 {
+                lyrics_toggle.set_active(false);
+            }
+        }
+        if old.is_none_or(|s| {
+            s.query != state.query
+                || s.playlist != state.playlist
+                || !Arc::ptr_eq(&s.tree, &state.tree)
+                || !Arc::ptr_eq(&s.tracks, &state.tracks)
+        }) {
+            results.set_visible(!state.query.is_empty());
+            if !state.query.is_empty() {
+                results.set_label(&format!("{} 首", state.result_count()));
+            }
         }
         let opening = lyrics_toggle.is_active() != open;
         if restyle || opening || old.is_none_or(|s| s.lyrics.is_empty() != state.lyrics.is_empty())
@@ -491,7 +516,9 @@ fn install_input(
         let Some(window) = window_ref.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if gtk::prelude::GtkWindowExt::focus(&window)
+        let focus = gtk::prelude::GtkWindowExt::focus(&window);
+        if focus
+            .as_ref()
             .is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
         {
             return glib::Propagation::Proceed;
@@ -509,9 +536,14 @@ fn install_input(
         } else if key == Key::Escape && search.is_visible() {
             search.set_text("");
             search.hide();
-        } else if gtk::prelude::GtkWindowExt::focus(&window)
-            .is_some_and(|w| w.is_ancestor(&search) || w.is::<gtk::Scale>())
+        } else if focus.as_ref().is_some_and(|w| w.is_ancestor(&search)) {
+            return glib::Propagation::Proceed;
+        } else if key == Key::z
+            && modifiers & gtk::accelerator_get_default_mod_mask()
+                == gdk::ModifierType::CONTROL_MASK
         {
+            player.send(Command::UndoRemove);
+        } else if focus.is_some_and(|w| w.is::<gtk::Scale>()) {
             return glib::Propagation::Proceed;
         } else {
             match key {

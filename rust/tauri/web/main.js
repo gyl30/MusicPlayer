@@ -152,11 +152,23 @@ document.oncontextmenu = event => {
 document.querySelectorAll("[data-act]").forEach(button => button.onclick = () => send(button.dataset.act));
 $("mode").oncontextmenu = () => dropdown($("mode"), options(modes, state.mode, "SetMode"));
 $("theme").onclick = () => dropdown($("theme"), options(themes, state.theme, "SetTheme"));
-$("seek").onchange = () => send({ Seek: Number($("seek").value) });
-$("seek").oninput = () => {
-  range($("seek"), $("seek").value);
-  $("position").textContent = clock(+$("seek").value);
+const seek = $("seek"), preview = $("seek-preview");
+seek.onchange = () => send({ Seek: seek.valueAsNumber });
+seek.oninput = () => {
+  range(seek, seek.value);
+  $("position").textContent = clock(seek.valueAsNumber);
 };
+seek.onpointermove = event => {
+  if (!state?.duration_ms) return;
+  const rect = seek.getBoundingClientRect();
+  const thumb = { Mac: 14, Xp: 10 }[state.theme] ?? 12;
+  const ratio = (event.clientX - rect.left - thumb / 2) / Math.max(1, rect.width - thumb);
+  preview.textContent = clock(Math.round(Math.max(0, Math.min(1, ratio)) * state.duration_ms));
+  preview.hidden = false;
+  preview.style.left = Math.max(rect.left, Math.min(rect.right - preview.offsetWidth, event.clientX - preview.offsetWidth / 2)) + "px";
+  preview.style.top = rect.top - preview.offsetHeight + "px";
+};
+seek.onpointerleave = () => preview.hidden = true;
 const volume = $("volume");
 volume.onpointerdown = () => volume.focus();
 volume.oninput = () => {
@@ -188,7 +200,7 @@ function range(input, value) {
   if (!input.matches(":active")) input.value = value;
   input.style.setProperty("--fill", input.value / input.max * 100 + "%");
 }
-const lyrics = $("lyrics");
+const lyrics = $("lyrics"), resume = $("resume-lyrics");
 let holdLyrics, lyricFrame;
 function centerLine(smooth = false) {
   if (lyrics.hidden || holdLyrics) return;
@@ -214,7 +226,14 @@ function resumeLyrics() {
   cancelAnimationFrame(lyricFrame);
   clearTimeout(holdLyrics?.timer);
   holdLyrics = null;
+  resume.hidden = true;
 }
+
+function returnToCurrent() {
+  resumeLyrics();
+  centerLine(true);
+}
+resume.onclick = returnToCurrent;
 
 lyrics.addEventListener("wheel", event => {
   event.preventDefault();
@@ -223,17 +242,15 @@ lyrics.addEventListener("wheel", event => {
   lyrics.scrollTop += wheelDelta(event, 60);
   holdLyrics = {
     offset: lyrics.scrollTop,
-    timer: setTimeout(() => {
-      resumeLyrics();
-      centerLine(true);
-    }, 3000)
+    timer: setTimeout(returnToCurrent, 3000)
   };
+  resume.hidden = false;
 }, { passive: false });
 
 function layoutLyrics() {
   if (lyrics.hidden) return;
   const parent = innerWidth >= 700 ? $("content") : $("panel");
-  if (lyrics.parentElement !== parent) parent.append(lyrics);
+  if (lyrics.parentElement !== parent) parent.append(lyrics, resume);
   const height = lyrics.clientHeight;
   lyrics.classList.toggle("short", height <= 180);
   const inset = line => Math.max(0, (height - (line?.offsetHeight ?? 0)) / 2) + "px";
@@ -287,7 +304,7 @@ function render(frame) {
   }
   if (!previous || previous.current?.title !== current?.title) {
     $("title").textContent = current?.title || "欢迎使用";
-    $("title").title = current?.title || "";
+    $("title").parentElement.title = current ? current.title + "\n双击定位当前歌曲" : "";
     $("title").classList.remove("scroll");
     marquee();
   }
@@ -299,11 +316,12 @@ function render(frame) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
   }
-  if (!$("seek").matches(":active")) $("position").textContent = clock(state.position_ms);
+  if (!seek.matches(":active")) $("position").textContent = clock(state.position_ms);
   $("duration").textContent = state.duration_ms ? clock(state.duration_ms) : "--:--";
-  $("seek").max = state.duration_ms || 1;
-  $("seek").disabled = !state.duration_ms;
-  range($("seek"), state.position_ms);
+  if (previous?.duration_ms !== state.duration_ms || previous?.current?.id !== current?.id) preview.hidden = true;
+  seek.max = state.duration_ms || 1;
+  seek.disabled = !state.duration_ms;
+  range(seek, state.position_ms);
   range($("volume"), state.volume);
   $("volume").title = state.volume + "%";
   icon("mute", state.volume ? "volume" : "volume-muted", state.volume ? "静音" : "取消静音");

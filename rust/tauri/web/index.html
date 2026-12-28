@@ -24,6 +24,7 @@
         <div id="progress">
           <time id="position">0:00</time>
           <input type="range" id="seek" min="0" max="1" value="0" aria-label="播放进度">
+          <output id="seek-preview" hidden></output>
           <time id="duration">--:--</time>
         </div>
         <nav>
@@ -48,6 +49,7 @@
       </div>
       <div id="filter" hidden>
         <input type="text" id="search" placeholder="搜索歌曲（Esc 关闭）" aria-label="搜索歌曲">
+        <output id="results"></output>
         <button id="clear" title="清空"><img data-icon="clear" alt=""></button>
       </div>
       <div id="panel">
@@ -63,6 +65,7 @@
       </div>
     </section>
     <aside id="lyrics" hidden></aside>
+    <button id="resume-lyrics" hidden>回到当前</button>
   </div>
   <output id="status"></output>
   <div id="track-tip" role="tooltip" hidden></div>

@@ -26,7 +26,18 @@ fn follow(
     lyrics: &gtk::ListBox,
     hold: Rc<Cell<Option<Instant>>>,
     current: Rc<Cell<Option<usize>>>,
-) {
+) -> gtk::Button {
+    let resume = gtk::Button::builder()
+        .label("回到当前")
+        .visible(false)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(12)
+        .margin_bottom(10)
+        .build();
+    resume.add_css_class("import");
+    let reset = hold.clone();
+    resume.connect_clicked(move |_| reset.set(None));
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let adjustment = panel.vadjustment();
@@ -39,7 +50,15 @@ fn follow(
     panel.add_controller(wheel);
     let lyrics = lyrics.clone();
     let motion = std::cell::RefCell::new(None);
+    let button = resume.clone();
     panel.add_tick_callback(move |panel, _| {
+        let holding = hold.get().is_some_and(|until| Instant::now() < until);
+        button.set_visible(
+            holding
+                && lyrics
+                    .row_at_index(0)
+                    .is_some_and(|row| row.is_activatable()),
+        );
         let adjustment = panel.vadjustment();
         let height = adjustment.page_size();
         if height <= 180. {
@@ -56,7 +75,7 @@ fn follow(
         if lyrics.margin_top() != top || lyrics.margin_bottom() != bottom {
             lyrics.set_margin_top(top);
             lyrics.set_margin_bottom(bottom);
-        } else if hold.get().is_some_and(|until| Instant::now() < until) {
+        } else if holding {
             motion.replace(None);
         } else if let Some(row) = lyrics.row_at_index(current.get().unwrap_or_default() as i32) {
             let rect = row.allocation();
@@ -79,6 +98,7 @@ fn follow(
         }
         glib::ControlFlow::Continue
     });
+    resume
 }
 
 pub fn mount(
@@ -101,14 +121,16 @@ pub fn mount(
             controller.send(Command::Seek(line.ms));
         }
     });
-    let right = gtk::ScrolledWindow::builder()
+    let panel = gtk::ScrolledWindow::builder()
         .child(&lyrics)
         .hexpand(false)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::External)
-        .visible(false)
         .build();
-    follow(&right, &lyrics, hold.clone(), current.clone());
+    let right = gtk::Overlay::new();
+    right.set_child(Some(&panel));
+    right.add_overlay(&follow(&panel, &lyrics, hold.clone(), current.clone()));
+    right.hide();
     let content = content.clone();
     let stack = stack.clone();
     content.append(&right);

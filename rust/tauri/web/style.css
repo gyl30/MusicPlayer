@@ -49,7 +49,7 @@ header button { width: 47px; height: 100% }
 header button img { width: 24px; height: 24px }
 #close:hover { background-color: #de3434 }
 #close:hover img { filter: brightness(0) invert(1) }
-#content { align-items: stretch; min-height: 0; flex: 1 }
+#content { position: relative; align-items: stretch; min-height: 0; flex: 1 }
 #player { display: flex; flex-direction: column; container-type: inline-size; min-width: 0; flex: 1; padding: 0 10px 10px }
 #transport {
   display: grid; margin: 14px 6px 16px; column-gap: 14px;
@@ -96,6 +96,9 @@ nav { padding-top: 2px }
 #filter { margin-bottom: 8px; background: #80808014; border-radius: 8px; border: 1px solid var(--line); height: 31px }
 #filter:focus-within { border-color: var(--accent) }
 #search { flex: 1; padding: 0 10px; outline: none; background: none; border: none }
+#results { color: var(--muted) }
+#tracks mark { color: var(--ink); background: #ffe89b }
+[data-theme=Dark] #tracks mark { background: #705410 }
 #panel { position: relative; flex: 1; min-height: 0 }
 #tracks, #hint { position: absolute; inset: 0 }
 #tracks, #lyrics { overflow-y: auto; outline: none; scrollbar-width: none }
@@ -146,7 +149,11 @@ nav { padding-top: 2px }
 #lyrics button.active { color: var(--muted); background: var(--playing) }
 #lyrics button.active strong { font-weight: inherit; color: var(--playing-text) }
 #lyrics p { position: relative; top: 2px }
-#status, #menu, #track-tip, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
+#status, #menu, #track-tip, #seek-preview, #resume-lyrics, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
+#seek-preview { position: fixed; z-index: 2; pointer-events: none; padding: 3px 6px; border-radius: 5px }
+#resume-lyrics { position: absolute; bottom: 20px; right: 22px; padding: 0 10px; width: auto }
+#panel #resume-lyrics { bottom: 10px; right: 12px }
+#resume-lyrics:hover { background: var(--hover) }
 #status { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 95%; padding: 6px 12px; pointer-events: none }
 #track-tip {
   position: fixed; z-index: 2; pointer-events: none; padding: 6px 10px; border-radius: 5px;

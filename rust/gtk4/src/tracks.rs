@@ -1,5 +1,5 @@
 use super::{button, dialogs, gtk, icon, label, set_icon};
-use gtk::{gdk, prelude::*};
+use gtk::{gdk, pango, prelude::*};
 use player_core::{Command, Grouping, Player, Snapshot, Theme};
 use player_desktop::library::{Choice, Library, ListKey, Menu, Row};
 use std::{
@@ -350,6 +350,7 @@ impl Tracks {
         let changed = model.prepare(Some(&old), state) || switched;
         drop(model);
         let step = state.reveal_current(&old);
+        let locate = old.locate_request != state.locate_request;
         let old_id = old.current.as_ref().map(|t| t.id);
         let new_id = state.current.as_ref().map(|t| t.id);
         let redraw = self.columns.replace(columns) != columns || old.theme != state.theme;
@@ -365,7 +366,7 @@ impl Tracks {
                 view.set_factory(None::<&gtk::ListItemFactory>);
                 view.set_factory(factory.as_ref());
             }
-        } else if active || old.playlist != state.playlist {
+        } else if active || locate || old.playlist != state.playlist {
             drop(old);
             self.state.replace(state.clone());
             let library = self.library.borrow();
@@ -392,10 +393,41 @@ impl Tracks {
             .then(|| self.library.borrow().current_index(state))
             .flatten();
         if let Some(i) = reveal {
-            Self::reveal(view, i, false);
+            if locate {
+                self.focus_row(view, i, false);
+            } else {
+                Self::reveal(view, i, false);
+            }
         }
         self.library.borrow().empty_hint(state)
     }
+}
+
+fn field(class: &str, text: &str, state: &Snapshot) -> gtk::Label {
+    let label = label(class);
+    label.set_label(text);
+    let ranges = player_core::match_ranges(text, &state.query);
+    if !ranges.is_empty() {
+        let palette = player_desktop::theme::Palette::new(state.theme, |rgb| {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            [r, g, b].map(|v| u16::from(v) * 257)
+        });
+        let [r, g, b] = palette.fg;
+        let [br, bg, bb] = palette.match_background;
+        let attrs = pango::AttrList::new();
+        for range in ranges {
+            for mut attr in [
+                pango::AttrColor::new_foreground(r, g, b),
+                pango::AttrColor::new_background(br, bg, bb),
+            ] {
+                attr.set_start_index(range.start as u32);
+                attr.set_end_index(range.end as u32);
+                attrs.insert(attr);
+            }
+        }
+        label.set_attributes(Some(&attrs));
+    }
+    label
 }
 
 fn branch(state: &Snapshot, row: &Row) -> gtk::Box {
@@ -414,7 +446,11 @@ fn branch(state: &Snapshot, row: &Row) -> gtk::Box {
         arrow.set_opacity(0.);
     }
     widget.append(&arrow);
-    let name = label("name");
+    let name = if let Some(group) = row.group_name() {
+        field("name", group, state)
+    } else {
+        label("name")
+    };
     name.set_label(row.title());
     name.set_hexpand(true);
     widget.append(&name);
@@ -430,15 +466,13 @@ fn song(state: &Snapshot, row: &Row, columns: bool) -> gtk::Box {
     if row.is_current(state) {
         widget.add_css_class("active");
     }
-    let title = label("name");
-    title.set_label(row.title());
+    let title = field("name", row.title(), state);
     let time = gtk::Label::new(Some(&row.duration));
     time.set_width_request(52);
     time.set_margin_start(12);
     time.set_xalign(1.);
     let show_artist = row.list.is_some() || state.grouping != Grouping::Artist;
-    let artist = label("artist-name");
-    artist.set_label(row.artist());
+    let artist = field("artist-name", row.artist(), state);
     if columns {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.set_hexpand(true);
@@ -453,8 +487,7 @@ fn song(state: &Snapshot, row: &Row, columns: bool) -> gtk::Box {
         }
         if row.list.is_some() || state.grouping != Grouping::Album {
             artist.set_margin_end(16);
-            let album = label("artist-name");
-            album.set_label(row.album());
+            let album = field("artist-name", row.album(), state);
             details.append(&album);
         }
         widget.append(&content);

@@ -108,6 +108,53 @@ fn volume_control(player: &Player) -> gtk::Scale {
     volume
 }
 
+fn seek_preview(seek: &gtk::Scale) -> gtk::Overlay {
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(seek));
+    let tip = gtk::Label::builder()
+        .visible(false)
+        .can_target(false)
+        .build();
+    tip.add_css_class("status");
+    tip.add_css_class("preview");
+    overlay.add_overlay(&tip);
+    let pointer = Rc::new(Cell::new(0));
+    let x = pointer.clone();
+    overlay.connect_get_child_position(move |overlay, child| {
+        let (_, size) = child.preferred_size();
+        let left = (x.get() - size.width() / 2).clamp(0, (overlay.width() - size.width()).max(0));
+        Some(gdk::Rectangle::new(
+            left,
+            -size.height(),
+            size.width(),
+            size.height(),
+        ))
+    });
+    let motion = gtk::EventControllerMotion::new();
+    let preview = tip.clone();
+    motion.connect_motion(move |event, x, _| {
+        let Some(scale) = event.widget().and_downcast::<gtk::Scale>() else {
+            return;
+        };
+        let (start, end) = scale.slider_range();
+        let thumb = f64::from(end - start);
+        let fraction =
+            ((x - thumb / 2.) / (f64::from(scale.width()) - thumb).max(1.)).clamp(0., 1.);
+        pointer.set(x.round() as i32);
+        preview.set_label(&clock(
+            (fraction * scale.adjustment().upper()).round() as u64
+        ));
+        preview.show();
+        preview.queue_allocate();
+    });
+    let preview = tip.clone();
+    seek.adjustment()
+        .connect_upper_notify(move |_| preview.hide());
+    motion.connect_leave(move |_| tip.hide());
+    seek.add_controller(motion);
+    overlay
+}
+
 pub fn mount(
     root: &gtk::Box,
     player: &Player,
@@ -136,6 +183,14 @@ pub fn mount(
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    let locate = gtk::GestureClick::new();
+    let controller = player.clone();
+    locate.connect_pressed(move |_, count, _, _| {
+        if count == 2 {
+            controller.send(Command::LocateCurrent);
+        }
+    });
+    marquee.add_controller(locate);
     let scroll = marquee.downgrade();
     let animation = Cell::new(None::<gtk::TickCallbackId>);
     marquee.hadjustment().connect_changed(move |adjust| {
@@ -176,7 +231,8 @@ pub fn mount(
     seek.add_css_class("seek");
     seek.set_focusable(false);
     seek.set_hexpand(true);
-    seek.set_tooltip_text(Some("播放进度"));
+    seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
+    let timeline = seek_preview(&seek);
     let controller = player.clone();
     let dragging = track_drag(&seek, move |v| controller.send(Command::Seek(v as u64)));
     let pressed = dragging.clone();
@@ -246,12 +302,12 @@ pub fn mount(
                 }
                 progress.remove(&start);
                 progress.remove(&end);
-                progress.remove(&seek);
+                progress.remove(&timeline);
             }
             if compact {
                 grid.add_css_class("compact");
                 grid.attach(&controls, 0, 1, 2, 1);
-                progress.attach(&seek, 0, 0, 3, 1);
+                progress.attach(&timeline, 0, 0, 3, 1);
                 progress.attach(&start, 0, 1, 1, 1);
                 progress.attach(&end, 2, 1, 1, 1);
                 start.set_hexpand(true);
@@ -259,7 +315,7 @@ pub fn mount(
                 grid.remove_css_class("compact");
                 details.append(&controls);
                 progress.attach(&start, 0, 0, 1, 1);
-                progress.attach(&seek, 1, 0, 1, 1);
+                progress.attach(&timeline, 1, 0, 1, 1);
                 progress.attach(&end, 2, 0, 1, 1);
                 start.set_hexpand(false);
             }
@@ -308,7 +364,11 @@ pub fn mount(
         ] {
             if label.label() != text {
                 label.set_label(text);
-                label.set_tooltip_text((current.is_some() && !text.is_empty()).then_some(text));
+                if label == &title && current.is_some() {
+                    label.set_tooltip_text(Some(&format!("{text}\n双击定位当前歌曲")));
+                } else {
+                    label.set_tooltip_text((current.is_some() && !text.is_empty()).then_some(text));
+                }
             }
         }
         if restyle || state.cover_changed(last) {
