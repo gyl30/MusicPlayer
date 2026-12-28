@@ -349,7 +349,7 @@ impl Tracks {
         }
         let changed = model.prepare(Some(&old), state) || switched;
         drop(model);
-        let step = state.stepped_in_playlist(&old);
+        let step = state.reveal_current(&old);
         let old_id = old.current.as_ref().map(|t| t.id);
         let new_id = state.current.as_ref().map(|t| t.id);
         let redraw = self.columns.replace(columns) != columns || old.theme != state.theme;

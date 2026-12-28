@@ -12,6 +12,7 @@ mod playback;
 mod queue;
 mod scan;
 mod tag_text;
+pub use catalog::match_ranges;
 pub use media::AUDIO_EXTENSIONS;
 pub use model::*;
 

@@ -336,6 +336,43 @@ fn duplicate_addition_in_library_reports_no_change_but_playlist_copy_selects_tar
 }
 
 #[test]
+fn locate_clears_filters_and_keeps_the_playback_source_and_position() -> Result<()> {
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let list = db.playlists()?[0].id;
+    db.import(
+        Some(list),
+        &[Track {
+            path: "song.wav".into(),
+            duration_ms: 5000,
+            ..Default::default()
+        }],
+    )?;
+    let track = db.tracks(None, Grouping::None)?[0].clone();
+    let mut engine = Engine::new(db, "locate".into())?;
+    let mut audio = Output::default();
+    engine.state.current = Some(track.clone());
+    engine.state.position_ms = 3100;
+    for queue in [Some(list), None] {
+        engine.state.playing_list = queue;
+        engine.apply(Command::Open(queue.is_none().then_some(list)), &mut audio)?;
+        engine.apply(Command::Search("无匹配".into()), &mut audio)?;
+        assert!(engine.state.tracks.is_empty());
+        let old = engine.state.clone();
+        engine.apply(Command::LocateCurrent, &mut audio)?;
+        let s = &engine.state;
+        assert!(s.reveal_current(&old));
+        assert_eq!(
+            (s.playlist, s.playing_list, s.position_ms),
+            (queue, queue, 3100)
+        );
+        assert!(s.query.is_empty());
+        assert_eq!(s.tracks[0].id, track.id);
+    }
+    Ok(())
+}
+
+#[test]
 fn restored_song_follows_remaining_membership_or_stops() -> Result<()> {
     let dir = tempdir()?;
     let mut db = Library::open(dir.path())?;

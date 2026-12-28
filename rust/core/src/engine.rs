@@ -836,6 +836,22 @@ impl Engine {
                 s.query = trimmed.to_owned();
                 self.catalog.display(&self.db, s)?;
             }
+            LocateCurrent => {
+                let Some(track) = &s.current else {
+                    return Ok(());
+                };
+                let target = match s.playing_list {
+                    Some(list) if self.db.contains(list, track.id)? => Some(list),
+                    _ if self.db.get(track.id)?.is_some() => None,
+                    _ => {
+                        self.set_status("当前歌曲已从音乐库移除".into());
+                        return Ok(());
+                    }
+                };
+                s.query.clear();
+                self.open(target, audio)?;
+                self.state.locate_request = self.state.locate_request.wrapping_add(1);
+            }
             Open(playlist) => self.open(playlist, audio)?,
             Group(grouping) => {
                 s.grouping = grouping;

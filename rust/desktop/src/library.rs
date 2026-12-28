@@ -46,6 +46,10 @@ impl Row {
         self.song.as_ref().map_or(&self.header, |song| &song.title)
     }
 
+    pub fn group_name(&self) -> Option<&str> {
+        self.group.as_ref().map(|(_, name)| name.as_str())
+    }
+
     pub fn artist(&self) -> &str {
         self.song.as_ref().map_or("", |song| &song.artist)
     }
@@ -159,7 +163,7 @@ impl Library {
             self.rebuild(state);
         }
         let reveal = previous
-            .filter(|old| state.stepped_in_playlist(old))
+            .filter(|old| state.reveal_current(old))
             .and_then(|_| self.current_index(state));
         if let Some(i) = reveal {
             self.select(i, false, false);
@@ -181,7 +185,8 @@ impl Library {
                 index: None,
             });
         }
-        let expanded = self.follow_playback(state);
+        let locate = previous.is_some_and(|old| old.locate_request != state.locate_request);
+        let expanded = self.follow_playback(state, locate);
         let changed = previous.is_none_or(|old| {
             old.playlist.is_some() != state.playlist.is_some()
                 || old.grouping != state.grouping
@@ -195,12 +200,18 @@ impl Library {
         changed || expanded
     }
 
-    fn follow_playback(&mut self, state: &Snapshot) -> bool {
+    fn follow_playback(&mut self, state: &Snapshot, locate: bool) -> bool {
         let playing = state.playing_list.zip(state.current.as_ref().map(|t| t.id));
-        if self.playing == playing {
+        if !locate && self.playing == playing {
             return false;
         }
         self.playing = playing;
+        if locate
+            && state.playlist.is_none()
+            && let Some(track) = &state.current
+        {
+            return self.collapsed.remove(state.grouping.group_name(track));
+        }
         let Some((list, _)) = playing else {
             return false;
         };
@@ -981,6 +992,33 @@ mod tests {
         lib.select(6, false, false);
         lib.sync(Some(&new), &new);
         assert_eq!(lib.selection(), [2]);
+    }
+
+    #[test]
+    fn locating_reopens_only_the_current_branch_and_selects_once() {
+        for playlist in [Some(2), None] {
+            let mut state = snapshot();
+            state.playlist = playlist;
+            state.playing_list = playlist;
+            state.grouping = Grouping::Artist;
+            state.tracks = state.tree[1].tracks.clone();
+            state.current = Some(state.tracks[1].as_ref().clone());
+            assert_eq!(state.result_count(), if playlist.is_some() { 6 } else { 3 });
+            let mut lib = Library::default();
+            lib.sync(None, &state);
+            let header = usize::from(playlist.is_some());
+            for _ in 0..2 {
+                lib.toggle(header, &state);
+                assert_eq!(lib.current_index(&state), None);
+                let old = state.clone();
+                state.locate_request += 1;
+                assert_eq!(lib.sync(Some(&old), &state).reveal, Some(header + 2));
+                assert_eq!(lib.selection(), [2]);
+                lib.select(header + 1, false, false);
+                assert_eq!(lib.sync(Some(&state), &state).reveal, None);
+                assert_eq!(lib.selection(), [1]);
+            }
+        }
     }
 
     #[test]

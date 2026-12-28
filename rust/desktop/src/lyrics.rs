@@ -325,6 +325,10 @@ impl Scroll {
         true
     }
 
+    pub fn holding(&self) -> bool {
+        self.resume.is_some()
+    }
+
     pub fn offset(&self) -> f32 {
         self.offset
     }

@@ -171,6 +171,35 @@ fn search_key(value: &str) -> String {
     value.chars().map(|c| mapper.simple_fold(c)).collect()
 }
 
+/// 返回原文中的非重叠字节区间。简单折叠保留字符个数，但可能改变 UTF-8 字节长度。
+pub fn match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let query = query.trim();
+    if query.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let needle = search_key(query);
+    let folded = search_key(text);
+    let matches = folded.match_indices(&needle);
+    if text.is_ascii() {
+        return matches.map(|(at, m)| at..at + m.len()).collect();
+    }
+    let mut offsets = folded
+        .char_indices()
+        .zip(text.char_indices())
+        .map(|((a, _), (b, _))| (a, b))
+        .chain([(folded.len(), text.len())])
+        .peekable();
+    let mut original = |at| {
+        while offsets.peek().unwrap().0 < at {
+            offsets.next();
+        }
+        offsets.peek().unwrap().1
+    };
+    matches
+        .map(|(at, m)| original(at)..original(at + m.len()))
+        .collect()
+}
+
 fn search_fields(t: &Track) -> [&str; 4] {
     [&t.title, &t.artist, &t.album, t.file_name()]
 }
@@ -280,6 +309,24 @@ mod properties {
         catalog.display(&db, &mut view)?;
         assert_eq!(view.tracks[0].playlist_names, None);
         Ok(())
+    }
+
+    #[test]
+    fn highlights_preserve_original_offsets_after_case_folding() {
+        for (text, query, expected) in [
+            ("K你KkK", " k ", vec!["K", "K", "k", "K"]),
+            ("Σςσ中ΣΣ", "σσ", vec!["Σς", "ΣΣ"]),
+            ("🍎红红红", "红红", vec!["红红"]),
+            ("abAB", "AB", vec!["ab", "AB"]),
+            ("İi", "i", vec!["i"]),
+            ("内容", " ", vec![]),
+        ] {
+            let hits: Vec<_> = match_ranges(text, query)
+                .into_iter()
+                .map(|range| &text[range])
+                .collect();
+            assert_eq!(hits, expected);
+        }
     }
 
     #[test]

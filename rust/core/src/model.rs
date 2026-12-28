@@ -134,6 +134,7 @@ pub struct Snapshot {
     pub playing_list: Option<PlaylistId>,
     /// 当前曲目是否由用户主动切换。自然播放下一首时保留正在编辑的选区。
     pub manual_step: bool,
+    pub locate_request: u64,
     pub playback: Playback,
     pub position_ms: u64,
     pub duration_ms: u64,
@@ -175,12 +176,21 @@ impl Snapshot {
         .then_some(transfer)
     }
 
-    pub fn stepped_in_playlist(&self, old: &Self) -> bool {
-        self.manual_step
-            && self.playlist.is_some()
-            && self.playing_list.is_some()
-            && (self.playing_list != old.playing_list
-                || self.current.as_ref().map(|t| t.id) != old.current.as_ref().map(|t| t.id))
+    pub fn result_count(&self) -> usize {
+        if self.playlist.is_some() {
+            self.tree.iter().map(|branch| branch.tracks.len()).sum()
+        } else {
+            self.tracks.len()
+        }
+    }
+
+    pub fn reveal_current(&self, old: &Self) -> bool {
+        self.locate_request != old.locate_request
+            || self.manual_step
+                && self.playlist.is_some()
+                && self.playing_list.is_some()
+                && (self.playing_list != old.playing_list
+                    || self.current.as_ref().map(|t| t.id) != old.current.as_ref().map(|t| t.id))
     }
 
     /// 仅用于播放区，保留原始标签供分组、排序和搜索使用。
@@ -213,6 +223,7 @@ pub enum Command {
     CycleMode,
     CycleTheme,
     Search(String),
+    LocateCurrent,
     Open(Option<PlaylistId>),
     Group(Grouping),
     Create(String),

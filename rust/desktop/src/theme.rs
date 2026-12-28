@@ -12,6 +12,7 @@ pub struct Palette<C> {
     pub tab: C,
     pub selected: C,
     pub row_selection: C,
+    pub match_background: C,
     pub border: C,
     pub lyric_text: C,
     pub lyric_background: C,
@@ -53,6 +54,11 @@ impl<C> Palette<C> {
             tab,
             selected,
             border,
+            match_background: rgb(if theme == Theme::Dark {
+                0x705410
+            } else {
+                0xffe89b
+            }),
             row_selection: rgb(match theme {
                 Theme::Light => 0xe6e8ec,
                 Theme::Dark => 0x2f3238,
@@ -144,6 +150,7 @@ mod tests {
             for (fg, bg) in [
                 (p.lyric_text, p.lyric_background),
                 (p.muted, p.bg),
+                (p.fg, p.match_background),
                 (p.active, p.selected),
                 (p.song(false, true).detail, p.row_selection),
             ] {
