@@ -27,7 +27,19 @@ pub fn scroll_buttons(
     let down = make("向下滚动", 1.);
     up.add_css_class("scroll-up");
     let scroll = scroll.clone();
-    let viewport = Cell::new(None);
+    let viewport = Rc::new(Cell::new(None));
+    let previous = viewport.clone();
+    let weak = scroll.downgrade();
+    scroll
+        .vadjustment()
+        .connect_value_changed(move |adjustment| {
+            if let Some(scroll) = weak.upgrade()
+                && let Some((size, _)) = previous.get()
+                && size == (scroll.width(), scroll.height())
+            {
+                previous.set(Some((size, adjustment.value() <= adjustment.lower())));
+            }
+        });
     let scrollbar = scroll.vscrollbar();
     let last = Cell::new(None);
     move |theme| {

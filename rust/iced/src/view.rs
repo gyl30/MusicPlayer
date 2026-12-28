@@ -26,7 +26,7 @@ const SEARCH_HEIGHT: f32 = 39.;
 
 pub(super) struct PanelLayout {
     beside: bool,
-    width: f32,
+    pub width: f32,
     bottom: f32,
     pub list: iced::Size,
     pub lyrics: iced::Size,

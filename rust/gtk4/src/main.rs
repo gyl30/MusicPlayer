@@ -13,7 +13,10 @@ use gtk::{
 };
 use gtk4 as gtk;
 use player_core::{Command, Player, Snapshot, Theme};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
@@ -235,9 +238,20 @@ fn build(app: &gtk::Application, player: &Player) {
     let mut last: Option<Snapshot> = None;
     let mut dimensions = (width, height, maximized);
     let mut open = false;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let tray_window = glib::SendWeakRef::from(window.downgrade());
     let tray = player_desktop::Tray::new(move |event| {
-        let _ = tx.send(event);
+        let weak = tray_window.clone();
+        glib::idle_add_once(move || {
+            use player_desktop::TrayEvent;
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            match event {
+                TrayEvent::Toggle if window.is_visible() => window.hide(),
+                TrayEvent::Toggle | TrayEvent::Show => window.present(),
+                TrayEvent::Quit => window.destroy(),
+            }
+        });
     });
     window.connect_close_request(move |window| {
         if tray.close_to_tray() {
@@ -248,19 +262,11 @@ fn build(app: &gtk::Application, player: &Player) {
         }
     });
     let updates = player.updates();
+    let toggle = lyrics_toggle.clone();
     let mut refresh = move || {
         let Some(window) = window_ref.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        for event in rx.try_iter() {
-            use player_desktop::TrayEvent;
-            match event {
-                TrayEvent::Show => window.present(),
-                TrayEvent::Toggle if window.is_visible() => window.hide(),
-                TrayEvent::Toggle => window.present(),
-                TrayEvent::Quit => window.destroy(),
-            }
-        }
         let state = player.snapshot();
         let old = last.as_ref();
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(old, &state) {
@@ -404,8 +410,41 @@ fn build(app: &gtk::Application, player: &Player) {
     if refresh().is_break() {
         return;
     }
+    let refresh = Rc::new(RefCell::new(refresh));
+    let queue = {
+        let weak = Rc::downgrade(&refresh);
+        let pending = Rc::new(Cell::new(false));
+        move || {
+            if pending.replace(true) {
+                return;
+            }
+            let pending = pending.clone();
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                pending.set(false);
+                if let Some(refresh) = weak.upgrade() {
+                    refresh.borrow_mut()();
+                }
+            });
+        }
+    };
+    for adjustment in [
+        viewport.hadjustment(),
+        viewport.vadjustment(),
+        scroll.vadjustment(),
+    ] {
+        let wake = queue.clone();
+        adjustment.connect_page_size_notify(move |_| wake());
+    }
+    let wake = queue.clone();
+    scroll.vscrollbar().connect_map(move |_| wake());
+    let wake = queue.clone();
+    scroll.vscrollbar().connect_unmap(move |_| wake());
+    let wake = queue.clone();
+    window.connect_maximized_notify(move |_| wake());
+    toggle.connect_toggled(move |_| queue());
     let task = glib::spawn_future_local(async move {
-        while updates.recv().await.is_ok() && refresh().is_continue() {}
+        while updates.recv().await.is_ok() && refresh.borrow_mut()().is_continue() {}
     });
     window.connect_destroy(move |_| task.abort());
     window.present();

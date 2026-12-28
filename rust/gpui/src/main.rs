@@ -495,7 +495,7 @@ impl Render for View {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.transport(p, width, cx))
+            .child(self.transport(p, width, window, cx))
             .child(self.toolbar(p, cx))
             .when(self.editing || self.searching, |d| {
                 d.child(self.field(p, cx))

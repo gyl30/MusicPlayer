@@ -39,6 +39,18 @@ fn until(player: &Player, check: impl Fn(&Snapshot) -> bool) -> Snapshot {
 }
 
 #[test]
+fn idle_player_only_wakes_the_view_for_changes() {
+    let dir = tempdir().unwrap();
+    let player = Player::open(dir.path(), "idle").unwrap();
+    let updates = player.updates();
+    until(&player, |_| updates.try_recv().is_ok());
+    thread::sleep(Duration::from_millis(1200));
+    assert!(updates.is_empty());
+    player.send(Mute);
+    until(&player, |s| s.volume == 0 && updates.try_recv().is_ok());
+}
+
+#[test]
 fn library_and_playlists_share_tracks_across_windows() {
     let dir = tempdir().unwrap();
     let a = dir.path().join("甲.WAV");

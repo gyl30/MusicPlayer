@@ -21,7 +21,7 @@ use player_desktop::{
     transport::VolumeKey,
 };
 use skin::Art;
-use std::{sync::mpsc, time::Instant};
+use std::time::Instant;
 
 const WINDOW_MIN_WIDTH: f32 = 340.;
 const LYRICS_PANEL_WIDTH: f32 = 360.;
@@ -33,7 +33,14 @@ fn main() -> anyhow::Result<()> {
     iced::application(
         move || {
             let refresh = Task::run(player.updates(), |()| Message::Tick);
-            (App::new(player.clone()), refresh)
+            let (sender, events) = iced::futures::channel::mpsc::unbounded();
+            let tray = Tray::new(move |event| {
+                let _ = sender.unbounded_send(event);
+            });
+            (
+                App::new(player.clone(), tray),
+                Task::batch([refresh, Task::run(events, Message::Tray)]),
+            )
         },
         App::update,
         App::view,
@@ -57,6 +64,7 @@ fn main() -> anyhow::Result<()> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Tray(TrayEvent),
     Send(Command),
     Select(usize),
     Activate(usize),
@@ -116,7 +124,6 @@ enum Popup {
 struct App {
     player: Player,
     tray: Tray,
-    tray_events: mpsc::Receiver<TrayEvent>,
     hidden: bool,
     state: Snapshot,
     query: String,
@@ -143,11 +150,7 @@ struct App {
 }
 
 impl App {
-    fn new(player: Player) -> Self {
-        let (sender, tray_events) = mpsc::channel();
-        let tray = Tray::new(move |event| {
-            let _ = sender.send(event);
-        });
+    fn new(player: Player, tray: Tray) -> Self {
         let state = player.snapshot();
         let (w, h, maximized) = state.window_size;
         let mut library = Library::default();
@@ -155,7 +158,6 @@ impl App {
         Self {
             player,
             tray,
-            tray_events,
             hidden: false,
             query: state.query.clone(),
             search: SearchState::Closed,
@@ -215,6 +217,12 @@ impl App {
             && ((self.lyrics && self.animate_lyrics) || self.fade.running(Instant::now()))
         {
             Subscription::batch([events, window::frames().map(Message::AnimationFrame)])
+        } else if !self.hidden && self.title_scrolls() {
+            Subscription::batch([
+                events,
+                iced::time::every(std::time::Duration::from_millis(100))
+                    .map(Message::AnimationFrame),
+            ])
         } else {
             events
         }
@@ -381,6 +389,7 @@ impl App {
                 window::set_mode(id, window::Mode::Windowed)
                     .chain(window::minimize(id, false))
                     .chain(window::gain_focus(id))
+                    .chain(Task::done(Message::Tick))
             }
         })
     }
@@ -415,14 +424,14 @@ impl App {
                     iced::exit()
                 };
             }
+            Message::Tray(event) => {
+                return match event {
+                    TrayEvent::Toggle => self.set_hidden(!self.hidden),
+                    TrayEvent::Show => self.set_hidden(false),
+                    TrayEvent::Quit => iced::exit(),
+                };
+            }
             Message::Tick => {
-                if let Ok(event) = self.tray_events.try_recv() {
-                    return match event {
-                        TrayEvent::Toggle => self.set_hidden(!self.hidden),
-                        TrayEvent::Show => self.set_hidden(false),
-                        TrayEvent::Quit => iced::exit(),
-                    };
-                }
                 if self.hidden {
                     return if self.tray.available() {
                         Task::none()

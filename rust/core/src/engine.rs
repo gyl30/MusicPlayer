@@ -242,39 +242,73 @@ impl Engine {
         let mut audio = Output::default();
         let mut lyrics = lyrics::Follow::default();
         self.load_artwork();
-        let progress = tick(Duration::from_millis(100));
+        let playing = tick(Duration::from_millis(100));
+        let idle = crossbeam_channel::never();
         let maintenance = tick(Duration::from_secs(1));
         let fallback = tick(Duration::from_secs(30));
         let saves = tick(Duration::from_secs(5));
+        let mut publish = true;
         loop {
+            if publish {
+                lyrics.update(&mut self.state);
+                let mut snapshot = self.state.clone();
+                if let Some((done, total)) = snapshot.analysis_progress {
+                    snapshot.analysis_hint = if done == total && self.want_review {
+                        "正在比对指纹…".into()
+                    } else {
+                        format!("分析 {done}/{total}")
+                    };
+                }
+                *output.write().unwrap() = snapshot;
+                let _ = notify.try_send(());
+            }
+            let progress = if self.state.playback == Playback::Playing {
+                &playing
+            } else {
+                &idle
+            };
             let result = select! {
                 recv(rx) -> msg => match msg {
-                    Ok(command) => self.apply(command, &mut audio),
+                    Ok(command) => self.apply(command, &mut audio).map(|()| true),
                     Err(_) => break,
                 },
-                recv(theme_changes) -> event => {
-                    match event {
-                        Ok(dark) => self.system_theme_changed(dark),
-                        Err(_) => theme_changes = crossbeam_channel::never(),
+                recv(theme_changes) -> event => match event {
+                    Ok(dark) => {
+                        let previous = self.state.theme;
+                        self.system_theme_changed(dark);
+                        Ok(self.state.theme != previous)
                     }
-                    Ok(())
+                    Err(_) => {
+                        theme_changes = crossbeam_channel::never();
+                        Ok(false)
+                    }
                 },
-                recv(self.analysis.events) -> msg => match msg{
-                    Ok(event)=>self.analysis_event(event,&mut audio),
-                    Err(_)=>{self.analysis.stop();self.state.analysis_progress=None;Err(anyhow::anyhow!("分析线程已停止"))}
+                recv(self.analysis.events) -> msg => match msg {
+                    Ok(event) => self.analysis_event(event, &mut audio).map(|()| true),
+                    Err(_) => {
+                        self.analysis.stop();
+                        self.state.analysis_progress = None;
+                        Err(anyhow::anyhow!("分析线程已停止"))
+                    }
                 },
-                recv(self.folders.changed) -> _ => {self.folders.schedule(false);Ok(())},
-                recv(fallback) -> _ => {self.folders.schedule(false);Ok(())},
-                recv(self.folders.due) -> _ => self.scan_folders(),
+                recv(self.folders.changed) -> _ => {
+                    self.folders.schedule(false);
+                    Ok(false)
+                },
+                recv(fallback) -> _ => {
+                    self.folders.schedule(false);
+                    Ok(false)
+                },
+                recv(self.folders.due) -> _ => self.scan_folders().map(|()| false),
                 recv(self.folders.results) -> msg => {
-                    self.folders.busy=false;
+                    self.folders.busy = false;
                     match msg {
-                        Ok(result) => result.and_then(|changes|self.sync_folders(changes,&mut audio)),
+                        Ok(result) => result.and_then(|changes| self.sync_folders(changes, &mut audio)),
                         Err(_) => break,
                     }
                 },
                 recv(self.scanner.batches) -> batch => match batch {
-                    Ok(batch) => self.receive(batch),
+                    Ok(batch) => self.receive(batch).map(|()| true),
                     Err(_) => {
                         self.scanner.batches = crossbeam_channel::never();
                         self.state.scanning = false;
@@ -282,31 +316,24 @@ impl Engine {
                     }
                 },
                 recv(self.retry) -> _ => {
-                    self.retry=crossbeam_channel::never();
-                    self.advance(Advance::Next,&mut audio)
+                    self.retry = crossbeam_channel::never();
+                    self.advance(Advance::Next, &mut audio).map(|()| true)
                 },
                 recv(self.dismiss) -> _ => {
                     self.set_status(String::new());
-                    Ok(())
+                    Ok(true)
                 },
-                recv(progress) -> _ => self.progress(&mut audio),
+                recv(progress) -> _ => self.progress(&mut audio).map(|()| true),
                 recv(maintenance) -> _ => self.maintain(&mut audio),
-                recv(saves) -> _ => self.save(),
+                recv(saves) -> _ => self.save().map(|()| false),
             };
-            if let Err(e) = result {
-                self.set_status(format!("{e:#}"));
-            }
-            lyrics.update(&mut self.state);
-            let mut snapshot = self.state.clone();
-            if let Some((done, total)) = snapshot.analysis_progress {
-                snapshot.analysis_hint = if done == total && self.want_review {
-                    "正在比对指纹…".into()
-                } else {
-                    format!("分析 {done}/{total}")
-                };
-            }
-            *output.write().unwrap() = snapshot;
-            let _ = notify.try_send(());
+            publish = match result {
+                Ok(changed) => changed,
+                Err(e) => {
+                    self.set_status(format!("{e:#}"));
+                    true
+                }
+            };
         }
         if let Err(e) = self.save() {
             eprintln!("保存播放进度失败 {e}");
@@ -322,13 +349,14 @@ impl Engine {
         self.folders.scan(self.db.folder_state()?, self.db.paths()?)
     }
 
-    fn sync_folders(&mut self, changes: folders::Changes, audio: &mut Output) -> Result<()> {
+    fn sync_folders(&mut self, changes: folders::Changes, audio: &mut Output) -> Result<bool> {
         if !self.db.apply_folders(&changes)? {
             self.folders.schedule(changes.manual);
-            return Ok(());
+            return Ok(false);
         }
         let changed = changes.changed();
-        if changed || changes.manual || self.folders.unavailable != changes.unavailable {
+        let refresh = changed || changes.manual || self.folders.unavailable != changes.unavailable;
+        if refresh {
             if changed {
                 self.invalidate_analysis()?;
             }
@@ -351,16 +379,20 @@ impl Engine {
             }
             self.set_status(message);
         }
-        Ok(())
+        Ok(refresh)
     }
 
-    fn maintain(&mut self, audio: &mut Output) -> Result<()> {
-        let version = self.db.version()?;
-        if self.version != version {
-            self.reload(audio)?;
-            self.version = version;
+    fn maintain(&mut self, audio: &mut Output) -> Result<bool> {
+        if self.state.playback == Playback::Paused {
+            self.progress(audio)?;
         }
-        Ok(())
+        let version = self.db.version()?;
+        if self.version == version {
+            return Ok(false);
+        }
+        self.reload(audio)?;
+        self.version = version;
+        Ok(true)
     }
 
     fn sync_current(&mut self, audio: &mut Output) -> Result<()> {
@@ -554,7 +586,7 @@ impl Engine {
         }
         s.playlist = playlist;
         self.catalog.display(&self.db, s)?;
-        self.maintain(audio)
+        self.maintain(audio).map(|_| ())
     }
 
     fn enqueue(&mut self, paths: Vec<PathBuf>, kind: ScanKind) -> Result<()> {

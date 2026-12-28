@@ -111,6 +111,7 @@ impl View {
         &self,
         p: Palette,
         width: Pixels,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let compact = player_desktop::layout::compact(width.into(), p.theme);
@@ -263,6 +264,9 @@ impl View {
             .sum::<f32>();
         let overflow = (px(title_width) + left + px(17.) - width).max(px(0.));
         let offset = if overflow > px(0.) {
+            if state.playback != player_core::Playback::Playing {
+                window.request_animation_frame();
+            }
             (px((self.started.elapsed().as_secs_f32() * 36.) % (f32::from(overflow) + 96.))
                 - px(48.))
             .clamp(px(0.), overflow)

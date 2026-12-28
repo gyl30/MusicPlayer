@@ -26,11 +26,37 @@ impl App {
         }
     }
 
+    fn title_metrics(&self, w: f32, compact: bool) -> (f32, f32, f32) {
+        let k = self.art.skin;
+        let size = if compact {
+            19.
+        } else if k.classic {
+            24.
+        } else {
+            27.
+        };
+        let side = if compact { 104. } else { 160. };
+        (size, side, w - 2. * (k.margin + 6.) - side - 14.)
+    }
+
+    pub(super) fn title_scrolls(&self) -> bool {
+        let Some(track) = &self.state.current else {
+            return false;
+        };
+        if self.state.playback == player_core::Playback::Playing {
+            return false;
+        }
+        let w = self.panel_layout().width;
+        let (size, _, width) =
+            self.title_metrics(w, player_desktop::layout::compact(w, self.state.theme));
+        measure(&track.title, size, true).min_width() > width
+    }
+
     pub fn controls(&self, w: f32) -> Element<'_, Message> {
         let k = self.art.skin;
         let s = &self.state;
         let compact = player_desktop::layout::compact(w, k.theme);
-        let side = if compact { 104. } else { 160. };
+        let (title_size, side, width) = self.title_metrics(w, compact);
         let top = if compact { 16. } else { 14. };
         let left = k.margin + 6.;
         let right = w - left;
@@ -59,15 +85,7 @@ impl App {
         let title = track.map_or("欢迎使用", |t| &t.title);
         let artist = s.artist_label();
         let album = s.album_label.as_str();
-        let title_size = if compact {
-            19.
-        } else if k.classic {
-            24.
-        } else {
-            27.
-        };
-        let x = left + side + 14.;
-        let width = right - x;
+        let x = right - width;
         let progress_y = top
             + if compact {
                 79.

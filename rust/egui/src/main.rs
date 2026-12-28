@@ -44,6 +44,15 @@ fn main() -> anyhow::Result<()> {
                 let _ = sender.send(event);
                 ctx.request_repaint();
             });
+            let updates = player.updates();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("egui-refresh".into())
+                .spawn(move || {
+                    while updates.recv_blocking().is_ok() {
+                        ctx.request_repaint();
+                    }
+                })?;
             let state = player.snapshot();
             Ok(Box::new(App {
                 tray: Some(tray),
@@ -135,7 +144,6 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        ctx.request_repaint_after(Duration::from_millis(150));
         let state = self.player.snapshot();
         let k = Skin::new(state.theme);
         let restyle = self.theme != Some(state.theme);
