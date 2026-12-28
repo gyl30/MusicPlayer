@@ -121,6 +121,7 @@ pub struct Transfer {
 pub struct Snapshot {
     pub transfer: Option<Arc<Transfer>>,
     pub cleanup: Option<CleanupPreview>,
+    /// 歌单页按查询过滤，音乐库页保留完整歌单。当前页面的搜索结果见 tracks。
     pub tree: Arc<Vec<Branch>>,
     pub window_size: (u32, u32, bool),
     pub tracks: TrackList,

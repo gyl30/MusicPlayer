@@ -69,3 +69,48 @@ fn daily_response() {
         samples.map(|t| t.as_secs_f64() * 1e6 / ROUNDS as f64)
     );
 }
+
+#[test]
+#[ignore = "手动运行 release 响应基准"]
+fn library_search() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Player::open(dir.path(), "bench").unwrap());
+    let db = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+    db.execute_batch(
+        "BEGIN;
+         INSERT INTO lists VALUES(2,'通勤'),(3,'收藏'),(4,'本地');
+         WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+         INSERT INTO tracks(id,path,title,artist,album,duration)
+         SELECT i, 'music/'||i||'.wav', '曲目 '||i, 'Artist '||(i%100), '唱片', 180000 FROM ids;
+         INSERT INTO entries SELECT lists.id,tracks.id,tracks.id FROM tracks CROSS JOIN lists;
+         COMMIT;",
+    )
+    .unwrap();
+    let player = Player::open(dir.path(), "bench").unwrap();
+    measure(&player, Command::RefreshFolders, |s| {
+        s.status.starts_with("已刷新音乐库")
+    });
+    measure(&player, Command::Open(None), |s| {
+        s.playlist.is_none() && s.tracks.len() == 10000
+    });
+    let mut warmed = Vec::new();
+    for n in 50..=90 {
+        let query = format!("Artist {n}");
+        let elapsed = measure(&player, Command::Search(query.clone()), |s| {
+            s.query == query && s.tracks.len() == 100
+        });
+        let state = player.snapshot();
+        assert!(state.status.is_empty() || state.status.starts_with("已刷新音乐库"));
+        assert!(state.tracks.iter().all(|t| t.artist == query));
+        if n == 50 {
+            println!("音乐库首次搜索微秒 {}", elapsed.as_micros());
+        } else {
+            warmed.push(elapsed);
+        }
+    }
+    warmed.sort_unstable();
+    println!(
+        "音乐库预热搜索中位微秒 {}",
+        warmed[warmed.len() / 2].as_micros()
+    );
+}

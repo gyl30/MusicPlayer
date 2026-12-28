@@ -115,7 +115,7 @@ impl Catalog {
                 .or_insert_with(|| SearchIndex::new(tracks))
                 .select(tracks, &query)
         };
-        s.tree = if query.is_empty() {
+        s.tree = if s.playlist.is_none() || query.is_empty() {
             self.lists.clone()
         } else {
             Arc::new(

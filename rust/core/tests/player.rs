@@ -609,6 +609,13 @@ fn playlist_tree_search_and_persisted_window() {
             .iter()
             .all(|b| b.total == 1 && b.tracks.is_empty())
     );
+    player.send(Open(None));
+    let library = until(&player, |s| s.playlist.is_none());
+    assert!(library.tracks.is_empty());
+    assert!(library.tree.iter().all(|b| b.tracks.len() == 1));
+    player.send(Open(Some(first)));
+    let filtered = until(&player, |s| s.playlist == Some(first));
+    assert!(filtered.tree.iter().all(|b| b.tracks.is_empty()));
     player.send(Search("WAV".into()));
     until(&player, |s| s.tree.iter().all(|b| b.tracks.len() == 1));
     player.send(Delete(first));
