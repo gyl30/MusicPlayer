@@ -132,11 +132,18 @@ impl App {
             } else {
                 [42., 25., 20.]
             };
-            let mut y = top;
-            for (text, height) in [title, track.artist.as_str(), album]
-                .into_iter()
-                .zip(heights)
-            {
+            let heading = ui
+                .allocate_rect(area(left, top, right - left, heights[0]), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_ui(|ui| {
+                    ui.label(title);
+                    ui.small("双击定位当前歌曲");
+                });
+            if heading.double_clicked() {
+                self.player.send(Command::LocateCurrent);
+            }
+            let mut y = top + heights[0];
+            for (text, height) in [(track.artist.as_str(), heights[1]), (album, heights[2])] {
                 if !text.is_empty() {
                     ui.allocate_rect(area(left, y, right - left, height), Sense::hover())
                         .on_hover_text(text);
@@ -189,7 +196,7 @@ impl App {
             k,
             rect,
             s.position_ms as f32 / s.duration_ms.max(1) as f32,
-            false,
+            Some(s.duration_ms),
         ) && s.duration_ms > 0
         {
             self.player
@@ -265,25 +272,43 @@ impl App {
             k,
             area(right - vol_width - 1., y - 12., vol_width, 24.),
             s.volume as f32 / 100.,
-            true,
+            None,
         ) {
             self.player.send(Command::Volume((v * 100.).round() as u8));
         }
         y + if compact { 52. } else { 56. }
     }
 
-    fn meter(&mut self, ui: &Ui, k: Skin, r: Rect, frac: f32, volume: bool) -> Option<f32> {
+    fn meter(
+        &mut self,
+        ui: &Ui,
+        k: Skin,
+        r: Rect,
+        frac: f32,
+        duration: Option<u64>,
+    ) -> Option<f32> {
+        let volume = duration.is_none();
         let sense = if volume {
             Sense::click_and_drag()
         } else {
             Sense::CLICK | Sense::DRAG
         };
         let response = ui.interact(r, ui.id().with(("meter", volume)), sense);
+        let fraction = |p: egui::Pos2| ((p.x - r.left()) / r.width()).clamp(0., 1.);
+        if let Some(ms) = duration.filter(|&ms| ms > 0)
+            && let Some(p) = response.hover_pos()
+        {
+            egui::Tooltip::for_widget(&response)
+                .at_pointer()
+                .show(|ui| {
+                    ui.label(clock((fraction(p) * ms as f32) as u64));
+                });
+        }
         let change = if let Some(p) = response.interact_pointer_pos() {
             if volume {
                 response.request_focus();
             }
-            Some(((p.x - r.left()) / r.width()).clamp(0., 1.))
+            Some(fraction(p))
         } else if volume {
             let current = (frac * 100.).round() as u8;
             let focused = response.has_focus();

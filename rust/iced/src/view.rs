@@ -120,6 +120,16 @@ impl App {
                     style
                 });
             let mut input = row![query].align_y(Center);
+            if !self.state.query.is_empty() && self.query.trim() == self.state.query {
+                input = input.push(
+                    container(
+                        text(format!("{} 首", self.state.result_count()))
+                            .size(13)
+                            .color(k.muted),
+                    )
+                    .padding(padding::left(8)),
+                );
+            }
             if !self.query.is_empty() {
                 input = input.push(self.art.button(
                     "clear",
@@ -500,7 +510,32 @@ impl App {
     fn lines(&self, height: f32) -> Element<'_, Message> {
         let k = self.art.skin;
         let inset = if k.classic { 1. } else { 0. };
-        container(self.lyric_content(height))
+        let mut layers = stack![self.lyric_content(height)];
+        if self.lyric_scroll.holding() {
+            let follow = button(text("回到当前").size(13))
+                .padding([6, 12])
+                .style(move |_, status| button::Style {
+                    background: Some(
+                        if status == button::Status::Pressed {
+                            k.selected
+                        } else {
+                            k.lyric_background
+                        }
+                        .into(),
+                    ),
+                    text_color: k.lyric_text,
+                    border: border::rounded(6).width(1).color(k.lyric_text),
+                    ..Default::default()
+                })
+                .on_press(Message::FollowLyrics);
+            layers = layers.push(
+                container(follow)
+                    .align_right(Fill)
+                    .align_bottom(Fill)
+                    .padding(12),
+            );
+        }
+        container(layers)
             .padding(inset)
             .style(move |_| k.panel())
             .into()

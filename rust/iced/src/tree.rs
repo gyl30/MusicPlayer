@@ -7,7 +7,8 @@ use iced::{
     advanced::text::Paragraph as _,
     border, color, mouse, padding,
     widget::{
-        Column, button, column, container, mouse_area, row, scrollable, space, stack, text, tooltip,
+        Column, button, column, container, mouse_area, rich_text, row, scrollable, space, span,
+        stack, text, tooltip,
     },
 };
 use player_core::{Command, Grouping, Theme};
@@ -122,6 +123,60 @@ impl App {
         layers.into()
     }
 
+    fn song_text<'a>(
+        &self,
+        row: &player_desktop::library::Row,
+        source: &'a str,
+        shown: String,
+        size: f32,
+        color: Color,
+        bold: bool,
+    ) -> Element<'a, Message> {
+        let k = self.art.skin;
+        let field = if row.id().is_none() {
+            row.group_name().unwrap_or_default()
+        } else {
+            source
+        };
+        let ranges = player_core::match_ranges(field, &self.state.query);
+        if ranges.is_empty() || shown.is_empty() {
+            return text(shown)
+                .font(font(bold))
+                .size(size)
+                .color(color)
+                .wrapping(text::Wrapping::None)
+                .into();
+        }
+        let visible = if source == shown {
+            source.len()
+        } else {
+            shown.len() - '…'.len_utf8()
+        };
+        let mut spans = Vec::new();
+        let mut start = 0;
+        for range in ranges {
+            if range.start >= visible {
+                break;
+            }
+            spans.push(span::<(), _>(&source[start..range.start]).color(color));
+            start = range.end.min(visible);
+            spans.push(
+                span(&source[range.start..start])
+                    .color(k.fg)
+                    .background(k.match_background),
+            );
+        }
+        spans.push(span(&source[start..visible]).color(color));
+        if visible != source.len() {
+            spans.push(span("…").color(color));
+        }
+        rich_text(spans)
+            .font(font(bold))
+            .size(size)
+            .wrapping(text::Wrapping::None)
+            .into()
+    }
+
     fn entry<'a>(
         &'a self,
         i: usize,
@@ -159,11 +214,14 @@ impl App {
             };
             let header = row![
                 arrow,
-                text(elide(r.title(), size, true, width - scrollbar - 98., false))
-                    .font(font(true))
-                    .size(size)
-                    .color(colors.detail)
-                    .wrapping(text::Wrapping::None)
+                self.song_text(
+                    r,
+                    r.title(),
+                    elide(r.title(), size, true, width - scrollbar - 98., false),
+                    size,
+                    colors.detail,
+                    true
+                )
             ]
             .padding(padding::bottom(if k.classic { 0 } else { 2 }))
             .align_y(Center)
@@ -182,12 +240,15 @@ impl App {
             };
             let time_width = (measure(&r.duration, 15., true).min_width() + 24.).max(64.);
             let available = (width - scrollbar - left - time_width - 12.).max(0.);
-            let cell = |value: &str, color, bold, width: f32, detail| {
-                text(elide(value, size, bold, width, detail))
-                    .font(font(bold))
-                    .size(size)
-                    .color(color)
-                    .wrapping(text::Wrapping::None)
+            let cell = |value: &'a str, color, bold, width: f32, detail| {
+                container(self.song_text(
+                    r,
+                    value,
+                    elide(value, size, bold, width, detail),
+                    size,
+                    color,
+                    bold,
+                ))
             };
             let title: Element<_> = if width >= 800. {
                 let half = (available / 2.).floor();
@@ -216,13 +277,8 @@ impl App {
             } else {
                 let title = elide(r.title(), size, playing, available, false);
                 let detail_width = available - measure(&title, size, playing).min_width() - 10.;
-                let mut cells = row![
-                    text(title)
-                        .font(font(playing))
-                        .size(size)
-                        .color(colors.title)
-                        .wrapping(text::Wrapping::None)
-                ];
+                let mut cells =
+                    row![self.song_text(r, r.title(), title, size, colors.title, playing)];
                 if grouping != Grouping::Artist && detail_width > 0. {
                     cells = cells
                         .push(cell(r.artist(), colors.detail, false, detail_width, true))

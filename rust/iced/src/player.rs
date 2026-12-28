@@ -12,7 +12,7 @@ use iced::{
     border, color,
     widget::{column, container, image, mouse_area, pin, row, space, stack, text, tooltip},
 };
-use player_core::{Theme, clock};
+use player_core::{Command, Theme, clock};
 use player_desktop::library::Menu;
 
 impl App {
@@ -115,8 +115,16 @@ impl App {
             .size(if compact { 12 } else { 13 })
             .color(k.muted)
             .wrapping(text::Wrapping::None);
+        let heading = if track.is_some() {
+            let area = mouse_area(title_view)
+                .on_double_click(Message::Send(Command::LocateCurrent))
+                .interaction(iced::mouse::Interaction::Pointer);
+            detail(area.into(), format!("{title}\n双击定位当前歌曲"))
+        } else {
+            title_view
+        };
         let meta = column![
-            detail(title_view, track.map_or("", |_| title)),
+            heading,
             detail(
                 container(artist_view)
                     .center_y(if compact { 22 } else { 26 })
@@ -143,6 +151,19 @@ impl App {
                 duration: s.duration_ms,
             },
         ));
+        let progress = if s.duration_ms > 0 {
+            let ms = self.hover_seek as f64 * s.duration_ms as f64;
+            tooltip(
+                progress,
+                text(clock(ms as u64)).size(13),
+                tooltip::Position::FollowCursor,
+            )
+            .style(container::bordered_box)
+            .padding(5)
+            .into()
+        } else {
+            progress
+        };
         let start = text(clock(position as u64)).size(13).color(k.muted);
         let end = text(if s.duration_ms == 0 {
             "--:--".to_owned()
@@ -235,7 +256,11 @@ impl App {
     }
 }
 
-pub(super) fn detail<'a>(content: Element<'a, Message>, hint: &'a str) -> Element<'a, Message> {
+pub(super) fn detail<'a>(
+    content: Element<'a, Message>,
+    hint: impl Into<std::borrow::Cow<'a, str>>,
+) -> Element<'a, Message> {
+    let hint = hint.into();
     if hint.is_empty() {
         return content;
     }

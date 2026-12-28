@@ -86,6 +86,12 @@ impl Widget<Message, Theme, Renderer> for Bar {
         let cursor = pointer.cursor(event, cursor);
         let dragging = &mut pointer.dragging;
         let bounds = layout.bounds();
+        if matches!(self.1, Meter::Seek { duration: 1.., .. })
+            && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
+            && let Some(position) = cursor.position_in(bounds)
+        {
+            shell.publish(Message::HoverSeek(position.x / bounds.width));
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {

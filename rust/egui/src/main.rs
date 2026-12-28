@@ -157,6 +157,16 @@ impl eframe::App for App {
             self.dialog = Some(library::Dialog::Confirm(label, cmd));
         }
         self.reveal = self.library.sync(self.previous.as_ref(), &state).reveal;
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|old| old.locate_request != state.locate_request)
+        {
+            self.dismiss_search(&ctx);
+            if self.lyrics && ctx.content_rect().width() < BESIDE_MIN_WIDTH {
+                self.toggle_lyrics(&ctx);
+            }
+        }
         let cover_changed = state.cover_changed(self.previous.as_ref());
         if cover_changed {
             self.cover = state
@@ -324,6 +334,25 @@ impl App {
         }
         if self.search != SearchState::Closed && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.close_search(ctx);
+            return;
+        }
+        if !ctx.text_edit_focused()
+            && ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Z,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if modifiers.matches_exact(Modifiers::COMMAND)
+                    )
+                })
+            })
+        {
+            self.player.send(Command::UndoRemove);
             return;
         }
         if ctx.egui_wants_keyboard_input() {
@@ -497,7 +526,23 @@ impl App {
                 seek = Some((i, line.ms));
             }
         }
-        if let Some((index, ms)) = seek {
+        if self.lyric_scroll.holding()
+            && ui
+                .put(
+                    area(bounds.right() - 92., bounds.bottom() - 40., 80., 28.),
+                    egui::Button::new(
+                        egui::RichText::new("回到当前")
+                            .size(13.)
+                            .color(k.lyric_text),
+                    )
+                    .fill(k.lyric_background)
+                    .stroke((1., k.lyric_text)),
+                )
+                .clicked()
+        {
+            self.lyric_scroll.reset(s.line);
+            ui.ctx().request_repaint();
+        } else if let Some((index, ms)) = seek {
             self.lyric_scroll.reset(Some(index));
             self.player.send(Command::Seek(ms));
         }

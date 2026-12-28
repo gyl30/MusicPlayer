@@ -144,7 +144,18 @@ impl App {
             (1., k.accent),
             StrokeKind::Inside,
         );
-        let input = area(rect.left() + 9., rect.top() + 2., rect.width() - 40., 27.);
+        let mut input = area(rect.left() + 9., rect.top() + 2., rect.width() - 40., 27.);
+        if !s.query.is_empty() && self.query.trim() == s.query {
+            let count = label(
+                ui,
+                pos2(input.right(), rect.center().y),
+                Align2::RIGHT_CENTER,
+                &format!("{} 首", s.result_count()),
+                k.font(13., false),
+                k.muted,
+            );
+            input.set_right(count.left() - 8.);
+        }
         let response = ui.put(
             input,
             TextEdit::singleline(&mut self.query)
@@ -201,10 +212,14 @@ impl App {
         }
     }
 
-    pub fn close_search(&mut self, ctx: &egui::Context) {
+    pub(super) fn dismiss_search(&mut self, ctx: &egui::Context) {
         self.search = SearchState::Closed;
         self.query.clear();
         ctx.memory_mut(|m| m.surrender_focus("search".into()));
+    }
+
+    pub fn close_search(&mut self, ctx: &egui::Context) {
+        self.dismiss_search(ctx);
         self.player.send(Command::Search(String::new()));
     }
 
@@ -564,6 +579,57 @@ fn paint_row(
             .rect_filled(rect, if k.classic { 0 } else { 8 }, bg);
     }
     let y = r.center().y - if k.classic { 1. } else { 2. };
+    let grouping = if row.list.is_none() {
+        s.grouping
+    } else {
+        Grouping::None
+    };
+    let title_left = r.left()
+        + if row.id().is_none() {
+            22.
+        } else if row.list.is_some() || grouping != Grouping::None {
+            34.
+        } else {
+            10.
+        };
+    let column = |left: f32, end: f32, text: &str, color: Color32, bold: bool| {
+        let width = (end - left).max(0.);
+        let mut job = egui::text::LayoutJob::default();
+        let normal = egui::TextFormat::simple(k.font(size, bold), color);
+        let mut start = 0;
+        let source = if row.id().is_none() {
+            row.group_name().unwrap_or_default()
+        } else {
+            text
+        };
+        for range in player_core::match_ranges(source, &s.query) {
+            job.append(&text[start..range.start], 0., normal.clone());
+            job.append(
+                &text[range.clone()],
+                0.,
+                egui::TextFormat {
+                    color: k.fg,
+                    background: k.match_background,
+                    ..normal.clone()
+                },
+            );
+            start = range.end;
+        }
+        job.append(&text[start..], 0., normal);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+        job.break_on_newline = false;
+        let galley = ui.painter().layout_job(job);
+        let rect = Align2::LEFT_CENTER.anchor_size(pos2(left, y), galley.size());
+        let only_ellipsis = galley.elided
+            && galley
+                .rows
+                .first()
+                .is_none_or(|line| line.glyphs.len() <= 1);
+        if rect.width() <= width && (left == title_left || !only_ellipsis) {
+            ui.painter().galley(rect.min, galley, color);
+        }
+        rect
+    };
     if row.id().is_none() {
         if row.expandable {
             k.icon(
@@ -577,13 +643,12 @@ fn paint_row(
                 18,
             );
         }
-        label(
-            ui,
-            pos2(r.left() + 22., y),
-            Align2::LEFT_CENTER,
+        column(
+            title_left,
+            r.right() - 12.,
             row.title(),
-            k.font(size, true),
             colors.detail,
+            true,
         );
     } else {
         let color = colors.title;
@@ -595,38 +660,11 @@ fn paint_row(
             k.font(size, playing),
             colors.duration,
         );
-        let grouping = if row.list.is_none() {
-            s.grouping
-        } else {
-            Grouping::None
-        };
-        let x = r.left()
-            + if row.list.is_some() || grouping != Grouping::None {
-                34.
-            } else {
-                10.
-            };
+        let x = title_left;
         let right = r.right() - 12. - (duration.width() + 24.).max(64.);
         let wide = width >= 800.;
         let details = (x + right) / 2.;
         let muted = colors.detail;
-        let column = |left: f32, end: f32, text: &str, color: Color32, bold: bool| {
-            let width = (end - left).max(0.);
-            let mut job =
-                egui::text::LayoutJob::simple_singleline(text.into(), k.font(size, bold), color);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(width);
-            let galley = ui.painter().layout_job(job);
-            let rect = Align2::LEFT_CENTER.anchor_size(pos2(left, y), galley.size());
-            let only_ellipsis = galley.elided
-                && galley
-                    .rows
-                    .first()
-                    .is_none_or(|line| line.glyphs.len() <= 1);
-            if rect.width() <= width && (left == x || !only_ellipsis) {
-                ui.painter().galley(rect.min, galley, color);
-            }
-            rect
-        };
         let name = column(
             x,
             if wide { details - 16. } else { right },

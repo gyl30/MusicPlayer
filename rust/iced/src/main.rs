@@ -89,6 +89,7 @@ enum Message {
     VolumeWheel(mouse::ScrollDelta),
     AnimationFrame(Instant),
     LyricsSeek(usize),
+    FollowLyrics,
     Volume(u8),
     CommitVolume,
     AdjustVolume(VolumeKey),
@@ -104,6 +105,7 @@ enum Message {
     Name(String),
     Confirm,
     Slider(f64),
+    HoverSeek(f32),
     Seek,
 }
 
@@ -146,6 +148,7 @@ struct App {
     animate_lyrics: bool,
     expansion: player_desktop::lyrics::Expansion,
     seek: Option<f64>,
+    hover_seek: f32,
     title_start: Instant,
 }
 
@@ -180,6 +183,7 @@ impl App {
             animate_lyrics: false,
             expansion: Default::default(),
             seek: None,
+            hover_seek: 0.,
             title_start: Instant::now(),
         }
     }
@@ -337,6 +341,18 @@ impl App {
                     .map_or_else(Task::none, |choice| self.handle(Message::Choose(choice)))
             }
             Key::Character("f") if mods.command() => self.open_search(),
+            Key::Character("z") if mods == Modifiers::COMMAND => {
+                if self.search == SearchState::Closed {
+                    return self.send(Command::UndoRemove);
+                }
+                operation::is_focused("search").then(|focused| {
+                    if focused {
+                        Task::none()
+                    } else {
+                        Task::done(Message::Send(Command::UndoRemove))
+                    }
+                })
+            }
             Key::Character("a") if mods.command() => {
                 self.library.select_all();
                 Task::none()
@@ -462,7 +478,19 @@ impl App {
                 if self.lyrics && next.line != self.state.line {
                     self.animate_lyrics = true;
                 }
+                let locate = next.locate_request != self.state.locate_request;
                 self.state = next;
+                if locate {
+                    self.focus = None;
+                    self.search = SearchState::Closed;
+                    self.query.clear();
+                    let show = if self.lyrics && self.size.width < BESIDE_MIN_WIDTH {
+                        self.handle(Message::Lyrics)
+                    } else {
+                        Task::none()
+                    };
+                    return show.chain(update.reveal.map_or_else(Task::none, |i| self.reveal(i)));
+                }
                 if self.search == SearchState::Submitted && self.state.query == self.query.trim() {
                     return operation::is_focused("search").map(Message::SearchFocused);
                 }
@@ -491,6 +519,7 @@ impl App {
                     self.focus = None;
                 }
             }
+            Message::HoverSeek(ratio) => self.hover_seek = ratio,
             Message::Slider(value) => {
                 self.focus = None;
                 self.seek = Some(value);
@@ -662,6 +691,11 @@ impl App {
                 return self.follow();
             }
             Message::AnimationFrame(_) => {}
+            Message::FollowLyrics => {
+                self.lyric_scroll.reset(self.state.line);
+                self.animate_lyrics = false;
+                return self.follow();
+            }
             Message::LyricsSeek(i) => {
                 if let Some(line) = self.state.lyrics.get(i) {
                     self.lyric_scroll.reset(Some(i));
