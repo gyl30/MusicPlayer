@@ -64,7 +64,7 @@ fn main() -> anyhow::Result<()> {
                 lyric_scroll: Default::default(),
                 wheel: Default::default(),
                 dialog: None,
-                context: (None, Vec::new()),
+                context: Vec::new(),
                 theme: None,
             }))
         }),
@@ -94,7 +94,7 @@ struct App {
     title_start: f64,
     last_click: Option<(egui::Id, f64)>,
     dialog: Option<library::Dialog>,
-    context: (Option<player_core::PlaylistId>, Entries),
+    context: Entries,
     cover: Option<CoverArt>,
     theme: Option<Theme>,
     lyrics: bool,
@@ -170,7 +170,7 @@ impl eframe::App for App {
         }
         let mut dropped = Vec::new();
         if !egui::Popup::is_any_open(&ctx) {
-            self.context.1.clear();
+            self.context.clear();
             if self.dialog.is_none() {
                 dropped = ctx.input_mut(|i| {
                     std::mem::take(&mut i.raw.dropped_files)

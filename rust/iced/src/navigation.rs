@@ -72,12 +72,6 @@ impl App {
                     )
                     .collect()
             }
-            Popup::Import(folder) => self
-                .state
-                .playlists
-                .iter()
-                .map(|p| (p.name.clone(), Message::ImportTo(p.id, *folder)))
-                .collect(),
             _ => vec![],
         }
     }
@@ -96,7 +90,7 @@ impl App {
         {
             return Some(self.update(Message::Back));
         }
-        if matches!(self.popup, Popup::Menu { .. } | Popup::Import(_)) {
+        if matches!(self.popup, Popup::Menu { .. }) {
             let entries = self.menu_actions();
             let enabled = |&i: &usize| !matches!(&entries[i].1, Message::Choose(c) if !c.enabled());
             if matches!(key, Key::Named(Named::Home | Named::End)) {

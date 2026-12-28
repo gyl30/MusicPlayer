@@ -43,13 +43,13 @@ impl View {
         let command = match choice {
             Choice::Disabled | Choice::Separator | Choice::Submenu(_) => None,
             Choice::Send(c) => Some(c),
-            Choice::Files => rfd::FileDialog::new()
+            Choice::Files(target) => rfd::FileDialog::new()
                 .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
                 .pick_files()
-                .map(|paths| Command::ImportTo(self.library.source(), paths)),
-            Choice::Folder => rfd::FileDialog::new()
+                .map(|paths| Command::ImportTo(target, paths)),
+            Choice::Folder(target) => rfd::FileDialog::new()
                 .pick_folder()
-                .map(|p| Command::ImportTo(self.library.source(), vec![p])),
+                .map(|p| Command::ImportTo(target, vec![p])),
             Choice::Edit(id) => {
                 self.start_edit(id.map_or(Purpose::Create, Purpose::Rename), window, cx);
                 None

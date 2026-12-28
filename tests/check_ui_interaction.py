@@ -462,6 +462,40 @@ def check_tooltips(screen):
         time.sleep(.4)
 
 
+def check_import_target(ui, window, screen, db, files):
+    source = db.execute("SELECT id FROM lists").fetchone()[0]
+    with db:
+        target = db.execute("INSERT INTO lists(name) VALUES('接收')").lastrowid
+    # 等待播放器检测到另一窗口写入的新歌单。
+    time.sleep(2)
+    click(22, 290)
+    click(120, 330)
+    click(437, 246)
+    if ui == "egui":
+        xdo("mousemove", 476, 281)
+        time.sleep(.4)
+        xdo("mousemove", 380, 301)
+        xdo("click", 1)
+    else:
+        xdo("key", "--delay", 150, "Home", "Right", "End", "Return")
+
+    def picker():
+        dialog = gtk_dialog(window, screen)
+        return dialog if dialog and dialog.get_geometry().width > 500 else None
+
+    dialog = wait_for(picker, "未打开文件选择器")
+    xdo("windowfocus", dialog.id, "key", "ctrl+l")
+    xdo("type", str(files[1]))
+    time.sleep(.5)
+    xdo("key", "Return")
+
+    def entries():
+        return db.execute("SELECT list,path FROM entries JOIN tracks ON track=tracks.id ORDER BY list").fetchall()
+
+    wait_for(lambda: len(entries()) == 2, "未完成目标歌单导入")
+    assert entries() == [(source, str(files[0])), (target, str(files[1]))], entries()
+
+
 def check(ui, binary, case):
     root = profile_root()
     removal = case in ("remove", "stale", "switch")
@@ -469,7 +503,8 @@ def check(ui, binary, case):
     if removal or case in ("cleanup", "tooltips"):
         paths = paths[:2]
     screen = display.Display()
-    app = subprocess.Popen([binary, *([] if ui == "qt" else paths)], env=player_env(root / "rust"))
+    initial = paths[:1] if case == "import-target" else paths
+    app = subprocess.Popen([binary, *([] if ui == "qt" else initial)], env=player_env(root / "rust"))
     try:
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
@@ -490,9 +525,12 @@ def check(ui, binary, case):
             check_boundaries(window)
         elif case == "clipboard":
             check_clipboard(window)
-        elif case == "cleanup":
+        elif case in ("cleanup", "import-target"):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
-                check_cleanup(ui, window, screen, db, paths)
+                if case == "cleanup":
+                    check_cleanup(ui, window, screen, db, paths)
+                else:
+                    check_import_target(ui, window, screen, db, paths)
         elif removal:
             database = root / "rust/library.sqlite3"
             with closing(sqlite3.connect(database)) as db:
@@ -540,7 +578,7 @@ def main():
         binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
-        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup"]
+        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup", "import-target"]
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")

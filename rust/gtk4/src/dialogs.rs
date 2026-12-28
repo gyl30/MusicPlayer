@@ -152,18 +152,6 @@ pub fn menu(anchor: &gtk::Widget, player: &Player, library: &Library, menu: Menu
             Choice::Send(Command::Rescan(library.selection())),
         ));
     }
-    let source = match menu {
-        Menu::Context(Some(i)) => library.rows.get(i).and_then(|row| row.list),
-        _ => state.playlist,
-    };
-    let targets = gtk::ComboBoxText::new();
-    if matches!(menu, Menu::Import) && source.is_some() && state.playlists.len() > 1 {
-        for p in state.playlists.iter() {
-            targets.append(Some(&p.id.to_string()), &p.name);
-        }
-        targets.set_active_id(source.map(|v| v.to_string()).as_deref());
-        items.append(&targets);
-    }
     let pages = gtk::Stack::new();
     pages.set_vhomogeneous(false);
     pages.add_named(&items, Some("main"));
@@ -171,8 +159,6 @@ pub fn menu(anchor: &gtk::Widget, player: &Player, library: &Library, menu: Menu
         window: &window,
         popover: &popover,
         player,
-        targets,
-        source,
     };
     commands.populate(&pages, &items, entries);
     let keys = gtk::EventControllerKey::new();
@@ -227,8 +213,6 @@ struct Actions<'a> {
     window: &'a gtk::ApplicationWindow,
     popover: &'a gtk::Popover,
     player: &'a Player,
-    targets: gtk::ComboBoxText,
-    source: Option<PlaylistId>,
 }
 
 impl Actions<'_> {
@@ -289,24 +273,18 @@ impl Actions<'_> {
     fn bind(&self, button: &gtk::Button, choice: Choice) {
         let weak = self.popover.downgrade();
         let win = self.window.downgrade();
-        let targets = self.targets.clone();
         let player = self.player.clone();
-        let source = self.source;
         button.connect_clicked(move |_| {
             let Some(parent) = win.upgrade() else { return };
             if let Some(popover) = weak.upgrade() {
                 popover.popdown();
             }
             let player = player.clone();
-            let source = targets
-                .active_id()
-                .and_then(|id| id.parse().ok())
-                .or(source);
             match choice.clone() {
                 Choice::Submenu(_) | Choice::Separator | Choice::Disabled => unreachable!(),
                 Choice::Send(command) => player.send(command),
-                Choice::Files => pick(&parent, &player, source, false),
-                Choice::Folder => pick(&parent, &player, source, true),
+                Choice::Files(source) => pick(&parent, &player, source, false),
+                Choice::Folder(source) => pick(&parent, &player, source, true),
                 Choice::Edit(id) => {
                     let state = player.snapshot();
                     let old = player_desktop::library::playlist_name(&state, id);

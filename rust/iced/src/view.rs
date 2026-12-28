@@ -349,7 +349,11 @@ impl App {
                 .padding([vertical, horizontal])
         };
         let width = match &self.popup {
-            Popup::Menu { .. } | Popup::Import(_) => {
+            Popup::Menu {
+                anchor: pos,
+                submenu,
+                ..
+            } => {
                 let entries = self.menu_actions();
                 let song_menu = context
                     && matches!(
@@ -397,17 +401,13 @@ impl App {
                         style
                     }));
                 }
-                if let Popup::Menu { anchor: pos, .. } = self.popup {
-                    anchor = Some(pos);
-                    if song_menu {
-                        134.
-                    } else if context && matches!(self.popup, Popup::Menu { submenu: None, .. }) {
-                        168.
-                    } else {
-                        192.
-                    }
+                anchor = Some(*pos);
+                if song_menu {
+                    134.
+                } else if context && submenu.is_none() {
+                    168.
                 } else {
-                    222.
+                    192.
                 }
             }
             Popup::Confirm(name, _) => {

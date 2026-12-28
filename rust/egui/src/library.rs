@@ -275,7 +275,7 @@ impl App {
             if s.playlist.is_none() {
                 entries.push(("新建歌单".into(), Choice::Edit(None)));
             }
-            self.context = (list, entries);
+            self.context = entries;
         }
         let k = Skin::new(s.theme);
         let frame = egui::Frame::new()
@@ -287,13 +287,12 @@ impl App {
             })
             .stroke((1., k.border));
         Popup::context_menu(hit).frame(frame).show(|ui| {
-            let Some(choice) = actions(ui, &self.context.1) else {
+            let Some(choice) = actions(ui, &self.context) else {
                 return;
             };
             match choice {
-                Choice::Files | Choice::Folder => {
-                    self.pick(matches!(choice, Choice::Folder), self.context.0)
-                }
+                Choice::Files(target) => self.pick(false, target),
+                Choice::Folder(target) => self.pick(true, target),
                 Choice::Send(cmd) => {
                     if matches!(cmd, Command::MoveTo { .. } | Command::Group(_)) {
                         self.library.clear();

@@ -309,15 +309,15 @@ impl View {
         match choice {
             Choice::Submenu(_) | Choice::Separator | Choice::Disabled => None,
             Choice::Send(command) => Some(command),
-            Choice::Files | Choice::Folder => {
-                let paths = if matches!(choice, Choice::Files) {
+            Choice::Files(target) | Choice::Folder(target) => {
+                let paths = if matches!(choice, Choice::Files(_)) {
                     rfd::FileDialog::new()
                         .add_filter("音频文件", player_core::AUDIO_EXTENSIONS)
                         .pick_files()?
                 } else {
                     vec![rfd::FileDialog::new().pick_folder()?]
                 };
-                Some(Command::ImportTo(self.library.source(), paths))
+                Some(Command::ImportTo(target, paths))
             }
             Choice::Edit(id) => {
                 self.rename = id;

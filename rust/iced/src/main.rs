@@ -97,7 +97,6 @@ enum Message {
     Cancel,
     Name(String),
     Confirm,
-    ImportTo(PlaylistId, bool),
     Slider(f64),
     Seek,
 }
@@ -108,12 +107,10 @@ enum Popup {
     Closed,
     Menu {
         kind: Menu,
-        source: Option<PlaylistId>,
         anchor: Point,
         entries: Entries,
         submenu: Option<Entries>,
     },
-    Import(bool),
     Name(Option<PlaylistId>, String),
     Confirm(String, Command),
 }
@@ -582,7 +579,6 @@ impl App {
                 }
                 self.popup = Popup::Menu {
                     kind: menu,
-                    source: self.library.source(),
                     anchor: pos,
                     entries,
                     submenu: None,
@@ -594,57 +590,29 @@ impl App {
                     *submenu = None;
                 }
             }
-            Message::Choose(choice) => {
-                let choose_target = matches!(
-                    self.popup,
-                    Popup::Menu {
-                        kind: Menu::Import,
-                        ..
-                    }
-                ) && self.state.playlist.is_some()
-                    && self.state.playlists.len() > 1;
-                match choice {
-                    Choice::Separator | Choice::Disabled => {}
-                    Choice::Submenu(children) => {
-                        if let Popup::Menu { submenu, .. } = &mut self.popup
-                            && !children.is_empty()
-                        {
-                            self.menu_index = children
-                                .iter()
-                                .position(|(_, choice)| choice.enabled())
-                                .map(|i| i + 1);
-                            *submenu = Some(children);
-                        }
-                    }
-                    Choice::Send(cmd) => return self.send(cmd),
-                    Choice::Edit(id) => {
-                        let name = player_desktop::library::playlist_name(&self.state, id);
-                        self.popup = Popup::Name(id, name.into());
-                        return operation::focus("name").chain(operation::select_all("name"));
-                    }
-                    Choice::Confirm(prompt, cmd) => self.popup = Popup::Confirm(prompt, cmd),
-                    Choice::Files | Choice::Folder => {
-                        let folder = matches!(choice, Choice::Folder);
-                        if choose_target {
-                            self.popup = Popup::Import(folder);
-                        } else {
-                            if let Popup::Menu {
-                                kind: Menu::Context(Some(_)),
-                                source: Some(list),
-                                ..
-                            } = self.popup
-                            {
-                                self.player.send(Command::Open(Some(list)));
-                            }
-                            return self.pick(folder);
-                        }
+            Message::Choose(choice) => match choice {
+                Choice::Separator | Choice::Disabled => {}
+                Choice::Submenu(children) => {
+                    if let Popup::Menu { submenu, .. } = &mut self.popup
+                        && !children.is_empty()
+                    {
+                        self.menu_index = children
+                            .iter()
+                            .position(|(_, choice)| choice.enabled())
+                            .map(|i| i + 1);
+                        *submenu = Some(children);
                     }
                 }
-            }
-            Message::ImportTo(id, folder) => {
-                self.player.send(Command::Open(Some(id)));
-                return self.pick(folder);
-            }
+                Choice::Send(cmd) => return self.send(cmd),
+                Choice::Edit(id) => {
+                    let name = player_desktop::library::playlist_name(&self.state, id);
+                    self.popup = Popup::Name(id, name.into());
+                    return operation::focus("name").chain(operation::select_all("name"));
+                }
+                Choice::Confirm(prompt, cmd) => self.popup = Popup::Confirm(prompt, cmd),
+                Choice::Files(target) => return self.pick(false, target),
+                Choice::Folder(target) => return self.pick(true, target),
+            },
             Message::Name(value) => {
                 if let Popup::Name(_, name) = &mut self.popup {
                     *name = value;
@@ -783,7 +751,7 @@ impl App {
             self.player.send(Command::Open(self.library.source()));
         }
     }
-    fn pick(&mut self, folder: bool) -> Task<Message> {
+    fn pick(&mut self, folder: bool, target: Option<PlaylistId>) -> Task<Message> {
         self.popup = Popup::Closed;
         let dialog = rfd::FileDialog::new();
         let files = if folder {
@@ -794,7 +762,7 @@ impl App {
                 .pick_files()
         };
         files.map_or_else(Task::none, |files| {
-            self.send(Command::ImportTo(self.library.source(), files))
+            self.send(Command::ImportTo(target, files))
         })
     }
 }

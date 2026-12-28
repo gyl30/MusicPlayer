@@ -553,8 +553,8 @@ pub enum Choice {
     Disabled,
     Separator,
     Send(Command),
-    Files,
-    Folder,
+    Files(Option<PlaylistId>),
+    Folder(Option<PlaylistId>),
     Edit(Option<PlaylistId>),
     Confirm(String, Command),
 }
@@ -601,13 +601,30 @@ impl Library {
     pub fn menu(&self, state: &Snapshot, menu: Menu) -> Entries {
         use Choice::*;
         use player_core::{Mode, Theme};
-        let files = || vec![("添加文件…".into(), Files), ("添加文件夹…".into(), Folder)];
         let check = |text: &str, active| {
             if active {
                 format!("✓  {text}")
             } else {
                 format!("     {text}")
             }
+        };
+        let files = |list: Option<PlaylistId>| {
+            let action = |pick: fn(Option<PlaylistId>) -> Choice| {
+                if !matches!(menu, Menu::Import) || list.is_none() || state.playlists.len() < 2 {
+                    return pick(list);
+                }
+                Submenu(
+                    state
+                        .playlists
+                        .iter()
+                        .map(|p| (check(&p.name, list == Some(p.id)), pick(Some(p.id))))
+                        .collect(),
+                )
+            };
+            vec![
+                ("添加文件…".into(), action(Files)),
+                ("添加文件夹…".into(), action(Folder)),
+            ]
         };
         let row = match menu {
             Menu::Theme => {
@@ -632,7 +649,7 @@ impl Library {
                 .map(|m| (check(m.label(), state.mode == m), Send(Command::SetMode(m))))
                 .collect();
             }
-            Menu::Import => return files(),
+            Menu::Import => return files(state.playlist),
             Menu::Context(i) => i.and_then(|i| self.rows.get(i)),
         };
         let mut entries = Vec::new();
@@ -688,7 +705,7 @@ impl Library {
             }
             entries.push((String::new(), Separator));
         } else if let Some(id) = row.and_then(|r| r.list) {
-            entries = files();
+            entries = files(Some(id));
             entries.push(("排序歌单".into(), Send(Command::Sort(id))));
             entries.push((String::new(), Separator));
             entries.push(("重命名".into(), Edit(Some(id))));
@@ -1109,6 +1126,40 @@ mod tests {
             assert!(matches!(lib.reorder(1, to, after),
                 Some(Command::MoveTo { from: 1, to: 2, before: at, .. }) if at == before));
         }
+    }
+
+    #[test]
+    fn import_menu_only_asks_for_a_destination_when_needed() {
+        let mut state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        let add = lib.menu(&state, Menu::Import);
+        let Choice::Submenu(files) = &add[0].1 else {
+            panic!("缺少文件导入目标")
+        };
+        assert!(files[0].0.starts_with('✓'));
+        assert!(!files[1].0.starts_with('✓'));
+        assert!(matches!(files[1].1, Choice::Files(Some(2))));
+        let Choice::Submenu(folders) = &add[1].1 else {
+            panic!("缺少文件夹导入目标")
+        };
+        assert!(matches!(folders[1].1, Choice::Folder(Some(2))));
+
+        let header = lib.rows.iter().position(|r| r.list == Some(2)).unwrap();
+        let context = lib.menu(&state, Menu::Context(Some(header)));
+        assert!(matches!(context[0].1, Choice::Files(Some(2))));
+        assert!(matches!(context[1].1, Choice::Folder(Some(2))));
+
+        state.playlist = None;
+        let library = lib.menu(&state, Menu::Import);
+        assert!(matches!(library[0].1, Choice::Files(None)));
+        assert!(matches!(library[1].1, Choice::Folder(None)));
+
+        state.playlist = Some(1);
+        Arc::make_mut(&mut state.playlists).truncate(1);
+        let single = lib.menu(&state, Menu::Import);
+        assert!(matches!(single[0].1, Choice::Files(Some(1))));
+        assert!(matches!(single[1].1, Choice::Folder(Some(1))));
     }
 
     #[test]
