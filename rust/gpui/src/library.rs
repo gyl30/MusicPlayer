@@ -292,7 +292,19 @@ impl View {
                 .text_size(px(13.))
                 .cursor_text()
                 .text_color(if empty { p.muted } else { p.fg })
-                .child(div().flex_1().truncate().child(label))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .when(
+                    self.searching && !empty && !self.state.query.is_empty(),
+                    |d| {
+                        d.child(
+                            div()
+                                .mx(px(6.))
+                                .flex_none()
+                                .text_color(p.muted)
+                                .child(format!("{} 首", self.state.result_count())),
+                        )
+                    },
+                )
                 .when(self.editing, |d| {
                     d.child(
                         canvas(
@@ -494,6 +506,25 @@ impl View {
                                 let current = item.is_current(&s.state);
                                 let colors = p.song(current, s.library.selected(i));
                                 let tone = if header { colors.detail } else { colors.title };
+                                let matched = |text: &str| {
+                                    let label = StyledText::new(text.to_owned());
+                                    if s.state.query.is_empty() || (header && item.list.is_some()) {
+                                        return label;
+                                    }
+                                    let style = HighlightStyle {
+                                        color: Some(p.fg),
+                                        background_color: Some(p.match_background),
+                                        ..Default::default()
+                                    };
+                                    label.with_highlights(
+                                        player_core::match_ranges(
+                                            item.group_name().unwrap_or(text),
+                                            &s.state.query,
+                                        )
+                                        .into_iter()
+                                        .map(|range| (range, style)),
+                                    )
+                                };
                                 let nested = item.list.is_some()
                                     || s.state.grouping != player_core::Grouping::None;
                                 let left = px(if header {
@@ -575,7 +606,7 @@ impl View {
                                                     .when(columns || title_width >= space, |d| {
                                                         d.truncate()
                                                     })
-                                                    .child(item.title().to_owned()),
+                                                    .child(matched(item.title())),
                                             )
                                             .when(!header, |d| {
                                                 let detail =
@@ -587,7 +618,7 @@ impl View {
                                                             .truncate()
                                                             .font_weight(FontWeight::NORMAL)
                                                             .text_color(colors.detail)
-                                                            .child(text.to_owned())
+                                                            .child(matched(text))
                                                     };
                                                 let gap = if columns { 16. } else { 10. };
                                                 let show_artist = artist

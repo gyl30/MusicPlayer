@@ -46,7 +46,7 @@ impl View {
             cx.stop_propagation();
             cx.notify();
         }));
-        panel.children(layout.visible(height, offset).map(|i| {
+        panel = panel.children(layout.visible(height, offset).map(|i| {
             let line = &layout.rows[i];
             let active = self.state.line == Some(i);
             let ms = self.state.lyrics[i].ms;
@@ -94,7 +94,32 @@ impl View {
                     s.player.send(Command::Seek(ms));
                     cx.notify();
                 }))
-        }))
+        }));
+        panel.when(self.lyric_scroll.holding(), |d| {
+            d.child(
+                row()
+                    .id("resume-lyrics")
+                    .block_mouse_except_scroll()
+                    .absolute()
+                    .right(px(12.))
+                    .bottom(px(10.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(p.border)
+                    .px(px(10.))
+                    .h(px(30.))
+                    .bg(p.surface)
+                    .text_color(p.lyric_text)
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(p.row_hover))
+                    .child("回到当前")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.lyric_scroll.reset(s.state.line);
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     pub(super) fn transport_height(p: Palette, width: Pixels) -> f32 {
@@ -168,7 +193,32 @@ impl View {
             Some(SliderDrag::Seek(ms)) => ms,
             _ => state.position_ms,
         };
-        let progress = slider("seek", p, elapsed as f32 / duration.max(1) as f32, cx);
+        let progress = slider("seek", p, elapsed as f32 / duration.max(1) as f32, cx).when_some(
+            self.seek_hover
+                .filter(|_| duration > 0 && self.dragging.is_none() && p.window_hovered),
+            |d, fraction| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right(px(68.))
+                        .top(px(-20.))
+                        .child(
+                            div()
+                                .relative()
+                                .left(relative(fraction))
+                                .w(px(68.))
+                                .rounded_md()
+                                .text_center()
+                                .text_color(p.fg)
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border)
+                                .child(clock((fraction * duration as f32) as u64)),
+                        ),
+                )
+            },
+        );
         let timeline = row()
             .absolute()
             .left(left)
@@ -281,6 +331,22 @@ impl View {
             .overflow_hidden()
             .child(
                 detail("track-title", title)
+                    .when(current.is_some(), |d| {
+                        d.cursor_pointer()
+                            .on_click(cx.listener(|s, e: &ClickEvent, window, cx| {
+                                if e.click_count() != 2 {
+                                    return;
+                                }
+                                if s.lyrics && window.viewport_size().width < px(700.) {
+                                    s.toggle_lyrics(window, cx);
+                                }
+                                if s.searching {
+                                    s.editing = false;
+                                }
+                                window.focus(&s.focus, cx);
+                                s.player.send(Command::LocateCurrent);
+                            }))
+                    })
                     .relative()
                     .left(-offset)
                     .top(px(-1.))

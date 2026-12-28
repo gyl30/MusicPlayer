@@ -189,15 +189,19 @@ pub fn gradient(angle: f32, a: u32, b: u32) -> gpui::Background {
     )
 }
 
+fn slider_position(bounds: Bounds<Pixels>, x: Pixels) -> Option<f32> {
+    (bounds.size.width > px(0.)).then(|| ((x - bounds.left()) / bounds.size.width).clamp(0., 1.))
+}
+
 pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> Stateful<Div> {
     let geometry = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let target = geometry.clone();
     let seek = id == "seek";
     let position = relative(value.clamp(0., 1.));
+    let hover_bounds = geometry.clone();
     let send = move |s: &mut View, x: Pixels, cx: &mut Context<View>| {
         let bounds = target.get();
-        if bounds.size.width > px(0.) {
-            let value = ((x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+        if let Some(value) = slider_position(bounds, x) {
             if seek {
                 if s.state.duration_ms > 0 {
                     s.dragging = Some(SliderDrag::Seek(
@@ -326,8 +330,18 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
                     }
                 }))
         })
+        .when(seek, |d| {
+            d.on_hover(cx.listener(|s, hover: &bool, _, cx| {
+                if !hover && s.seek_hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+        })
         .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
-            if e.pressed_button == Some(MouseButton::Left)
+            if seek && e.pressed_button.is_none() && s.state.duration_ms > 0 {
+                s.seek_hover = slider_position(hover_bounds.get(), e.position.x);
+                cx.notify();
+            } else if e.pressed_button == Some(MouseButton::Left)
                 && matches!(
                     (s.dragging, seek),
                     (Some(SliderDrag::Seek(_)), true) | (Some(SliderDrag::Volume(_)), false)
@@ -339,6 +353,7 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| {
+                s.seek_hover = None;
                 if !seek && s.searching {
                     s.editing = false;
                 }

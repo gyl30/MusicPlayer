@@ -1,6 +1,6 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Label, Tool, Colors, Meter, TitleBar, Marquee, VolumeStep, SongScrollBar } from "widgets.slint";
-export { Colors, VolumeStep }
+import { Label, SearchLabel, Search, Tool, Fragment, Colors, Meter, TitleBar, Marquee, VolumeStep, SongScrollBar } from "widgets.slint";
+export { Colors, Search, Fragment, VolumeStep }
 export struct MenuItem {label: string, enabled: bool, submenu: bool, separator: bool, top: int}
 export struct LyricButton {label: string, icon: string, hint: string}
 
@@ -10,12 +10,12 @@ export struct LyricRow {
 }
 
 export struct Song {
-    title: string, artist: string, album: string, duration: string, hint: string,
+    title: string, group: string, artist: string, album: string, duration: string, hint: string,
     header: bool, striped: bool, expanded: bool, expandable: bool, active: bool, selected: bool
 }
 export enum ListStep { up, down, home, end, page-up, page-down }
 export enum Action {
-    previous, toggle, next, stop, mute, mode, play, seek-line, open, expand, refresh-folders,
+    previous, toggle, next, stop, mute, mode, locate-current, undo-remove, play, seek-line, open, expand, refresh-folders,
     back, forward, select-all, remove, choose, menu-back, submit, submit-search, select, context, import-menu, theme-menu, mode-menu
 }
 
@@ -34,6 +34,7 @@ export component PlayerWindow inherits Window {
     in property <int> fade-ms;
     animate cover-top { duration: root.fade-ms * 1ms; easing: linear; }
     in property <string> song-title;
+    in property <bool> has-current;
     in property <string> artist;
     in property <string> album;
     in property <image> cover;
@@ -47,7 +48,8 @@ export component PlayerWindow inherits Window {
     in property <color> lyric-text;
     in property <color> lyric-background;
     in property <string> hint;
-    in property <bool> filtered;
+    in property <int> result-count;
+    private property <bool> filtered: Search.query != "";
     in property <string> status;
     in property <string> analysis-hint;
     in property <color> row-selection;
@@ -132,6 +134,11 @@ export component PlayerWindow inherits Window {
     function close-edit() {
         if root.editing { root.editing = false; root.name = ""; }
         else { root.searching = false; root.name = ""; root.search(""); }
+        keys.focus();
+    }
+    public function show-current() {
+        if root.searching { root.searching = false; root.name = ""; }
+        if root.lyrics && !root.beside { root.lyrics = false; }
         keys.focus();
     }
     function open-search() {
@@ -221,6 +228,9 @@ export component PlayerWindow inherits Window {
             if event.text == Key.LeftArrow { root.act(event.modifiers.control ? previous : back, 0); return accept; }
             if event.text == Key.RightArrow { root.act(event.modifiers.control ? next : forward, 0); return accept; }
             if !root.editing && event.modifiers.control && event.text == "f" { root.open-search(); return accept; }
+            if !input.has-focus && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "z" {
+                root.act(undo-remove, 0); return accept;
+            }
             if event.modifiers.control && event.text == "a" { root.act(select-all, 0); return accept; }
             if event.text == Key.Return {root.act(play, -1);return accept;}
             return reject;
@@ -260,7 +270,12 @@ export component PlayerWindow inherits Window {
                 x: page.left; y: 14px; width: page.width - self.x - 16px; height: 88px;
                 title := Marquee {
                     x: 0; y: 0; width: parent.width; height: root.compact ? 29px : Colors.classic ? 37px : 42px;
-                    TouchArea { Tooltip { text: @markdown("\{root.song-title}"); } }
+                    TouchArea {
+                        enabled: root.has-current;
+                        mouse-cursor: pointer;
+                        Tooltip { text: @markdown("\{root.song-title}"); }
+                        double-clicked => { root.act(locate-current, 0); }
+                    }
                     title: root.song-title; font: root.compact ? 19px : Colors.classic ? 24px : 27px;
                 }
                 artist := Label {
@@ -278,7 +293,7 @@ export component PlayerWindow inherits Window {
                 x: page.left; width: info.width; y: root.compact ? 84px : Colors.classic ? 97px : 102px;
                 height: 22px;
                 start := Label {
-                    x: 0; y: root.compact ? 20px : 0px; height: 22px; width: self.preferred-width;
+                    x: 0; y: root.compact ? 20px : 0px; height: 22px; width: end.width;
                     color: Colors.muted;
                     text: progress-meter.dragging ? root.preview-time(progress-meter.preview) : root.elapsed;
                 }
@@ -291,6 +306,13 @@ export component PlayerWindow inherits Window {
                     width: root.compact ? parent.width : end.x - self.x - 8px;
                     seek: true; value: root.progress;
                     changed-value(v) => {root.seek(v);}
+                }
+                if progress-meter.hovering && root.duration != "--:--": Rectangle {
+                    y: -20px; width: 68px; height: 22px;
+                    x: clamp(progress-meter.x + progress-meter.preview * progress-meter.width - self.width / 2, 0px, parent.width - self.width);
+                    background: Colors.surface; border-radius: 6px;
+                    border-width: 1px; border-color: Colors.edge;
+                    Label { text: root.preview-time(progress-meter.preview); horizontal-alignment: center; }
                 }
             }
             controls := Rectangle {
@@ -354,8 +376,13 @@ export component PlayerWindow inherits Window {
                 border-color: input.has-focus ? Colors.accent : Colors.edge; border-width: 1px;
                 border-radius: 8px; background: Colors.dark ? #32343a : #eff0f2;
                 if root.name == "": Label { x: 10px; width: parent.width - 20px; text: root.editing ? root.prompt : "搜索歌曲（Esc 关闭）"; color: Colors.muted; }
+                count := Label {
+                    visible: root.searching && root.name != "" && root.filtered;
+                    x: parent.width - 36px - self.width; width: self.visible ? self.preferred-width : 0px;
+                    text: root.result-count + " 首"; color: Colors.muted;
+                }
                 input := TextInput {
-                    x: 10px; width: parent.width - 42px; text <=> root.name; color: Colors.ink;
+                    x: 10px; width: parent.width - 42px - count.width; text <=> root.name; color: Colors.ink;
                     single-line: true; vertical-alignment: center;
                     edited => { if !root.editing {root.search(self.text);} }
                     accepted => {
@@ -408,22 +435,23 @@ export component PlayerWindow inherits Window {
                             x: 2px; width: 18px; height: 18px;
                             source: Colors.icon(Colors.theme,song.expanded ? "chevron-down" : "chevron-right",18);
                         }
-                        track := Label {
+                        track := SearchLabel {
+                            match-source: song.header ? song.group : song.title;
                             y: Colors.classic ? 0px : -1px; height: parent.height - 1px; x: song.header ? 22px : root.playlist || root.grouped ? 34px : 10px;
                             width: body.columns && !song.header ? parent.details - self.x - 16px : min(self.preferred-width, max(0px,parent.width - self.x - 76px));
                             text: song.title; font-size: body.font; font-weight: song.header || song.active ? 700 : 400;
-                            color: song.selected && Colors.classic ? white : song.active ? root.lyric-text : song.header ? Colors.muted : Colors.ink;
+                            tone: song.selected && Colors.classic ? white : song.active ? root.lyric-text : song.header ? Colors.muted : Colors.ink;
                         }
-                        if !song.header && root.show-artist: Label {
+                        if !song.header && root.show-artist: SearchLabel {
                             y: Colors.classic ? 0px : -1px; height: parent.height - 1px; x: body.columns ? parent.details : track.x + track.width + 10px;
                             width: max(0px,body.columns && root.show-album ? (parent.width - self.x - 76px) / 2 - 16px : parent.width - self.x - 76px);
                             visible: self.preferred-width <= self.width || self.width >= body.font * 2;
-                            text: song.artist; font-size: body.font; color: song.selected && Colors.classic ? white : Colors.muted;
+                            text: song.artist; font-size: body.font; tone: song.selected && Colors.classic ? white : Colors.muted;
                         }
-                        if body.columns && !song.header && root.show-album: Label {
+                        if body.columns && !song.header && root.show-album: SearchLabel {
                             y: Colors.classic ? 0px : -1px; height: parent.height - 1px; x: parent.details + (root.show-artist ? (parent.width - parent.details - 76px) / 2 : 0px);
                             width: parent.width - self.x - 76px; text: song.album; font-size: body.font;
-                            color: song.selected && Colors.classic ? white : Colors.muted;
+                            tone: song.selected && Colors.classic ? white : Colors.muted;
                         }
                         if !song.header: Label {
                             y: Colors.classic ? 1px : 0px; height: parent.height - 1px; x: parent.width - 68px; width: 56px; text: song.duration; horizontal-alignment: right;
@@ -515,6 +543,12 @@ export component PlayerWindow inherits Window {
                 }
                 tap := TouchArea {mouse-cursor: pointer; clicked => {keys.focus(); hold.running = false; root.act(seek-line,i);}}
             }
+        }
+        if hold.running && root.has-lyrics: Tool {
+            x: lyrics-list.width - self.width - 12px; y: lyrics-list.y + lyrics-list.height - self.height - 10px;
+            width: 84px; height: 30px; label: "回到当前";
+            background: Colors.surface; border-width: 1px; border-color: Colors.edge;
+            clicked => { keys.focus(); root.resume-follow(); }
         }
         if root.lines.length == 0: Label {
             x: lyrics-list.x; width: lyrics-list.width;

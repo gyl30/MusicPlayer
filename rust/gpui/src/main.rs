@@ -39,6 +39,7 @@ struct View {
     library: Library,
     started: Instant,
     dragging: Option<SliderDrag>,
+    seek_hover: Option<f32>,
     background: Option<Arc<RenderImage>>,
     fade: player_desktop::tint::Fade,
     tint: Option<[u8; 3]>,
@@ -99,6 +100,7 @@ impl View {
             menu_origin: Default::default(),
             library,
             dragging: None,
+            seek_hover: None,
             started: Instant::now(),
             background: None,
             fade: player_desktop::tint::Fade::new(&state),
@@ -126,6 +128,11 @@ impl View {
             || last.playing_list != next.playing_list;
         if let Some(i) = self.library.sync(Some(last), &next).reveal {
             self.songs.scroll_to_item(i, ScrollStrategy::Center);
+        }
+        if last.locate_request != next.locate_request && self.searching {
+            self.editing = false;
+            self.searching = false;
+            self.editor = Editor::new(Purpose::Search, String::new());
         }
         if changed {
             self.started = Instant::now();
@@ -367,6 +374,12 @@ impl View {
             match key {
                 "a" if ctrl => {
                     self.library.select_all();
+                }
+                "z" if ctrl
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt =>
+                {
+                    self.player.send(Command::UndoRemove);
                 }
                 "space" => self.player.send(Command::Toggle),
                 "left" if ctrl => self.player.send(Command::Previous),

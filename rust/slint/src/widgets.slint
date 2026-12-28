@@ -1,4 +1,12 @@
+export struct Fragment { text: string, matched: bool }
+
+export global Search {
+    pure callback fragments(string, string, string) -> [Fragment];
+    in-out property <string> query;
+}
+
 export global Colors {
+    in-out property <color> match-background;
     in-out property <int> theme;
     pure callback icon(int, string, int) -> image;
     out property <bool> dark: theme == 1;
@@ -23,6 +31,37 @@ export component Label inherits Text {
     color: Colors.ink;
     overflow: elide;
     vertical-alignment: center;
+}
+
+export component SearchLabel inherits Label {
+    in property <string> match-source: root.text;
+    in property <color> tone;
+    private property <[Fragment]> parts: root.match-source != "" && Search.query != "" ? Search.fragments(root.text, root.match-source, Search.query) : [];
+    color: parts.length == 0 ? root.tone : transparent;
+    if root.parts.length > 0: Rectangle {
+        clip: true;
+        property <bool> elided: root.preferred-width > root.width;
+        Rectangle {
+            x: 0; width: max(0px, root.width - (parent.elided ? dots.preferred-width : 0px));
+            height: root.font-size * 1.45; clip: true;
+            HorizontalLayout {
+                alignment: start;
+                for part in root.parts: Rectangle {
+                    width: label.preferred-width; border-radius: 2px;
+                    background: part.matched ? Colors.match-background : transparent;
+                    label := Text {
+                        text: part.text; vertical-alignment: center;
+                        font-size: root.font-size; font-weight: root.font-weight;
+                        color: part.matched ? Colors.ink : root.tone;
+                    }
+                }
+            }
+        }
+        dots := Label {
+            x: root.width - self.preferred-width; width: self.preferred-width;
+            visible: parent.elided; text: "…"; font-size: root.font-size; color: root.tone;
+        }
+    }
 }
 
 export component Tool inherits Rectangle {
@@ -130,7 +169,8 @@ export component Meter inherits Rectangle {
     in property <float> value;
     in property <bool> seek;
     out property <bool> dragging: hit.pressed;
-    out property <float> preview;
+    out property <float> preview: fraction;
+    out property <bool> hovering: hit.has-hover && !hit.pressed;
     callback changed-value(float);
     callback preview-volume(float);
     callback adjust(VolumeStep);
@@ -190,10 +230,7 @@ export component Meter inherits Rectangle {
     hit := TouchArea {
         mouse-cursor: pointer;
         moved => {
-            if self.pressed {
-                if root.seek { root.preview = root.fraction; }
-                else { root.preview-volume(root.fraction); }
-            }
+            if self.pressed && !root.seek { root.preview-volume(root.fraction); }
         }
         scroll-event(e) => {
             if root.seek || e.delta-y == 0px {return reject;}
@@ -202,9 +239,8 @@ export component Meter inherits Rectangle {
         }
         pointer-event(e) => {
             if e.button != PointerEventButton.left { return; }
-            if e.kind == PointerEventKind.down {
-                if root.seek { root.preview = root.fraction; }
-                else { keyboard.focus(); root.preview-volume(root.fraction); }
+            if e.kind == PointerEventKind.down && !root.seek {
+                keyboard.focus(); root.preview-volume(root.fraction);
             }
             if e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
         }

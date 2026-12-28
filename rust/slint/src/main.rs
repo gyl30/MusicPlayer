@@ -1,4 +1,4 @@
-slint::slint! { export { PlayerWindow, Song, Colors, Action, MenuItem, LyricButton, LyricRow, ListStep, VolumeStep } from "player.slint"; }
+slint::slint! { export { PlayerWindow, Song, Fragment, Search, Colors, Action, MenuItem, LyricButton, LyricRow, ListStep, VolumeStep } from "player.slint"; }
 mod frame;
 
 use player_core::*;
@@ -22,6 +22,30 @@ struct View {
     search_submitted: bool,
     ctrl: bool,
     shift: bool,
+}
+
+fn fragments(text: &str, source: &str, query: &str) -> ModelRc<Fragment> {
+    let ranges = match_ranges(source, query);
+    if ranges.is_empty() {
+        return ModelRc::default();
+    }
+    let mut parts = Vec::new();
+    let mut push = |text: &str, matched| {
+        if !text.is_empty() {
+            parts.push(Fragment {
+                text: text.into(),
+                matched,
+            });
+        }
+    };
+    let mut start = 0;
+    for range in ranges {
+        push(&text[start..range.start], false);
+        start = range.end;
+        push(&text[range], true);
+    }
+    push(&text[start..], false);
+    ModelRc::new(VecModel::from(parts))
 }
 
 fn png(data: &[u8]) -> Image {
@@ -135,7 +159,16 @@ impl View {
             ui.set_fade_ms(ms);
             ui.set_cover_target(slint::Color::from_rgb_u8(r, g, b));
         }
-        ui.set_filtered(!next.query.is_empty());
+        if last.locate_request != next.locate_request {
+            self.search_submitted = false;
+            ui.invoke_show_current();
+        }
+        if update.rebuilt {
+            ui.global::<Search>().set_query(next.query.as_str().into());
+            if !next.query.is_empty() {
+                ui.set_result_count(next.result_count() as i32);
+            }
+        }
         ui.set_playlist(next.playlist.is_some());
         ui.set_show_artist(next.playlist.is_some() || next.grouping != Grouping::Artist);
         ui.set_show_album(next.playlist.is_some() || next.grouping != Grouping::Album);
@@ -143,6 +176,7 @@ impl View {
         ui.set_line(next.line.map_or(-1, |i| i as i32));
         ui.set_theme(next.theme as i32);
         let track = next.current.as_ref();
+        ui.set_has_current(track.is_some());
         ui.set_song_title(track.map_or("欢迎使用", |t| t.title.as_str()).into());
         ui.set_artist(next.artist_label().into());
         ui.set_album(next.album_label.as_str().into());
@@ -153,6 +187,8 @@ impl View {
         let palette = player_desktop::theme::Palette::new(next.theme, |v| {
             slint::Color::from_argb_encoded(v | 0xff000000)
         });
+        ui.global::<Colors>()
+            .set_match_background(palette.match_background);
         ui.set_row_selection(palette.row_selection);
         ui.set_playing_selection(palette.selected);
         ui.set_lyric_text(palette.lyric_text);
@@ -254,6 +290,7 @@ impl View {
             .enumerate()
             .map(|(i, r)| Song {
                 title: r.title().into(),
+                group: r.group_name().unwrap_or_default().into(),
                 hint: r.tooltip().unwrap_or_default().into(),
                 artist: r.artist().into(),
                 album: r.album().into(),
@@ -394,6 +431,8 @@ impl View {
     ) -> Option<Command> {
         let state = &self.snapshot;
         Some(match action {
+            Action::LocateCurrent => Command::LocateCurrent,
+            Action::UndoRemove => Command::UndoRemove,
             Action::Previous => Command::Previous,
             Action::Next => Command::Next,
             Action::RefreshFolders => Command::RefreshFolders,
@@ -482,6 +521,8 @@ impl View {
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
     let ui = PlayerWindow::new()?;
+    ui.global::<Search>()
+        .on_fragments(|text, source, query| fragments(&text, &source, &query));
     ui.global::<Colors>().on_icon(|theme, name, side| {
         let theme = [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac][theme as usize];
         png(&player_desktop::icon_png(theme, &name, side as u32 * 2))
