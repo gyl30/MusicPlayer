@@ -11,7 +11,7 @@ pub struct Row {
     pub striped: bool,
     pub expanded: bool,
     pub expandable: bool,
-    group: String,
+    group: Option<(TrackId, String)>,
 }
 
 impl Row {
@@ -39,6 +39,7 @@ impl Row {
         self.id()
             .map(Target::Track)
             .or_else(|| self.list.map(|_| Target::Playlist))
+            .or_else(|| self.group.as_ref().map(|(first, _)| Target::Group(*first)))
     }
 
     pub fn title(&self) -> &str {
@@ -102,6 +103,7 @@ impl Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Playlist,
+    Group(TrackId),
     Track(TrackId),
 }
 
@@ -274,9 +276,10 @@ impl Library {
             {
                 let name = grouping.group_name(&tracks[0]);
                 let expanded = !self.collapsed.contains(name);
+                let total = tracks[0].group_total.map_or(tracks.len(), usize::from);
                 self.rows.push(Row {
-                    header: format!("{name} [{}]", tracks.len()),
-                    group: name.into(),
+                    header: format!("{name} [{total}]"),
+                    group: Some((tracks[0].id, name.into())),
                     expanded,
                     expandable: true,
                     ..Default::default()
@@ -306,7 +309,7 @@ impl Library {
                 .filter(|id| self.selected.contains(id))
                 .collect();
             let retained = |target: &Target| match target {
-                Target::Playlist => true,
+                Target::Playlist | Target::Group(_) => true,
                 Target::Track(id) => self.selected.contains(id),
             };
             self.cursor = self.cursor.filter(|c| retained(&c.target));
@@ -341,8 +344,8 @@ impl Library {
             } else {
                 toggle(&mut self.expanded, list)
             }
-        } else {
-            toggle(&mut self.collapsed, row.group.clone())
+        } else if let Some((_, name)) = &row.group {
+            toggle(&mut self.collapsed, name.clone())
         }
         self.rebuild(state);
     }
@@ -367,13 +370,16 @@ impl Library {
                         self.focused_header() == Some(index)
                             || self.anchor == Some(Target::Playlist)
                     }
+                    Some(Target::Group(_)) => self.focused_header() == Some(index),
                     None => false,
                 }
         })
     }
 
     pub fn focused_header(&self) -> Option<usize> {
-        self.cursor.filter(|c| c.target == Target::Playlist)?.index
+        self.cursor
+            .filter(|c| !matches!(c.target, Target::Track(_)))?
+            .index
     }
 
     pub fn select(&mut self, index: usize, ctrl: bool, shift: bool) {
@@ -390,7 +396,7 @@ impl Library {
             target,
             index: Some(index),
         });
-        if !ctrl || target == Target::Playlist {
+        if !ctrl || !matches!(target, Target::Track(_)) {
             self.selected.clear();
         }
         if shift && let Some(start) = self.anchor.and_then(|a| self.visible_index(a)) {
@@ -431,6 +437,7 @@ impl Library {
             let focusable = match row.target() {
                 Some(Target::Track(_)) => true,
                 Some(Target::Playlist) => edge || same_list,
+                Some(Target::Group(_)) => !extend,
                 None => false,
             };
             focusable && (!extend || cursor.is_none() || same_list)
@@ -943,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn library_edges_skip_group_headers_and_hidden_tracks() {
+    fn library_headers_take_focus_but_are_excluded_from_range_selection() {
         let mut state = snapshot();
         state.playlist = None;
         state.grouping = Grouping::Artist;
@@ -954,10 +961,16 @@ mod tests {
         assert_eq!(lib.navigate(ListKey::Home, true), Some(1));
         assert_eq!(lib.selection(), [1, 2, 3]);
         assert!(matches!(lib.play_selected(), Some(Command::Play(1))));
-        lib.toggle(0, &state);
-        assert_eq!(lib.navigate(ListKey::Home, false), None);
-        assert_eq!(lib.navigate(ListKey::End, false), None);
+        assert_eq!(lib.navigate(ListKey::Home, false), Some(0));
+        assert!(lib.selection().is_empty());
         assert!(lib.play_selected().is_none());
+        lib.toggle(lib.focused_header().unwrap(), &state);
+        assert_eq!(lib.rows.len(), 1);
+        assert_eq!(lib.focused_header(), Some(0));
+        assert_eq!(lib.navigate(ListKey::Down, false), None);
+        lib.toggle(lib.focused_header().unwrap(), &state);
+        assert_eq!(lib.navigate(ListKey::Down, false), Some(1));
+        assert_eq!(lib.selection(), [1]);
     }
 
     #[test]

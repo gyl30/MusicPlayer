@@ -46,6 +46,8 @@ pub struct Track {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist_names: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_total: Option<std::num::NonZeroUsize>,
     pub unavailable: bool,
     pub duration_ms: u64,
 }

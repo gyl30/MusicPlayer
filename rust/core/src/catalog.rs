@@ -50,9 +50,20 @@ impl Catalog {
                     entry.push_str(&list.name);
                 }
             }
+            let mut tracks = db.tracks(None, grouping)?;
+            if grouping != Grouping::None {
+                for group in
+                    tracks.chunk_by_mut(|a, b| grouping.group_name(a) == grouping.group_name(b))
+                {
+                    let total = std::num::NonZeroUsize::new(group.len());
+                    for track in group {
+                        track.group_total = total;
+                    }
+                }
+            }
             self.library = Some((
                 grouping,
-                db.tracks(None, grouping)?
+                tracks
                     .into_iter()
                     .map(|mut track| {
                         track.playlist_names = names.remove(&track.id).map(String::into_boxed_str);
@@ -179,6 +190,42 @@ impl SearchIndex {
 mod properties {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn filtered_group_counts_include_hidden_songs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let songs = [
+            ("a", "甲", "一"),
+            ("b", "甲", "二"),
+            ("c", "乙", "二"),
+            ("d", "丙", "二"),
+        ]
+        .map(|(title, artist, album)| Track {
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            path: format!("{title}.wav"),
+            ..Default::default()
+        });
+        db.import(None, &songs)?;
+        let mut catalog = Catalog::default();
+        let mut view = Snapshot {
+            query: "b".into(),
+            ..Default::default()
+        };
+        for (grouping, expected) in [
+            (Grouping::Artist, Some(2)),
+            (Grouping::Album, Some(3)),
+            (Grouping::None, None),
+        ] {
+            view.grouping = grouping;
+            catalog.display(&db, &mut view)?;
+            assert_eq!(view.tracks.len(), 1);
+            assert_eq!(view.tracks[0].group_total.map(usize::from), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn filtered_library_lists_each_membership_once_in_playlist_order() -> Result<()> {

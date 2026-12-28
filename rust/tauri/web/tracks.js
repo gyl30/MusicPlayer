@@ -5,7 +5,7 @@ let tree = [], tracks = [], rows = [], source = null, anchor = null, cursor = nu
 const ids = () => rows.filter(r => r.list === source && r.track && selected.has(r.track.id)).map(r => r.track.id);
 const selectedRow = row => row.list === source && (row.track
   ? selected.has(row.track.id)
-  : row.list !== null && (row === rows[cursor] || row === rows[anchor]));
+  : row === rows[cursor] || row.list !== null && row === rows[anchor]);
 
 const isPlaying = row => row.track && row.track.id === state.current?.id && (row.list === null || row.list === state.playing_list);
 
@@ -35,7 +35,7 @@ function rebuild() {
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(t);
     }
-    for (const [name, songs] of groups) branch(null, name, songs, songs.length, !collapsed.has(name));
+    for (const [name, songs] of groups) branch(null, name, songs, songs[0].group_total, !collapsed.has(name));
   }
   if (!state.query) {
     const songs = source === null ? tracks : tree.find(b => b.id === source)?.tracks ?? [];
@@ -43,8 +43,9 @@ function rebuild() {
     for (const id of selected) if (!visible.has(id)) selected.delete(id);
   }
   const restore = (row, id = row?.track?.id) => {
-    if (!selected.has(id) && !(row && !row.track && row.list === source && source !== null)) return null;
-    const i = rows.findIndex(r => r.list === source && r.track?.id === id);
+    if (!selected.has(id) && !(row && !row.track && row.list === source)) return null;
+    const i = rows.findIndex(r => r.list === source && r.track?.id === id &&
+      (id !== undefined || source !== null || r.name === row.name));
     return i < 0 ? null : i;
   };
   cursor = restore(oldCursor) ?? restore(null, selected.values().next().value);
@@ -448,7 +449,7 @@ document.onkeydown = event => {
     let next = edge || cursor === null ? (backwards ? rows.length - 1 : 0) : cursor + delta;
     const eligible = row => {
       const sameList = cursor !== null && row.list === source;
-      const focusable = row.track || row.list !== null && (edge || sameList);
+      const focusable = row.track || (row.list === null ? !event.shiftKey : edge || sameList);
       return focusable && (!event.shiftKey || cursor === null || sameList);
     };
     if (page) {

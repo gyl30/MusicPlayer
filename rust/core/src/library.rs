@@ -18,6 +18,7 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         id: row.get(0)?,
         path: row.get(1)?,
         playlist_names: None,
+        group_total: None,
         unavailable: false,
         title: row.get(2)?,
         artist: row.get(3)?,
