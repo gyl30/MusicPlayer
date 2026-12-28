@@ -84,6 +84,41 @@ def check_search(window, library):
     wait_for(lambda: capture(window).crop(title) != before.crop(title), "第二次回车未播放选中歌曲")
 
 
+def check_locate(window, db):
+    def songs():
+        return [row[0] for row in db.execute("SELECT track FROM entries ORDER BY position")]
+
+    original = songs()
+    assert len(original) == 18
+    click(22, 290)
+    click(120, 370, 2)
+    time.sleep(.6)
+    xdo("key", "space")
+    click(22, 290)
+    xdo("key", "--delay", 100, "ctrl+f")
+    xdo("type", "sample-17")
+
+    def highlighted():
+        pixels = capture(window).crop((30, 353, 210, 387)).getdata()
+        return sum(r > 240 and 210 < g < 245 and b < 180 for r, g, b in pixels) > 30
+
+    wait_for(highlighted, "未高亮匹配的标题")
+    click(234, 74, 2)
+    wait_for(lambda: not highlighted(), "定位没有清除搜索高亮")
+    time.sleep(.3)
+    xdo("key", "Delete")
+    removed = original[:1] + original[2:]
+    wait_for(lambda: songs() == removed, "定位没有选中正在播放的歌曲")
+    xdo("key", "ctrl+f")
+    xdo("type", "sample-17")
+    wait_for(highlighted, "删除后搜索未生效")
+    xdo("key", "--delay", 100, "ctrl+z", "Escape", "ctrl+shift+z")
+    time.sleep(.25)
+    assert songs() == removed, "文本编辑或其他快捷键不应撤销移除"
+    xdo("key", "ctrl+z")
+    wait_for(lambda: songs() == original, "撤销未恢复原歌单顺序")
+
+
 def check_clipboard(window):
     def clipboard():
         return subprocess.run(["xclip", "-selection", "clipboard", "-o"],
@@ -277,6 +312,30 @@ def check_list(window, ui):
     wait_for(distinct, "深色主题也应区分播放行和选中行")
 
 
+def check_follow(window):
+    click(22, 290)
+    click(120, 370, 2)
+    time.sleep(.7)
+    xdo("key", "space")
+    time.sleep(.4)
+    click(475, 245)
+    wait_for(lambda: capture(window).width == 900, "歌词未展开")
+    time.sleep(.6)
+
+    def body():
+        return capture(window).crop((565, 130, 868, 670))
+
+    centered = body()
+    for manual in (True, False):
+        xdo("mousemove", 710, 340, "click", "--repeat", 4, 5, "mousemove", 1100, 800)
+        wait_for(lambda: body() != centered, "滚轮没有移动歌词")
+        if manual:
+            click(837, 705)
+            wait_for(lambda: body() == centered, "回到当前按钮未恢复歌词", 1.6)
+        else:
+            wait_for(lambda: body() == centered, "手动滚动后没有自动回到当前行")
+
+
 def check_seek(window, database):
     click(22, 290)
     click(120, 370, 2)
@@ -288,6 +347,20 @@ def check_seek(window, database):
         return capture(window).crop((189, 143, 224, 165)).tobytes()
 
     before = elapsed()
+
+    def preview():
+        return capture(window).crop((270, 110, 480, 181))
+
+    idle = preview()
+    xdo("mousemove", 320, 154)
+    wait_for(lambda: preview() != idle, "进度条悬停未显示预览")
+    time.sleep(.3)
+    first = preview()
+    xdo("mousemove", 410, 154)
+    wait_for(lambda: preview() not in (idle, first), "预览未随鼠标移动")
+    assert elapsed() == before, "悬停改变了当前播放时间"
+    xdo("mousemove", 1100, 800)
+    wait_for(lambda: preview() == idle, "移开鼠标后预览未消失")
     xdo("mousemove", 234, 154, "mousedown", 1)
     try:
         xdo("mousemove", 405, 154)
@@ -373,7 +446,7 @@ def check_cleanup(ui, window, screen, db, paths):
         raise AssertionError("歌单清理误删有效曲目")
 
 
-REMOVAL_CASES = ("remove", "menu-remove", "library-remove", "stale", "switch")
+REMOVAL_CASES = ("remove", "menu-remove", "library-remove", "library-undo", "stale", "switch")
 
 
 def check_remove(ui, window, screen, db, case):
@@ -397,7 +470,7 @@ def check_remove(ui, window, screen, db, case):
 
     # 等待另一窗口写入的歌单可见，避免自动刷新打断正在打开的菜单。
     wait_for(backup_visible, "备份歌单尚未显示")
-    if case == "library-remove":
+    if case in ("library-remove", "library-undo"):
         click(45, 246)
         click(120, 290)
         xdo("key", "Delete")
@@ -415,6 +488,9 @@ def check_remove(ui, window, screen, db, case):
         else:
             confirm_remove(ui, window, screen)
         wait_for(lambda: songs(source) == songs(backup) == original[1:], "确认后未同步移除歌单引用")
+        if case == "library-undo":
+            xdo("windowfocus", window.id, "key", "ctrl+z")
+            wait_for(lambda: songs(source) == songs(backup) == original, "撤销没有还原全部歌单引用")
         return
 
     click(22, 290)
@@ -555,7 +631,10 @@ def check(ui, binary, case):
     root = profile_root()
     removal = case in REMOVAL_CASES
     paths = [] if case in ("notice", "names") else samples(root)
-    if removal or case in ("cleanup", "tooltips"):
+    if case == "follow":
+        paths[1].with_suffix(".lrc").write_text(
+            "\n".join(f"[00:{i:02}.00]滚动测试第 {i} 行" for i in range(30)), encoding="utf-8")
+    if removal or case in ("cleanup", "tooltips", "follow"):
         paths = paths[:2]
     screen = display.Display()
     initial = paths[:1] if case == "import-target" else paths
@@ -572,6 +651,11 @@ def check(ui, binary, case):
             check_tooltips(screen)
         elif case in ("search-playlist", "search-library"):
             check_search(window, case == "search-library")
+        elif case == "locate":
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                check_locate(window, db)
+        elif case == "follow":
+            check_follow(window)
         elif case == "seek":
             check_seek(window, root / "rust/library.sqlite3")
         elif case == "pages":
@@ -605,6 +689,10 @@ def check(ui, binary, case):
             expected = paths[{"boundaries": -1, "pages": 5}.get(case, 9)]
             if current != (str(expected),):
                 raise AssertionError(f"应播放 {expected.stem}，实际曲目为 {current}")
+        if case == "follow":
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+                assert saved["position_ms"] < 3000, "回到当前时误点了下层歌词"
         if case == "seek":
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
@@ -616,7 +704,9 @@ def check(ui, binary, case):
                 lists = db.execute("SELECT count(*) FROM entries GROUP BY list ORDER BY list").fetchall()
             if not all(path.is_file() for path in paths):
                 raise AssertionError("移除歌曲不应删除磁盘文件")
-            if case == "library-remove":
+            if case == "library-undo":
+                expected = (2, [(2,), (2,)])
+            elif case == "library-remove":
                 expected = (1, [(1,), (1,)])
             elif case in ("remove", "menu-remove"):
                 expected = (2, [(1,), (2,)])
@@ -643,7 +733,7 @@ def main():
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"]
         if ui != "qt":
-            cases.extend(["notice", *REMOVAL_CASES, "seek", "cleanup", "import-target"])
+            cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "seek", "cleanup", "import-target"])
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")
