@@ -246,7 +246,9 @@ proptest! {
         prop_assert_eq!(original.len(), n);
         let mut bad = original.clone();
         bad.insert(fail_at % (n + 1), -1);
-        prop_assert!(db.transfer(Some(from), to, bad, None).is_err());
+        prop_assert!(db.append(to, bad.clone()).is_err());
+        prop_assert!(ids(&db, to).is_empty());
+        prop_assert!(db.move_tracks(from, to, bad, None).is_err());
         drop(db);
         let db = Library::open(dir.path()).unwrap();
         prop_assert_eq!(ids(&db, from), original);
@@ -292,6 +294,48 @@ proptest! {
 }
 
 #[test]
+fn duplicate_addition_in_library_reports_no_change_but_playlist_copy_selects_target() -> Result<()>
+{
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let first = db.playlists()?[0].id;
+    let second = db.create("接收")?;
+    let tracks = ["1.wav", "2.wav"].map(|path| Track {
+        path: path.into(),
+        ..Default::default()
+    });
+    db.import(Some(first), &tracks)?;
+    let ids: Vec<_> = db
+        .tracks(Some(first), Grouping::None)?
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let mut engine = Engine::new(db, "copy".into())?;
+    let mut audio = Output::default();
+    engine.apply(Command::Open(None), &mut audio)?;
+    engine.apply(Command::AddTo(second, vec![ids[1]]), &mut audio)?;
+    engine.apply(Command::AddTo(second, ids.clone()), &mut audio)?;
+    assert!(engine.state.status.is_empty());
+    engine.apply(Command::AddTo(second, ids.clone()), &mut audio)?;
+    assert_eq!(engine.state.status, "所选歌曲都已在该歌单中。");
+    assert!(engine.state.transfer.is_none());
+    engine.apply(Command::Open(Some(first)), &mut audio)?;
+    let old = engine.state.clone();
+    engine.apply(Command::AddTo(second, ids.clone()), &mut audio)?;
+    let transfer = engine.state.new_transfer(&old).unwrap();
+    assert_eq!(transfer.destination, second);
+    assert_eq!(transfer.ids, ids);
+    let order: Vec<_> = engine
+        .db
+        .tracks(Some(second), Grouping::None)?
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(order, [ids[1], ids[0]]);
+    Ok(())
+}
+
+#[test]
 fn restored_song_follows_remaining_membership_or_stops() -> Result<()> {
     let dir = tempdir()?;
     let mut db = Library::open(dir.path())?;
@@ -306,7 +350,7 @@ fn restored_song_follows_remaining_membership_or_stops() -> Result<()> {
         }],
     )?;
     let id = db.tracks(None, Grouping::None)?[0].id;
-    db.transfer(None, second, vec![id], None)?;
+    db.append(second, vec![id])?;
     let session = Session {
         current: Some(id),
         queue: Some(first),

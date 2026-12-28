@@ -250,7 +250,7 @@ impl App {
         });
     }
 
-    fn choose(&mut self, choice: Choice, s: &Snapshot) {
+    pub(super) fn choose(&mut self, choice: Choice, s: &Snapshot) {
         match choice {
             Choice::Files(target) => self.pick(false, target),
             Choice::Folder(target) => self.pick(true, target),

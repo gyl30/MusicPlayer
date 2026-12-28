@@ -1,6 +1,6 @@
 use super::gtk;
 use gtk::{ResponseType, gio, glib, prelude::*};
-use player_core::{Command, Player, PlaylistId, TrackId};
+use player_core::{Command, Player, PlaylistId};
 use player_desktop::library::{Choice, Entries, Library, Menu};
 
 fn pick(
@@ -102,20 +102,6 @@ pub(super) fn ask(
         d.close();
     });
     dialog.present();
-}
-
-pub fn remove(
-    parent: &gtk::ApplicationWindow,
-    player: Player,
-    (source, ids): (Option<PlaylistId>, Vec<TrackId>),
-) {
-    if ids.is_empty() {
-        return;
-    }
-    let title = player_desktop::library::removal_prompt(source, ids.len());
-    ask(parent, &title, None, "移除", move |_| {
-        player.send(Command::Remove(source, ids.clone()))
-    });
 }
 
 pub fn menu(anchor: &gtk::Widget, player: &Player, library: &Library, menu: Menu, x: f64, y: f64) {
@@ -273,40 +259,43 @@ impl Actions<'_> {
             if let Some(popover) = weak.upgrade() {
                 popover.popdown();
             }
-            let player = player.clone();
-            match choice.clone() {
-                Choice::Submenu(_) | Choice::Separator | Choice::Disabled => unreachable!(),
-                Choice::Send(command) => player.send(command),
-                Choice::Files(source) => pick(&parent, &player, source, false),
-                Choice::Folder(source) => pick(&parent, &player, source, true),
-                Choice::Edit(id) => {
-                    let state = player.snapshot();
-                    let old = player_desktop::library::playlist_name(&state, id);
-                    ask(
-                        &parent,
-                        if id.is_some() {
-                            "重命名歌单"
-                        } else {
-                            "新建歌单"
-                        },
-                        Some(old),
-                        "确定",
-                        move |name| {
-                            player.send(match id {
-                                Some(id) => Command::Rename(id, name),
-                                None => Command::Create(name),
-                            })
-                        },
-                    );
-                }
-                Choice::Confirm(question, command) => ask(
-                    &parent,
-                    &question,
-                    None,
-                    player_desktop::library::confirmation_action(&command).unwrap_or("确定"),
-                    move |_| player.send(command.clone()),
-                ),
-            }
+            apply(&parent, player.clone(), choice.clone());
         });
+    }
+}
+
+pub fn apply(parent: &gtk::ApplicationWindow, player: Player, choice: Choice) {
+    match choice {
+        Choice::Submenu(_) | Choice::Separator | Choice::Disabled => unreachable!(),
+        Choice::Send(command) => player.send(command),
+        Choice::Files(source) => pick(parent, &player, source, false),
+        Choice::Folder(source) => pick(parent, &player, source, true),
+        Choice::Edit(id) => {
+            let state = player.snapshot();
+            let old = player_desktop::library::playlist_name(&state, id);
+            ask(
+                parent,
+                if id.is_some() {
+                    "重命名歌单"
+                } else {
+                    "新建歌单"
+                },
+                Some(old),
+                "确定",
+                move |name| {
+                    player.send(match id {
+                        Some(id) => Command::Rename(id, name),
+                        None => Command::Create(name),
+                    })
+                },
+            );
+        }
+        Choice::Confirm(question, command) => ask(
+            parent,
+            &question,
+            None,
+            player_desktop::library::confirmation_action(&command).unwrap_or("确定"),
+            move |_| player.send(command.clone()),
+        ),
     }
 }

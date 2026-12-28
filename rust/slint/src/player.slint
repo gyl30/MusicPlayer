@@ -200,6 +200,10 @@ export component PlayerWindow inherits Window {
                 return accept;
             }
             if !root.lyrics || root.beside {
+                if event.text == Key.Delete && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+                    root.popup(remove, 0, 36px, 272px);
+                    return accept;
+                }
                 if event.text == Key.PageUp || event.text == Key.PageDown {
                     root.reveal(root.navigate(event.text == Key.PageUp ? ListStep.page-up : ListStep.page-down, event.modifiers.shift));
                     return accept;
@@ -219,7 +223,6 @@ export component PlayerWindow inherits Window {
             if !root.editing && event.modifiers.control && event.text == "f" { root.open-search(); return accept; }
             if event.modifiers.control && event.text == "a" { root.act(select-all, 0); return accept; }
             if event.text == Key.Return {root.act(play, -1);return accept;}
-            if event.text == Key.Delete {root.popup(remove, 0, 36px, 272px);return accept;}
             return reject;
         }
 

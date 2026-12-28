@@ -801,9 +801,16 @@ impl Engine {
                 self.reload(audio)?;
             }
             AddTo(to, ids) => {
-                let transfer = self.db.transfer(None, to, ids, None)?;
+                if ids.is_empty() {
+                    return Ok(());
+                }
+                let (transfer, added) = self.db.append(to, ids)?;
                 s.transfer = s.playlist.map(|_| Arc::new(transfer));
-                self.refresh_tracks_and_order()?;
+                if added > 0 {
+                    self.refresh_tracks_and_order()?;
+                } else if s.playlist.is_none() {
+                    self.set_status("所选歌曲都已在该歌单中。".into());
+                }
             }
             MoveTo {
                 from,
@@ -813,7 +820,7 @@ impl Engine {
             } => {
                 let moving_current = Some(from) == s.playing_list
                     && s.current.as_ref().is_some_and(|t| ids.contains(&t.id));
-                let transfer = self.db.transfer(Some(from), to, ids, before)?;
+                let transfer = self.db.move_tracks(from, to, ids, before)?;
                 s.transfer = Some(Arc::new(transfer));
                 self.refresh_tracks_and_order()?;
                 if moving_current {

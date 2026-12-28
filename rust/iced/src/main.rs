@@ -321,16 +321,12 @@ impl App {
                     .play_selected()
                     .map_or_else(Task::none, |cmd| self.send(cmd))
             }
-            Key::Named(Named::Delete) => {
-                let ids = self.library.selection();
-                if ids.is_empty() {
-                    return Task::none();
-                }
-                self.popup = Popup::Confirm(
-                    player_desktop::library::removal_prompt(self.library.source(), ids.len()),
-                    Command::Remove(self.library.source(), ids),
-                );
-                Task::none()
+            Key::Named(Named::Delete)
+                if mods.is_empty() && (!self.lyrics || self.size.width >= BESIDE_MIN_WIDTH) =>
+            {
+                self.library
+                    .remove_selected(&self.state)
+                    .map_or_else(Task::none, |choice| self.handle(Message::Choose(choice)))
             }
             Key::Character("f") if mods.command() => self.open_search(),
             Key::Character("a") if mods.command() => {

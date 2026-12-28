@@ -15,6 +15,9 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 pub(crate) struct Library(Connection);
 
+const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(position),-1)+1
+    FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING";
+
 fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
         id: row.get(0)?,
@@ -276,10 +279,7 @@ impl Library {
                  ON CONFLICT(path) DO UPDATE SET title=excluded.title,artist=excluded.artist,
                  album=excluded.album,duration=excluded.duration WHERE excluded.duration >= 0 RETURNING id",
             )?;
-            let mut append = tx.prepare(
-                "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(position),-1)+1
-                 FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING",
-            )?;
+            let mut append = tx.prepare(APPEND_TRACK)?;
             for t in tracks {
                 // 负数表示等待重试，不能用零时长的占位项覆盖已读取的标签。
                 let duration = if t.unavailable {
@@ -357,9 +357,31 @@ impl Library {
         Ok(tx.commit()?)
     }
 
-    pub fn transfer(
+    /// 按选择顺序追加，返回去重后的选区和实际新增数。重复项保留原位置。
+    pub fn append(&mut self, to: PlaylistId, mut ids: Vec<TrackId>) -> Result<(Transfer, usize)> {
+        let tx = self.0.transaction()?;
+        let mut seen = HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        let mut added = 0;
+        {
+            let mut append = tx.prepare(APPEND_TRACK)?;
+            for &id in &ids {
+                added += append.execute([to, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok((
+            Transfer {
+                destination: to,
+                ids,
+            },
+            added,
+        ))
+    }
+
+    pub fn move_tracks(
         &mut self,
-        from: Option<PlaylistId>,
+        from: PlaylistId,
         to: PlaylistId,
         ids: Vec<TrackId>,
         before: Option<TrackId>,
@@ -377,7 +399,7 @@ impl Library {
             destination: to,
             ids: unique,
         };
-        if from == Some(to) {
+        if from == to {
             if before.is_some_and(|id| seen.contains(&id)) {
                 return Ok(transfer);
             }
@@ -391,7 +413,7 @@ impl Library {
             None => order.len(),
         };
         let present: HashSet<_> = order.iter().copied().collect();
-        if let Some(from) = from {
+        {
             let mut remove = tx.prepare("DELETE FROM entries WHERE list=? AND track=?")?;
             for &id in &transfer.ids {
                 ensure!(remove.execute([from, id])? == 1, "歌曲已不在源歌单");
@@ -535,22 +557,29 @@ mod properties {
             for (&id, already_present) in moved.iter().zip(overlap) {
                 if already_present { existing.push(id); } else { added.push(id); }
             }
-            db.transfer(None, to, existing.clone(), None).unwrap();
+            let (_, count) = db.append(to, existing.clone()).unwrap();
+            prop_assert_eq!(count, existing.len());
+            let changes = db.0.total_changes();
+            let (selection, repeated) = db.append(to, existing.repeat(2)).unwrap();
+            prop_assert_eq!(repeated, 0);
+            prop_assert_eq!(db.0.total_changes(), changes);
+            prop_assert_eq!(selection.ids, existing.as_slice());
 
             let stale = db.create("刚被另一窗口删除").unwrap();
             let mut other = Library::open(dir.path()).unwrap();
             other.delete(stale).unwrap();
-            prop_assert!(db.transfer(Some(from), stale, moved.to_vec(), None).is_err());
+            prop_assert!(db.move_tracks(from, stale, moved.to_vec(), None).is_err());
             prop_assert_eq!(ids(&db, from), original.as_slice());
 
             other.remove(Some(to), &[anchor]).unwrap();
-            prop_assert!(db.transfer(Some(from), to, moved.to_vec(), Some(anchor)).is_err());
+            prop_assert!(db.move_tracks(from, to, moved.to_vec(), Some(anchor)).is_err());
             prop_assert_eq!(ids(&db, from), original.as_slice());
             prop_assert_eq!(ids(&db, to), &existing[1..]);
-            other.transfer(None, to, vec![anchor], existing.get(1).copied()).unwrap();
+            other.append(to, vec![anchor]).unwrap();
+            other.move_tracks(to, to, vec![anchor], existing.get(1).copied()).unwrap();
             drop(other);
 
-            db.transfer(Some(from), to, moved.repeat(2), Some(anchor)).unwrap();
+            db.move_tracks(from, to, moved.repeat(2), Some(anchor)).unwrap();
             drop(db);
             let db = Library::open(dir.path()).unwrap();
             added.extend(existing);

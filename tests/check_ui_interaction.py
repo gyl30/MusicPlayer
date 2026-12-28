@@ -373,35 +373,89 @@ def check_cleanup(ui, window, screen, db, paths):
         raise AssertionError("歌单清理误删有效曲目")
 
 
+REMOVAL_CASES = ("remove", "menu-remove", "library-remove", "stale", "switch")
+
+
 def check_remove(ui, window, screen, db, case):
-    stale = case != "remove"
     wait_for(lambda: db.execute("SELECT count(*) FROM entries").fetchone()[0] == 2,
              "临时歌单未就绪")
     db.execute("PRAGMA foreign_keys=ON")
     source = db.execute("SELECT id FROM lists").fetchone()[0]
-    click(22, 290)
-    click(120, 330)
-    if case != "switch":
-        xdo("key", "Delete")
+
+    def songs(playlist):
+        return [row[0] for row in db.execute(
+            "SELECT track FROM entries WHERE list=? ORDER BY position", (playlist,))]
+
+    original = songs(source)
     with db:
         backup = db.execute("INSERT INTO lists(name) VALUES('备份')").lastrowid
         db.execute("INSERT INTO entries SELECT ?,track,position FROM entries WHERE list=?",
                    (backup, source))
-        if stale:
-            db.execute("DELETE FROM lists WHERE id=?", (source,))
-    if stale:
+    def backup_visible():
+        pixels = capture(window).crop((42, 318, 205, 343)).getdata()
+        return sum(max(pixel) < 165 for pixel in pixels) > 25
+
+    # 等待另一窗口写入的歌单可见，避免自动刷新打断正在打开的菜单。
+    wait_for(backup_visible, "备份歌单尚未显示")
+    if case == "library-remove":
+        click(45, 246)
+        click(120, 290)
+        xdo("key", "Delete")
+        time.sleep(.4)
+        if ui == "gtk4":
+            dialog = wait_for(lambda: gtk_dialog(window, screen), "未显示音乐库移除确认框")
+            xdo("windowfocus", dialog.id)
+        xdo("key", "Escape")
+        time.sleep(.3)
+        assert songs(source) == songs(backup) == original
+        xdo("windowfocus", window.id, "key", "Delete")
+        time.sleep(.4)
+        if ui == "iced":
+            click(151, 384)
+        else:
+            confirm_remove(ui, window, screen)
+        wait_for(lambda: songs(source) == songs(backup) == original[1:], "确认后未同步移除歌单引用")
+        return
+
+    click(22, 290)
+    click(120, 330)
+    if case == "remove":
+        xdo("key", "shift+Delete")
+        time.sleep(.3)
+        assert songs(source) == original
+        xdo("key", "Delete")
+    if case in ("menu-remove", "stale"):
+        xdo("mousemove", 124, 330, "click", 3, "mousemove", 1190, 805)
+        time.sleep(.3)
+        # 菜单仍打开时，另一窗口可能已经删掉了源歌单。
+        if case == "stale":
+            with db:
+                db.execute("DELETE FROM lists WHERE id=?", (source,))
+        if ui == "egui":
+            click(176, 465)
+        else:
+            xdo("key", "--delay", 100, "End", "Return")
+    if case in ("remove", "menu-remove"):
+        wait_for(lambda: songs(source) == original[1:], "未直接从源歌单移除首曲")
+    else:
+        if case == "switch":
+            with db:
+                db.execute("DELETE FROM lists WHERE id=?", (source,))
+
         def switched_to_library():
             row = db.execute("SELECT state FROM sessions").fetchone()
             return row and json.loads(row[0])["playlist"] is None
 
         wait_for(switched_to_library, "播放器尚未从已删除的歌单切到音乐库", 9)
-    if case == "switch":
-        xdo("key", "Delete")
-        time.sleep(.5)
-        if gtk_dialog(window, screen):
-            raise AssertionError("歌单选区被带到了音乐库")
-    else:
-        confirm_remove(ui, window, screen)
+        if case == "switch":
+            time.sleep(.3)
+            before = capture(window).crop((120, 300, 420, 430))
+            xdo("key", "Delete")
+            time.sleep(.5)
+            after = capture(window).crop((120, 300, 420, 430))
+            if gtk_dialog(window, screen) or ImageChops.difference(before, after).getbbox():
+                raise AssertionError("歌单选区被带到了音乐库")
+    assert songs(backup) == original
 
 
 def check_names(ui, window, screen, root):
@@ -499,7 +553,7 @@ def check_import_target(ui, window, screen, db, files):
 
 def check(ui, binary, case):
     root = profile_root()
-    removal = case in ("remove", "stale", "switch")
+    removal = case in REMOVAL_CASES
     paths = [] if case in ("notice", "names") else samples(root)
     if removal or case in ("cleanup", "tooltips"):
         paths = paths[:2]
@@ -560,7 +614,15 @@ def check(ui, binary, case):
             with closing(sqlite3.connect(database)) as db:
                 count = db.execute("SELECT count(*) FROM tracks").fetchone()[0]
                 lists = db.execute("SELECT count(*) FROM entries GROUP BY list ORDER BY list").fetchall()
-            if count != 2 or lists != ([(1,), (2,)] if case == "remove" else [(2,)]):
+            if not all(path.is_file() for path in paths):
+                raise AssertionError("移除歌曲不应删除磁盘文件")
+            if case == "library-remove":
+                expected = (1, [(1,), (1,)])
+            elif case in ("remove", "menu-remove"):
+                expected = (2, [(1,), (2,)])
+            else:
+                expected = (2, [(2,)])
+            if (count, lists) != expected:
                 raise AssertionError(f"移除操作改变了错误的目标，曲库 {count} 首，各歌单 {lists}")
         print(ui, case, "通过", flush=True)
     finally:
@@ -579,12 +641,12 @@ def main():
         binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
         if not binary:
             parser.error("Qt 需要 --qt 指定可执行文件")
-        cases = ["list"] if ui == "qt" else ["list", "notice", "remove", "stale", "seek", "cleanup", "import-target"]
+        cases = ["list"]
+        if ui != "qt":
+            cases.extend(["notice", *REMOVAL_CASES, "seek", "cleanup", "import-target"])
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")
-        if ui == "gtk4":
-            cases.append("switch")
         for case in cases:
             run_isolated(__file__, ui, binary.resolve(strict=True), case)
 

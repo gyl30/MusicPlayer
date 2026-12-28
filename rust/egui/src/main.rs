@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Frame, Key, Modifiers, Sense, Ui, UiBuilder, ve
 use player_core::{Command, Player, Snapshot, Theme};
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Entries, Library, ListKey, SearchState, removal_prompt},
+    library::{Entries, Library, ListKey, SearchState},
     tint::{Fade, cover_gradient},
 };
 use skin::{Skin, area, label};
@@ -341,6 +341,22 @@ impl App {
                         return;
                     }
                 }
+                // consume_key 会忽略额外的 Shift 和 Alt，移除歌曲只接受单独的 Delete。
+                if i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::Delete,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                            ..
+                        }
+                    )
+                }) && let Some(choice) = self.library.remove_selected(s)
+                {
+                    self.choose(choice, s);
+                    return;
+                }
                 if i.key_pressed(Key::Enter)
                     && let Some(index) = self.library.focused_header()
                 {
@@ -364,14 +380,6 @@ impl App {
                 cmd
             } else if i.consume_key(Modifiers::COMMAND, Key::A) {
                 self.library.select_all();
-                return;
-            } else if i.key_pressed(Key::Delete) && !self.library.selection().is_empty() {
-                let source = self.library.source();
-                let ids = self.library.selection();
-                self.dialog = Some(library::Dialog::Confirm(
-                    removal_prompt(source, ids.len()),
-                    Command::Remove(source, ids),
-                ));
                 return;
             } else {
                 return;

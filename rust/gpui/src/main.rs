@@ -384,20 +384,9 @@ impl View {
                         self.player.send(c)
                     }
                 }
-                "delete" => {
-                    let ids = self.library.selection();
-                    if !ids.is_empty() {
-                        self.apply(
-                            Choice::Confirm(
-                                player_desktop::library::removal_prompt(
-                                    self.library.source(),
-                                    ids.len(),
-                                ),
-                                Command::Remove(self.library.source(), ids),
-                            ),
-                            window,
-                            cx,
-                        )
+                "delete" if list_visible && !event.keystroke.modifiers.modified() => {
+                    if let Some(choice) = self.library.remove_selected(&self.state) {
+                        self.apply(choice, window, cx);
                     }
                 }
                 "escape" if self.searching => self.finish_edit(false),

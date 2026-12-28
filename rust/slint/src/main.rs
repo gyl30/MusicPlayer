@@ -443,22 +443,7 @@ impl View {
                     Command::Create(name)
                 }
             }
-            Action::Remove => {
-                let ids = self.library.selection();
-                if !ids.is_empty() {
-                    self.menu(
-                        ui,
-                        vec![(
-                            player_desktop::library::removal_prompt(
-                                self.library.source(),
-                                ids.len(),
-                            ),
-                            Choice::Send(Command::Remove(self.library.source(), ids)),
-                        )],
-                    );
-                }
-                return None;
-            }
+            Action::Remove => return self.apply(ui, self.library.remove_selected(&self.snapshot)?),
             Action::MenuBack => {
                 let parent = std::mem::take(&mut self.parent);
                 self.show_menu(ui, parent);

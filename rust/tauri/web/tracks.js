@@ -321,10 +321,10 @@ function imports(listId) {
   });
 }
 function remove(from = source, selection = ids()) {
-  if (!selection.length) return;
-  const question = from === null ? `从音乐库移除所选的 ${selection.length} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。` :
-    `从歌单移除 ${selection.length} 首歌曲？`;
-  ask(question, null, () => send({ Remove: [from, selection] }), "移除");
+  if (state.review || !selection.length) return;
+  const apply = () => send({ Remove: [from, selection] });
+  if (from !== null) return apply();
+  ask(`从音乐库移除所选的 ${selection.length} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。`, null, apply, "移除");
 }
 function libraryTools(selection = []) {
   const items = [["响度均衡", options({ Off: "关闭", Track: "单曲均衡", Album: "专辑均衡" }, state.normalization, "Normalize")]];
@@ -498,7 +498,9 @@ document.onkeydown = event => {
     if (submittedSearch === state.query) focusFirstMatch();
   } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
-  else if (event.key === "Delete") remove();
+  else if (event.key === "Delete" && !ctrl && !event.shiftKey && !event.altKey) {
+    if (lyrics.hidden || innerWidth >= 700) remove();
+  }
   else if (["ArrowDown", "ArrowUp", "Home", "End", "PageUp", "PageDown"].includes(event.key) && rows.length) {
     if (!lyrics.hidden && innerWidth < 700) return;
     const edge = event.key === "Home" || event.key === "End";

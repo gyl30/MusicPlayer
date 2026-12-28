@@ -485,7 +485,14 @@ fn install_input(
                 Key::Left => player.send(Command::Seek(
                     player.snapshot().position_ms.saturating_sub(5000),
                 )),
-                Key::Delete => dialogs::remove(&window, player.clone(), tracks.selected_tracks()),
+                Key::Delete
+                    if (modifiers & gtk::accelerator_get_default_mod_mask()).is_empty()
+                        && (!lyrics_toggle.is_active() || window.width() >= 700) =>
+                {
+                    if let Some(choice) = tracks.remove_selected() {
+                        dialogs::apply(&window, player.clone(), choice);
+                    }
+                }
                 _ => return glib::Propagation::Proceed,
             }
         }

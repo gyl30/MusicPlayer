@@ -82,6 +82,10 @@ def check_analysis(ui, window, screen, env, files):
         else:
             xdo("key", "--delay", 140, "End", "Return")
         time.sleep(1)
+        # 复核中的 Delete 不应移除曲目，也不应弹出遮挡后续合并操作的确认框。
+        click(125, 331)
+        xdo("key", "Delete")
+        time.sleep(.3)
         xdo("mousemove", 125, 331, "click", 3)
         time.sleep(.4)
         if ui == "tauri":

@@ -493,6 +493,14 @@ impl Library {
             .collect()
     }
 
+    pub fn remove_selected(&self, state: &Snapshot) -> Option<Choice> {
+        if state.review || self.source.is_some() != state.playlist.is_some() {
+            return None;
+        }
+        let ids = self.selection();
+        (!ids.is_empty()).then(|| Choice::remove(self.source, ids))
+    }
+
     pub fn reorder(&self, from: usize, to: usize, after: bool) -> Option<Command> {
         let source = self.rows.get(from)?;
         let target = self.rows.get(to)?;
@@ -538,16 +546,6 @@ pub fn cleanup_prompt(old: Option<&Snapshot>, state: &Snapshot) -> Option<(Strin
     Some((preview.message.clone(), Command::ConfirmCleanup(preview.id)))
 }
 
-pub fn removal_prompt(source: Option<PlaylistId>, count: usize) -> String {
-    if source.is_some() {
-        format!("从歌单移除 {count} 首歌曲？")
-    } else {
-        format!(
-            "从音乐库移除所选的 {count} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。"
-        )
-    }
-}
-
 /// 歌单菜单只携带打开时的标识，切歌不改变操作对象。
 #[derive(Clone, Debug)]
 pub enum Choice {
@@ -562,6 +560,21 @@ pub enum Choice {
 }
 
 impl Choice {
+    fn remove(source: Option<PlaylistId>, ids: Vec<TrackId>) -> Self {
+        let count = ids.len();
+        let command = Command::Remove(source, ids);
+        if source.is_some() {
+            Self::Send(command)
+        } else {
+            Self::Confirm(
+                format!(
+                    "从音乐库移除所选的 {count} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。"
+                ),
+                command,
+            )
+        }
+    }
+
     pub fn enabled(&self) -> bool {
         match self {
             Self::Disabled | Self::Separator => false,
@@ -811,13 +824,7 @@ impl Library {
             } else {
                 "从音乐库移除"
             };
-            entries.push((
-                remove.into(),
-                Confirm(
-                    removal_prompt(r.list, ids.len()),
-                    Command::Remove(r.list, ids),
-                ),
-            ));
+            entries.push((remove.into(), Choice::remove(r.list, ids)));
             if r.list.is_some() {
                 return entries;
             }
@@ -1268,6 +1275,8 @@ mod tests {
         };
         let mut lib = Library::default();
         lib.sync(None, &state);
+        lib.select(2, false, false);
+        assert!(lib.remove_selected(&state).is_none());
         let menu = lib.menu(&state, Menu::Context(Some(2)));
         assert!(matches!(menu[0].1, Choice::Send(Command::Play(17))));
         assert!(matches!(&menu[1].1, Choice::Submenu(items)
@@ -1361,6 +1370,37 @@ mod tests {
     }
 
     #[test]
+    fn delete_uses_the_visible_selection_and_never_falls_back_to_the_library() {
+        let state = snapshot();
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        assert!(lib.remove_selected(&state).is_none());
+        lib.toggle(0, &state);
+        lib.select_all();
+        assert!(matches!(lib.remove_selected(&state),
+            Some(Choice::Send(Command::Remove(Some(1), ids))) if ids == [1,2,3]));
+        let filtered = first_track_only(&state);
+        lib.sync(Some(&state), &filtered);
+        assert!(matches!(lib.remove_selected(&filtered),
+            Some(Choice::Send(Command::Remove(Some(1), ids))) if ids == [1]));
+        lib.toggle(0, &filtered);
+        assert!(lib.remove_selected(&filtered).is_none());
+        lib.toggle(0, &filtered);
+        let library = Snapshot {
+            playlist: None,
+            tracks: state.tree[0].tracks.clone(),
+            ..state.clone()
+        };
+        assert!(lib.remove_selected(&library).is_none());
+        lib.sync(Some(&filtered), &library);
+        assert!(lib.remove_selected(&library).is_none());
+        lib.select_all();
+        assert!(matches!(lib.remove_selected(&library),
+            Some(Choice::Confirm(text, Command::Remove(None, ids)))
+                if text.contains("3 首") && text.contains("磁盘文件会保留") && ids == [1,2,3]));
+    }
+
+    #[test]
     fn context_and_drag_only_target_visible_tracks_in_the_clicked_playlist() {
         let state = snapshot();
         let filtered = first_track_only(&state);
@@ -1388,9 +1428,7 @@ mod tests {
             if matches!(&entries[0].1, Choice::Send(Command::AddTo(2, ids)) if ids == &[1])));
         assert!(matches!(&menu[2].1, Choice::Submenu(entries)
             if matches!(&entries[0].1, Choice::Send(Command::MoveTo { from: 1, to: 2, ids, .. }) if ids == &[1])));
-        assert!(
-            matches!(&menu[5].1, Choice::Confirm(_, Command::Remove(Some(1), ids)) if ids == &[1])
-        );
+        assert!(matches!(&menu[5].1, Choice::Send(Command::Remove(Some(1), ids)) if ids == &[1]));
         let mut single = filtered.clone();
         Arc::make_mut(&mut single.playlists).truncate(1);
         let menu = lib.menu(&single, Menu::Context(Some(1)));

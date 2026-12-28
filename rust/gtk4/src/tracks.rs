@@ -1,7 +1,7 @@
 use super::{button, dialogs, gtk, icon, label, set_icon};
 use gtk::{gdk, prelude::*};
-use player_core::{Command, Grouping, Player, PlaylistId, Snapshot, Theme, TrackId};
-use player_desktop::library::{Library, ListKey, Menu, Row};
+use player_core::{Command, Grouping, Player, Snapshot, Theme};
+use player_desktop::library::{Choice, Library, ListKey, Menu, Row};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -260,9 +260,8 @@ impl Tracks {
         }
     }
 
-    pub fn selected_tracks(&self) -> (Option<PlaylistId>, Vec<TrackId>) {
-        let library = self.library.borrow();
-        (library.source(), library.selection())
+    pub fn remove_selected(&self) -> Option<Choice> {
+        self.library.borrow().remove_selected(&self.state.borrow())
     }
 
     pub fn focus_first(&self, view: &gtk::ListView, player: &Player) {
