@@ -230,6 +230,7 @@ pub enum Command {
     Rename(PlaylistId, String),
     Delete(PlaylistId),
     Remove(Option<PlaylistId>, Vec<TrackId>),
+    UndoRemove,
     AddTo(PlaylistId, Vec<TrackId>),
     MoveTo {
         from: PlaylistId,

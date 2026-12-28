@@ -1,6 +1,7 @@
 mod analysis;
 mod cleanup;
 mod folders;
+mod removal;
 pub(crate) use cleanup::CleanupPlan;
 
 use crate::{Grouping, Playlist, PlaylistId, Track, TrackId, Transfer};
@@ -339,20 +340,6 @@ impl Library {
                 i64::try_from(t.duration_ms)?,
                 t.path
             ])?;
-        }
-        Ok(tx.commit()?)
-    }
-
-    pub fn remove(&mut self, list: Option<PlaylistId>, ids: &[TrackId]) -> Result<()> {
-        let tx = self.0.transaction()?;
-        for &id in ids {
-            if let Some(list) = list {
-                tx.prepare_cached("DELETE FROM entries WHERE list=? AND track=?")?
-                    .execute([list, id])?;
-            } else {
-                tx.prepare_cached("DELETE FROM tracks WHERE id=?")?
-                    .execute([id])?;
-            }
         }
         Ok(tx.commit()?)
     }

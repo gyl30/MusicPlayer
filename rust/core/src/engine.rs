@@ -10,7 +10,9 @@ use crate::{
 use anyhow::ensure;
 use crossbeam_channel::{Receiver, select, tick};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const UNDO_WINDOW: Duration = Duration::from_secs(8);
 
 #[derive(Default, Serialize, Deserialize)]
 struct Session {
@@ -54,6 +56,7 @@ pub struct Engine {
     db: Library,
     cleanup: Option<library::CleanupPlan>,
     cleanup_id: u64,
+    undo_until: Option<Instant>,
     catalog: catalog::Catalog,
     version: i64,
     ui: String,
@@ -120,6 +123,7 @@ impl Engine {
             db,
             cleanup: None,
             cleanup_id: 0,
+            undo_until: None,
             catalog: catalog::Catalog::default(),
             ui,
             state,
@@ -383,6 +387,13 @@ impl Engine {
     }
 
     fn maintain(&mut self, audio: &mut Output) -> Result<bool> {
+        if self
+            .undo_until
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.db.forget_removal()?;
+            self.undo_until = None;
+        }
         let version = self.db.version()?;
         if self.version == version {
             return Ok(false);
@@ -904,9 +915,29 @@ impl Engine {
             }
             Remove(list, ids) => {
                 ensure!(!s.review, "请通过右键菜单选择保留的版本");
-                self.db.remove(list, &ids)?;
-                self.sync_current(audio)?;
-                self.refresh_tracks_and_order()?;
+                let count = self.db.remove(list, &ids)?;
+                if count > 0 {
+                    self.undo_until = Some(Instant::now() + UNDO_WINDOW);
+                    self.sync_current(audio)?;
+                    self.refresh_tracks_and_order()?;
+                    self.set_status(format!(
+                        "已移除 {count} 首，{} 秒内按 Ctrl+Z 撤销",
+                        UNDO_WINDOW.as_secs()
+                    ));
+                }
+            }
+            UndoRemove => {
+                if self
+                    .undo_until
+                    .is_some_and(|deadline| Instant::now() < deadline)
+                {
+                    self.db
+                        .undo_remove()
+                        .context("音乐库已更改，无法撤销移除")?;
+                    self.undo_until = None;
+                    self.reload(audio)?;
+                    self.set_status("已撤销移除".into());
+                }
             }
             PreviewCleanup(scope) => {
                 s.cleanup = None;

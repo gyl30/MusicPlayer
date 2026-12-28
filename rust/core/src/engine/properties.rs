@@ -490,3 +490,32 @@ fn opening_library_includes_playlists_imported_by_another_window() -> Result<()>
     assert_eq!(branch.tracks[0].id, view.tracks[0].id);
     Ok(())
 }
+
+#[test]
+fn undo_is_single_use_and_expires_without_a_playback_tick() -> Result<()> {
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let list = db.playlists()?[0].id;
+    let tracks: Vec<_> = (0..3)
+        .map(|i| Track {
+            path: format!("{i}.wav"),
+            ..Track::default()
+        })
+        .collect();
+    db.import(Some(list), &tracks)?;
+    let mut engine = Engine::new(db, "undo".into())?;
+    let mut audio = Output::default();
+    for id in [1, 2, 99] {
+        engine.apply(Command::Remove(Some(list), vec![id]), &mut audio)?;
+    }
+    engine.apply(Command::UndoRemove, &mut audio)?;
+    engine.apply(Command::UndoRemove, &mut audio)?;
+    assert!(!engine.db.contains(list, 1)? && engine.db.contains(list, 2)?);
+    engine.apply(Command::Remove(None, vec![3]), &mut audio)?;
+    engine.undo_until = Some(Instant::now());
+    engine.apply(Command::UndoRemove, &mut audio)?;
+    assert!(engine.db.get(3)?.is_none());
+    engine.maintain(&mut audio)?;
+    assert!(engine.undo_until.is_none());
+    Ok(())
+}
