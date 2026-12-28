@@ -361,10 +361,19 @@ fn session_is_durable_and_private_to_the_ui() {
     assert_eq!((other.volume, other.theme), (80, Theme::Light));
 }
 
+fn saved_session(dir: &Path, ui: &str) -> serde_json::Value {
+    let json: String = rusqlite::Connection::open(dir.join("library.sqlite3"))
+        .unwrap()
+        .query_row("SELECT state FROM sessions WHERE ui=?", [ui], |r| r.get(0))
+        .unwrap();
+    serde_json::from_str(&json).unwrap()
+}
+
 #[test]
 #[ignore = "需要可用的音频输出设备"]
 fn play_pause_seek_and_restore() {
     let dir = tempdir().unwrap();
+    let saved = || saved_session(dir.path(), "test");
     let plays = || {
         rusqlite::Connection::open(dir.path().join("library.sqlite3"))
             .unwrap()
@@ -393,9 +402,12 @@ fn play_pause_seek_and_restore() {
     until(&player, |s| {
         s.playback == Playback::Paused && s.position_ms == 5100 && s.line == Some(1)
     });
+    assert_eq!(saved()["position_ms"], 5100);
     drop(player);
     let player = Player::open(dir.path(), "test").unwrap();
-    let s = player.snapshot();
+    player.send(Seek(10100));
+    player.send(Volume(42));
+    let s = until(&player, |s| s.volume == 42);
     assert_eq!(s.position_ms, 5100);
     assert_eq!(s.playback, Playback::Stopped);
     assert_eq!(plays(), 1);
@@ -404,10 +416,17 @@ fn play_pause_seek_and_restore() {
         s.playback == Playback::Playing && s.position_ms > 5100
     });
     assert_eq!(plays(), 2);
+    player.send(Play(view.tracks[0].id));
+    until(&player, |s| {
+        s.playback == Playback::Playing && s.position_ms < 3000
+    });
+    assert_eq!(saved()["position_ms"], 0);
     player.send(Stop);
     until(&player, |s| {
         s.playback == Playback::Stopped && s.position_ms == 0
     });
+    assert!(saved()["current"].is_null());
+    assert_eq!(saved()["position_ms"], 0);
 }
 
 #[test]
@@ -744,6 +763,10 @@ fn automatic_skip_keeps_the_missing_file_notice() {
     player.send(Play(state.tracks[0].id));
     let next = until(&player, |s| s.playback == Playback::Playing);
     assert_eq!(next.current.unwrap().id, state.tracks[1].id);
+    assert_eq!(
+        saved_session(dir.path(), "skip")["current"],
+        state.tracks[1].id
+    );
     assert!(next.status.contains("missing.wav"), "{}", next.status);
     until(&player, |s| s.status.is_empty());
 }
@@ -828,4 +851,26 @@ fn restoring_current_song_uses_first_playlist_and_preserves_browsing() {
     player.send(Next);
     let advanced = until(&player, |s| s.playback == Playback::Playing);
     assert_eq!(advanced.current.unwrap().id, state.tracks[2].id);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn restoring_removed_playlist_song_uses_library_queue() {
+    let dir = tempdir().unwrap();
+    let (player, state) = playing_middle_song(dir.path());
+    let current = state.tracks[1].id;
+    player.send(Toggle);
+    player.send(Seek(5100));
+    player.send(Remove(state.playlist, vec![current]));
+    until(&player, |s| s.tracks.len() == 2 && s.position_ms == 5100);
+    drop(player);
+
+    let player = Player::open(dir.path(), "neighbors").unwrap();
+    let restored = player.snapshot();
+    assert_eq!(restored.current.unwrap().id, current);
+    assert_eq!(restored.position_ms, 5100);
+    assert_eq!(restored.playing_list, None);
+    player.send(Next);
+    let next = until(&player, |s| s.playback == Playback::Playing);
+    assert_eq!(next.current.unwrap().id, state.tracks[2].id);
 }

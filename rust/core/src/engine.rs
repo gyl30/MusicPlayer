@@ -140,7 +140,11 @@ impl Engine {
             mode: s.mode,
             theme: s.theme,
             grouping: s.grouping,
-            queue: self.state.playing_list,
+            // 移出歌单后本轮仍沿用原来的相邻曲目，重启则从音乐库恢复。
+            queue: match (s.playing_list, &s.current) {
+                (Some(list), Some(track)) if !self.db.contains(list, track.id)? => None,
+                (list, _) => list,
+            },
         };
         self.db.save(&self.ui, &serde_json::to_string(&session)?)
     }
@@ -313,7 +317,7 @@ impl Engine {
         self.state.duration_ms = duration.unwrap_or(track.duration_ms);
         self.state.position_ms = ms;
         self.state.playback = Playback::Playing;
-        Ok(())
+        self.save()
     }
 
     fn progress(&mut self, audio: &mut Output) -> Result<()> {
@@ -369,6 +373,9 @@ impl Engine {
         s.lyrics = Arc::default();
         s.cover = None;
         s.album_label.clear();
+        if let Err(err) = self.save() {
+            self.set_status(format!("{err:#}"));
+        }
     }
 
     fn reset_order(&mut self) -> Result<()> {
@@ -398,10 +405,10 @@ impl Engine {
             return self.play_first(audio);
         };
         if self.state.playing_list.is_none() {
-            self.order.update(
+            self.order.update_library(
                 self.catalog.queue(&self.db, None, self.state.grouping)?,
                 current,
-                true,
+                self.state.mode,
             );
         }
         if let Some(next) = self.order.adjacent(current, self.state.mode, action) {
@@ -573,6 +580,7 @@ impl Engine {
                     } else {
                         Playback::Playing
                     };
+                    self.save()?;
                 }
             },
             Stop => self.stop(audio),
@@ -588,9 +596,12 @@ impl Engine {
                 self.state.manual_step = self.state.current.is_some();
             }
             Seek(ms) => {
-                let ms = ms.min(s.duration_ms);
-                audio.seek(ms);
-                s.position_ms = ms;
+                if s.playback != Playback::Stopped {
+                    let ms = ms.min(s.duration_ms);
+                    audio.seek(ms);
+                    s.position_ms = ms;
+                    self.save()?;
+                }
             }
             Volume(_) | Mute => {
                 if s.volume > 0 {

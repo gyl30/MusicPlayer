@@ -74,12 +74,24 @@ def check(binary):
         with closing(sqlite3.connect(data / "library.sqlite3")) as db:
             plays = db.execute("SELECT play_count FROM tracks ORDER BY path").fetchall()
             assert plays == [(1,), (1,)], f"断流后应只切换一次，实际播放次数为 {plays}"
+
+            def saved():
+                return json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+
+            paused = saved()
+            current = db.execute("SELECT path FROM tracks WHERE id=?", (paused["current"],)).fetchone()
+            assert current == (str(files[1]),) and paused["position_ms"] > 5000, paused
+            xdo("key", "space")
+            wait_for(streams, "暂停断流后无法手动续播")
+            # 虚拟声卡唤醒时间不固定，以播放器持久化的实际进度为准。
+            wait_for(lambda: saved()["position_ms"] > paused["position_ms"] + 500,
+                     "重新打开设备后播放进度没有继续前进", timeout=10, interval=.2)
             close_player(screen, window)
             assert player.wait(timeout=8) == 0
-            state = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
-            current = db.execute("SELECT path FROM tracks WHERE id=?", (state["current"],)).fetchone()
-            assert current == (str(files[1]),) and state["position_ms"] > 5000, state
-            print(binary.name, "断流后切到下一首，跳转并暂停后再次断流，退出时进度", state["position_ms"], "ms")
+            state = saved()
+            assert state["current"] == paused["current"], state
+            assert state["position_ms"] > paused["position_ms"] + 500, state
+            print(binary.name, "暂停断流后续播", paused["position_ms"], "→", state["position_ms"], "ms")
     finally:
         if player and player.poll() is None:
             player.kill()

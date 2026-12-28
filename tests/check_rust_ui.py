@@ -177,6 +177,8 @@ def check(executable, playback):
                 time.sleep(0.8)
                 size = window.get_geometry()
                 assert (size.width, size.height) == (600, 760), (size.width, size.height)
+                xdo("windowfocus", window.id, "key", "Right")
+                time.sleep(.3)
                 close_player(screen, window)
                 if process.wait(timeout=8) != 0:
                     raise RuntimeError("恢复会话后退出异常")

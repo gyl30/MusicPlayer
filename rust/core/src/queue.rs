@@ -28,6 +28,14 @@ impl Order {
         self.shuffled.clear();
     }
 
+    pub fn update_library(&mut self, ids: Vec<TrackId>, current: TrackId, mode: Mode) {
+        // 第一次切歌前也可能已删除当前曲目。先确定播放顺序，再移除不可用项。
+        if mode == Mode::Shuffle && self.shuffled.is_empty() {
+            self.shuffle(current, true);
+        }
+        self.update(ids, current, true);
+    }
+
     pub fn update(&mut self, ids: Vec<TrackId>, current: TrackId, library: bool) {
         if ids == self.original {
             return;
@@ -39,19 +47,19 @@ impl Order {
         let available: HashSet<_> = ids.iter().copied().collect();
         // 音乐库播放时沿用建队时的分组顺序，移除的歌曲不再进入下一轮。
         // 当前曲目可能在上次更新就已移除，后续删除仍要扣除分界点前消失的曲目。
+        let order = if library && !self.shuffled.is_empty() {
+            &self.shuffled
+        } else {
+            &self.original
+        };
         self.removed_position = if available.contains(&current) {
             None
         } else {
-            self.original
+            order
                 .iter()
                 .position(|t| *t == current)
                 .or(self.removed_position)
-                .map(|i| {
-                    self.original[..i]
-                        .iter()
-                        .filter(|t| available.contains(t))
-                        .count()
-                })
+                .map(|i| order[..i].iter().filter(|t| available.contains(t)).count())
         };
         if library {
             self.original.retain(|id| available.contains(id));
@@ -86,7 +94,8 @@ impl Order {
         if self.removed_position.is_some() && self.original.contains(&current) {
             self.removed_position = None;
         }
-        let shuffle = mode == Mode::Shuffle && self.removed_position.is_none();
+        let shuffle =
+            mode == Mode::Shuffle && (self.removed_position.is_none() || !self.shuffled.is_empty());
         if shuffle && self.shuffled.is_empty() {
             self.shuffle(current, true);
         }
@@ -140,6 +149,44 @@ mod tests {
         assert_eq!(order.adjacent(4, Mode::SingleLoop, Advance::Previous), None);
         assert_eq!(order.adjacent(4, Mode::SingleLoop, Advance::Next), Some(5));
     }
+
+    #[test]
+    fn deleting_first_played_library_song_keeps_one_shuffle_round() {
+        for current in 1..=8 {
+            let mut order = Order::default();
+            order.reset((1..=8).collect());
+            let remaining: Vec<_> = (1..=8).filter(|id| *id != current).collect();
+            order.update_library(remaining.clone(), current, Mode::Shuffle);
+            let last = order
+                .adjacent(current, Mode::Shuffle, Advance::Previous)
+                .unwrap();
+            let mut song = current;
+            let mut played = Vec::new();
+            for _ in &remaining {
+                song = order.adjacent(song, Mode::Shuffle, Advance::Next).unwrap();
+                played.push(song);
+            }
+            assert_eq!(song, last);
+            played.sort_unstable();
+            assert_eq!(played, remaining);
+        }
+    }
+
+    #[test]
+    fn removed_library_song_keeps_shuffled_neighbors() {
+        let mut order = Order {
+            original: vec![1, 2, 3, 4, 5],
+            shuffled: vec![1, 5, 3, 2, 4],
+            ..Order::default()
+        };
+        order.update_library(vec![1, 2, 4, 5], 3, Mode::Shuffle);
+        assert_eq!(order.adjacent(3, Mode::Shuffle, Advance::Previous), Some(5));
+        assert_eq!(order.adjacent(3, Mode::Shuffle, Advance::Next), Some(2));
+        order.update_library(vec![1, 2, 4], 3, Mode::Shuffle);
+        assert_eq!(order.adjacent(3, Mode::Shuffle, Advance::Previous), Some(1));
+        assert_eq!(order.adjacent(3, Mode::Shuffle, Advance::Finished), Some(2));
+    }
+
     #[test]
     fn removed_song_keeps_neighbors() {
         let mut order = Order::default();
