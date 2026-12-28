@@ -439,6 +439,10 @@ fn play_pause_seek_and_restore() {
         s.playback == Playback::Paused && s.position_ms == 5100 && s.line == Some(1)
     });
     assert_eq!(saved()["position_ms"], 5100);
+    let updates = player.updates();
+    until(&player, |_| updates.try_recv().is_ok());
+    thread::sleep(Duration::from_millis(350));
+    assert!(updates.is_empty());
     drop(player);
     let player = Player::open(dir.path(), "test").unwrap();
     player.send(Seek(10100));

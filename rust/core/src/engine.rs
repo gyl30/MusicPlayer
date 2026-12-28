@@ -242,7 +242,7 @@ impl Engine {
         let mut audio = Output::default();
         let mut lyrics = lyrics::Follow::default();
         self.load_artwork();
-        let playing = tick(Duration::from_millis(100));
+        let audio_tick = tick(Duration::from_millis(100));
         let idle = crossbeam_channel::never();
         let maintenance = tick(Duration::from_secs(1));
         let fallback = tick(Duration::from_secs(30));
@@ -262,10 +262,9 @@ impl Engine {
                 *output.write().unwrap() = snapshot;
                 let _ = notify.try_send(());
             }
-            let progress = if self.state.playback == Playback::Playing {
-                &playing
-            } else {
-                &idle
+            let monitor = match self.state.playback {
+                Playback::Stopped => &idle,
+                Playback::Playing | Playback::Paused => &audio_tick,
             };
             let result = select! {
                 recv(rx) -> msg => match msg {
@@ -323,7 +322,8 @@ impl Engine {
                     self.set_status(String::new());
                     Ok(true)
                 },
-                recv(progress) -> _ => self.progress(&mut audio).map(|()| true),
+                recv(monitor) -> _ => self.progress(&mut audio)
+                    .map(|()| self.state.playback != Playback::Paused),
                 recv(maintenance) -> _ => self.maintain(&mut audio),
                 recv(saves) -> _ => self.save().map(|()| false),
             };
@@ -383,9 +383,6 @@ impl Engine {
     }
 
     fn maintain(&mut self, audio: &mut Output) -> Result<bool> {
-        if self.state.playback == Playback::Paused {
-            self.progress(audio)?;
-        }
         let version = self.db.version()?;
         if self.version == version {
             return Ok(false);
