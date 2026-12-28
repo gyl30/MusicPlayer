@@ -136,21 +136,31 @@ pub fn mount(
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
-    let start_time = std::cell::Cell::new(None);
-    marquee.add_tick_callback(move |scroll, frame| {
-        let adjust = scroll.hadjustment();
+    let scroll = marquee.downgrade();
+    let animation = Cell::new(None::<gtk::TickCallbackId>);
+    marquee.hadjustment().connect_changed(move |adjust| {
+        if let Some(tick) = animation.take() {
+            tick.remove();
+        }
         let distance = adjust.upper() - adjust.page_size();
         if distance <= 0. {
-            start_time.set(None);
-        } else {
+            return;
+        }
+        let Some(scroll) = scroll.upgrade() else {
+            return;
+        };
+        let start_time = Cell::new(None);
+        let cycle = distance + 36.;
+        animation.set(Some(scroll.add_tick_callback(move |scroll, frame| {
             let now = frame.frame_time();
             let start = start_time.get().unwrap_or(now);
             start_time.set(Some(start));
-            let cycle = distance + 36.;
             let t = ((now - start) as f64 * 0.000026) % (2. * cycle);
-            adjust.set_value((cycle - (t - cycle).abs() - 18.).clamp(0., distance));
-        }
-        glib::ControlFlow::Continue
+            scroll
+                .hadjustment()
+                .set_value((cycle - (t - cycle).abs() - 18.).clamp(0., distance));
+            glib::ControlFlow::Continue
+        })));
     });
     let artist = label("artist");
     let album = label("album");

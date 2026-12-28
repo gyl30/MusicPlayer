@@ -359,8 +359,12 @@ impl Tracks {
             self.state.replace(state.clone());
             if changed {
                 self.library.borrow_mut().rebuild(state);
+                self.replace();
+            } else {
+                let factory = view.factory();
+                view.set_factory(None::<&gtk::ListItemFactory>);
+                view.set_factory(factory.as_ref());
             }
-            self.replace();
         } else if active || old.playlist != state.playlist {
             drop(old);
             self.state.replace(state.clone());
