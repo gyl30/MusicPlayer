@@ -109,25 +109,37 @@ function updateHint(height) {
   button.textContent = state.query ? "清空搜索" : "添加音乐";
 }
 
-function renderList() {
+const above = element("div"), below = element("div");
+
+function renderList(scrolling = false) {
   if (!state) return;
   hideTrackTip();
   const height = rowHeight();
-  updateHint(height);
-  updateScrollbar(height);
   const columns = panel.offsetWidth >= 800;
-  list.classList.toggle("columns", columns);
-  list.style.setProperty("--row-height", height + "px");
   const first = Math.max(0, Math.floor(list.scrollTop / height) - 5);
   const end = Math.min(rows.length, first + Math.ceil(list.clientHeight / height) + 10);
-  const spacer = count => {
-    const div = element("div");
-    div.style.height = count * height + "px";
-    return div;
-  };
-  const fragment = document.createDocumentFragment();
-  fragment.append(spacer(first));
+  if (scrolling) {
+    clearMarker();
+    scrollPosition.value = list.scrollTop;
+    for (const el of list.querySelectorAll("[data-index]")) {
+      const index = Number(el.dataset.index);
+      if (index < first || index >= end) el.remove();
+    }
+  } else {
+    updateHint(height);
+    updateScrollbar(height);
+    list.classList.toggle("columns", columns);
+    list.style.setProperty("--row-height", height + "px");
+    list.replaceChildren(above, below);
+  }
+  above.style.height = first * height + "px";
+  below.style.height = (rows.length - end) * height + "px";
+  let next = above.nextElementSibling;
   for (let i = first; i < end; i++) {
+    if (next !== below && Number(next.dataset.index) === i) {
+      next = next.nextElementSibling;
+      continue;
+    }
     const row = rows[i];
     const el = element("div");
     el.dataset.index = i;
@@ -165,10 +177,8 @@ function renderList() {
       fields.append(details);
       el.append(fields, element("time", track.unavailable ? "失效" : track.duration_ms ? clock(track.duration_ms) : "--:--"));
     }
-    fragment.append(el);
+    list.insertBefore(el, next);
   }
-  fragment.append(spacer(rows.length - end));
-  list.replaceChildren(fragment);
 }
 function updateTracks(previous, frame) {
   if (frame.tree_changed) tree = state.tree;
@@ -202,7 +212,7 @@ function updateTracks(previous, frame) {
   }
   if (reset || filterChanged || opened || (library ? frame.tracks_changed : frame.tree_changed) || previous.grouping !== state.grouping) {
     rebuild();
-  } else if (frame.icons) {
+  } else if (frame.icons || state.transfer) {
     renderList();
   } else if (changedSong) {
     for (const el of list.querySelectorAll(".row[data-index]")) {
@@ -261,8 +271,8 @@ function activate(row) {
   else send(row.list === null ? { Play: row.track.id } : { PlayIn: [row.list, row.track.id] });
 }
 
-list.onscroll = renderList;
-new ResizeObserver(renderList).observe(list);
+list.onscroll = () => renderList(true);
+new ResizeObserver(() => renderList()).observe(list);
 list.onpointerdown = event => {
   const el = event.target.closest(".row");
   if (!el || state.playlist === null || state.query || event.button !== 0) return;
