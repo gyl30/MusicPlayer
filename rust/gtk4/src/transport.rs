@@ -9,7 +9,35 @@ use player_desktop::{
     library::{Library, Menu},
     transport::VolumeKey,
 };
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc};
+
+fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<bool>> {
+    let dragging = Rc::new(Cell::new(false));
+    let pointer = gtk::EventControllerLegacy::new();
+    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = dragging.clone();
+    pointer.connect_event(move |source, event| {
+        use gdk::EventType;
+        if let Some(button) = event.downcast_ref::<gdk::ButtonEvent>()
+            && button.button() != gdk::BUTTON_PRIMARY
+        {
+            return glib::Propagation::Proceed;
+        }
+        match event.event_type() {
+            EventType::ButtonPress | EventType::TouchBegin => pressed.set(true),
+            EventType::ButtonRelease | EventType::TouchEnd if pressed.replace(false) => {
+                if let Some(scale) = source.widget().and_downcast::<gtk::Scale>() {
+                    commit(scale.value());
+                }
+            }
+            EventType::TouchCancel | EventType::GrabBroken => pressed.set(false),
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    scale.add_controller(pointer);
+    dragging
+}
 
 fn volume_control(player: &Player) -> gtk::Scale {
     let volume = gtk::Scale::with_range(Horizontal, 0., 100., 1.);
@@ -26,8 +54,15 @@ fn volume_control(player: &Player) -> gtk::Scale {
     volume.add_controller(press);
 
     let controller = player.clone();
+    let dragging = track_drag(&volume, move |v| controller.send(Command::Volume(v as u8)));
+    let controller = player.clone();
     volume.connect_change_value(move |_, _, value| {
-        controller.send(Command::Volume(value.clamp(0., 100.) as u8));
+        let value = value.clamp(0., 100.) as u8;
+        controller.send(if dragging.get() {
+            Command::PreviewVolume(value)
+        } else {
+            Command::Volume(value)
+        });
         glib::Propagation::Proceed
     });
     let controller = player.clone();
@@ -132,31 +167,8 @@ pub fn mount(
     seek.set_focusable(false);
     seek.set_hexpand(true);
     seek.set_tooltip_text(Some("播放进度"));
-    let dragging = Rc::new(Cell::new(false));
-    let pointer = gtk::EventControllerLegacy::new();
-    pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let pressed = dragging.clone();
     let controller = player.clone();
-    pointer.connect_event(move |source, event| {
-        use gdk::EventType;
-        if let Some(button) = event.downcast_ref::<gdk::ButtonEvent>()
-            && button.button() != gdk::BUTTON_PRIMARY
-        {
-            return glib::Propagation::Proceed;
-        }
-        match event.event_type() {
-            EventType::ButtonPress | EventType::TouchBegin => pressed.set(true),
-            EventType::ButtonRelease | EventType::TouchEnd if pressed.replace(false) => {
-                if let Some(scale) = source.widget().and_downcast::<gtk::Scale>() {
-                    controller.send(Command::Seek(scale.value() as u64));
-                }
-            }
-            EventType::TouchCancel | EventType::GrabBroken => pressed.set(false),
-            _ => {}
-        }
-        glib::Propagation::Proceed
-    });
-    seek.add_controller(pointer);
+    let dragging = track_drag(&seek, move |v| controller.send(Command::Seek(v as u64)));
     let pressed = dragging.clone();
     let preview = start.clone();
     let controller = player.clone();
@@ -289,12 +301,7 @@ pub fn mount(
                 label.set_tooltip_text((current.is_some() && !text.is_empty()).then_some(text));
             }
         }
-        let new_cover = match (last.map(|s| &s.cover), &state.cover) {
-            (Some(Some(a)), Some(b)) => !Arc::ptr_eq(a, b),
-            (Some(None), None) => false,
-            _ => true,
-        };
-        if restyle || new_cover {
+        if restyle || state.cover_changed(last) {
             let pixels = match (compact, state.cover.is_some()) {
                 (true, true) => 104,
                 (true, false) => 42,

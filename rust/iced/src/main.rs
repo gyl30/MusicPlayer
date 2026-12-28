@@ -21,10 +21,7 @@ use player_desktop::{
     transport::VolumeKey,
 };
 use skin::Art;
-use std::{
-    sync::{Arc, mpsc},
-    time::Instant,
-};
+use std::{sync::mpsc, time::Instant};
 
 const WINDOW_MIN_WIDTH: f32 = 340.;
 const LYRICS_PANEL_WIDTH: f32 = 360.;
@@ -41,7 +38,7 @@ fn main() -> anyhow::Result<()> {
         App::update,
         App::view,
     )
-    .title("MusicPlayer · iced")
+    .title(player_desktop::WINDOW_TITLE)
     .window(window::Settings {
         size: Size::new(w as f32, h as f32),
         maximized,
@@ -82,9 +79,10 @@ enum Message {
     Lyrics,
     LyricsWheel(mouse::ScrollDelta),
     VolumeWheel(mouse::ScrollDelta),
-    LyricsFrame(Instant),
+    AnimationFrame(Instant),
     LyricsSeek(usize),
     Volume(u8),
+    CommitVolume,
     AdjustVolume(VolumeKey),
     BlurVolume,
     Back,
@@ -127,6 +125,7 @@ struct App {
     focus: Option<navigation::Target>,
     menu_index: Option<usize>,
     art: Art,
+    fade: player_desktop::tint::Fade,
     library: Library,
     dragging: Option<usize>,
     modifiers: Modifiers,
@@ -164,6 +163,7 @@ impl App {
             focus: None,
             menu_index: None,
             art: Art::new(&state),
+            fade: player_desktop::tint::Fade::new(&state),
             library,
             state,
             dragging: None,
@@ -211,8 +211,10 @@ impl App {
             Event::Window(window::Event::Unfocused) => Some(Message::Release),
             _ => None,
         });
-        if self.lyrics && self.animate_lyrics && !self.hidden {
-            Subscription::batch([events, window::frames().map(Message::LyricsFrame)])
+        if !self.hidden
+            && ((self.lyrics && self.animate_lyrics) || self.fade.running(Instant::now()))
+        {
+            Subscription::batch([events, window::frames().map(Message::AnimationFrame)])
         } else {
             events
         }
@@ -433,8 +435,9 @@ impl App {
                     };
                 }
                 let next = self.player.snapshot();
-                if next.theme != self.state.theme || !same_cover(&next, &self.state) {
+                if next.theme != self.state.theme || next.cover_changed(Some(&self.state)) {
                     self.art = Art::new(&next);
+                    self.fade.update(&next);
                 }
                 if next.current.as_ref().map(|t| t.id) != self.state.current.as_ref().map(|t| t.id)
                 {
@@ -463,13 +466,14 @@ impl App {
             Message::Volume(value) => {
                 let prior = self.focus.replace(navigation::Target::Volume);
                 self.state.volume = value;
-                self.player.send(Command::Volume(value));
+                self.player.send(Command::PreviewVolume(value));
                 if prior != self.focus && self.search != SearchState::Closed {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
             }
+            Message::CommitVolume => self.player.send(Command::Volume(self.state.volume)),
             Message::AdjustVolume(key) => {
                 let value = key.apply(self.state.volume);
                 if value != self.state.volume {
@@ -506,10 +510,13 @@ impl App {
                 if size == self.size {
                     self.maximized = maximized;
                     let (w, h, _) = self.state.window_size;
-                    let (w, h) = if self.lyrics || maximized {
+                    let (w, h) = if maximized {
                         (w, h)
                     } else {
-                        (size.width as u32, size.height as u32)
+                        (
+                            self.expansion.normal_width(size.width) as u32,
+                            size.height as u32,
+                        )
                     };
                     self.player.send(Command::WindowSize(w, h, maximized));
                 }
@@ -645,10 +652,11 @@ impl App {
                 self.animate_lyrics = true;
                 return self.follow();
             }
-            Message::LyricsFrame(now) => {
+            Message::AnimationFrame(now) if self.lyrics && self.animate_lyrics => {
                 self.animate_lyrics = self.lyric_scroll.step(self.state.line, now);
                 return self.follow();
             }
+            Message::AnimationFrame(_) => {}
             Message::LyricsSeek(i) => {
                 if let Some(line) = self.state.lyrics.get(i) {
                     self.lyric_scroll.reset(Some(i));
@@ -760,12 +768,5 @@ impl App {
         files.map_or_else(Task::none, |files| {
             self.send(Command::ImportTo(target, files))
         })
-    }
-}
-fn same_cover(next: &Snapshot, prev: &Snapshot) -> bool {
-    match (&next.cover, &prev.cover) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        (None, None) => true,
-        _ => false,
     }
 }

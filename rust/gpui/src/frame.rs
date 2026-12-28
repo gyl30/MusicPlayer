@@ -1,6 +1,6 @@
 use crate::{
     View,
-    widgets::{Palette, gradient, row},
+    widgets::{Palette, Tooltip, gradient, row},
 };
 use gpui::{ResizeEdge::*, prelude::*, *};
 
@@ -147,6 +147,11 @@ impl View {
                     .size_full()
                     .when(p.mac, |d| d.justify_center().pt(px(1.)))
                     .when(!p.mac, |d| d.pl(px(13.)))
+                    .id("title-bar")
+                    .when(!self.state.analysis_hint.is_empty(), |d| {
+                        let hint = self.state.analysis_hint.clone();
+                        d.tooltip(move |_, cx| cx.new(|_| Tooltip::Text(hint.clone(), p)).into())
+                    })
                     .child(title)
                     .on_mouse_down(MouseButton::Left, |e, w, _| {
                         if e.click_count == 2 {
@@ -160,9 +165,9 @@ impl View {
     }
 }
 
-pub fn handles(width: Pixels, height: Pixels) -> impl Iterator<Item = Div> {
+pub fn handles(width: Pixels, height: Pixels, border: Pixels) -> impl Iterator<Item = Div> {
     use CursorStyle::*;
-    let edge = px(5.);
+    let edge = px(player_desktop::layout::RESIZE_BORDER);
     let right = width - edge;
     let bottom = height - edge;
     let zero = px(0.);
@@ -184,11 +189,11 @@ pub fn handles(width: Pixels, height: Pixels) -> impl Iterator<Item = Div> {
         (BottomLeft, zero, bottom, edge, edge, ResizeUpRightDownLeft),
     ]
     .into_iter()
-    .map(|(direction, x, y, w, h, cursor)| {
+    .map(move |(direction, x, y, w, h, cursor)| {
         div()
             .absolute()
-            .left(x)
-            .top(y)
+            .left(x - border)
+            .top(y - border)
             .w(w)
             .h(h)
             .cursor(cursor)

@@ -107,23 +107,14 @@ async fn poll(
     if !lyrics_changed {
         state.lyrics = Arc::default();
     }
-    let cover_changed = match (last.map(|s| &s.cover), &state.cover) {
-        (Some(Some(old)), Some(new)) => !Arc::ptr_eq(old, new),
-        (Some(None), None) => false,
-        _ => true,
-    };
+    let cover_changed = state.cover_changed(last);
     let cover = cover_changed.then(|| {
         state
             .cover
             .as_ref()
             .map_or_else(String::new, |png| STANDARD.encode(png.as_slice()))
     });
-    let tint = (cover_changed || icons.is_some()).then(|| {
-        player_desktop::tint::cover_tint(
-            state.theme,
-            state.cover.as_ref().map_or(&[], |png| png.as_slice()),
-        )
-    });
+    let tint = (cover_changed || icons.is_some()).then(|| player_desktop::tint::target(&state));
     Ok(Frame {
         state,
         sung_utf16,

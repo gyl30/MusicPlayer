@@ -542,7 +542,9 @@ pub fn removal_prompt(source: Option<PlaylistId>, count: usize) -> String {
     if source.is_some() {
         format!("从歌单移除 {count} 首歌曲？")
     } else {
-        format!("从音乐库和所有歌单移除 {count} 首歌曲？本地文件会保留。")
+        format!(
+            "从音乐库移除所选的 {count} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。"
+        )
     }
 }
 
@@ -587,19 +589,27 @@ pub fn playlist_name(state: &Snapshot, id: Option<PlaylistId>) -> &str {
         .map_or("新建歌单", |p| p.name.as_str())
 }
 
-pub fn is_confirmation(entries: &Entries) -> bool {
-    matches!(
-        entries.as_slice(),
-        [(
-            _,
-            Choice::Send(
-                Command::ConfirmCleanup(_)
-                    | Command::Remove(..)
-                    | Command::Delete(_)
-                    | Command::Merge { .. }
-            )
-        )]
-    )
+pub fn is_information(entries: &Entries) -> bool {
+    !entries.is_empty()
+        && entries
+            .iter()
+            .all(|(_, choice)| matches!(choice, Choice::Disabled))
+}
+
+pub fn confirmation_action(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::ConfirmCleanup(_) | Command::Remove(..) => Some("移除"),
+        Command::Delete(_) => Some("删除"),
+        Command::Merge { .. } => Some("合并"),
+        _ => None,
+    }
+}
+
+pub fn confirmation(entries: &Entries) -> Option<&'static str> {
+    match entries.as_slice() {
+        [(_, Choice::Send(command))] => confirmation_action(command),
+        _ => None,
+    }
 }
 
 fn maintenance(selected: Vec<TrackId>) -> Choice {
@@ -658,12 +668,14 @@ fn library_tools(state: &Snapshot, selected: Vec<TrackId>) -> Entries {
 fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
     use Choice::*;
     let mut entries = vec![];
-    if let Some(t) = state.tracks.iter().find(|t| Some(t.id) == selected) {
+    if let Some(t) = state.tracks.iter().find(|t| Some(t.id) == selected)
+        && let Some(review) = &t.review
+    {
         entries.push(("试听此版".into(), Send(Command::Play(t.id))));
-        let details = t
-            .artist
-            .split(" · ")
-            .map(|field| (field.into(), Disabled))
+        let details = review
+            .quality
+            .iter()
+            .map(|field| (field.clone(), Disabled))
             .collect();
         entries.push(("音质信息".into(), Submenu(details)));
         for other in state
@@ -671,13 +683,15 @@ fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
             .iter()
             .filter(|u| u.id != t.id && u.album == t.album)
         {
-            let version = other.title.split(' ').next().unwrap_or_default();
+            let Some(version) = &other.review else {
+                continue;
+            };
             entries.push((
-                format!("保留此版，合并版本 {version}"),
+                format!("保留此版，合并版本 {}", version.number),
                 Confirm(
                     format!(
-                        "保留 {}，合并版本 {version} 的歌单引用？原文件均保留。",
-                        t.title.split(' ').next().unwrap_or_default()
+                        "保留 {}\n合并 {} 的歌单引用？原文件均保留。",
+                        t.path, other.path
                     ),
                     Command::Merge {
                         keep: t.id,
@@ -818,7 +832,7 @@ impl Library {
                     "删除歌单".into(),
                     Confirm(
                         format!(
-                            "删除歌单“{}”？此操作无法撤销，音乐文件会保留。",
+                            "确定要删除歌单“{}”吗？此操作无法撤销，音乐文件不会被删除。",
                             playlist_name(state, Some(id))
                         ),
                         Command::Delete(id),
@@ -1228,6 +1242,41 @@ mod tests {
             assert!(matches!(lib.reorder(1, to, after),
                 Some(Command::MoveTo { from: 1, to: 2, before: at, .. }) if at == before));
         }
+    }
+
+    #[test]
+    fn review_menu_shows_quality_and_confirms_only_the_selected_pair_by_path() {
+        let state = Snapshot {
+            review: true,
+            grouping: Grouping::Album,
+            tracks: [(11, "甲", 1), (17, "甲", 2), (23, "乙", 1)]
+                .into_iter()
+                .map(|(id, group, number)| {
+                    Arc::new(Track {
+                        id,
+                        album: group.into(),
+                        path: format!("/目录 {id}/同名 · 歌曲.flac"),
+                        review: Some(Box::new(player_core::ReviewVersion {
+                            number,
+                            quality: vec!["响度 -18 LUFS · 范围 3 LU".into()],
+                        })),
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut lib = Library::default();
+        lib.sync(None, &state);
+        let menu = lib.menu(&state, Menu::Context(Some(2)));
+        assert!(matches!(menu[0].1, Choice::Send(Command::Play(17))));
+        assert!(matches!(&menu[1].1, Choice::Submenu(items)
+            if is_information(items) && items.len() == 1 && items[0].0 == "响度 -18 LUFS · 范围 3 LU"));
+        assert_eq!(menu[2].0, "保留此版，合并版本 1");
+        assert!(matches!(&menu[2].1,
+            Choice::Confirm(text, Command::Merge { keep: 17, remove: 11 })
+            if text == "保留 /目录 17/同名 · 歌曲.flac\n合并 /目录 11/同名 · 歌曲.flac 的歌单引用？原文件均保留。"));
+        assert!(matches!(menu[3].1, Choice::Separator));
     }
 
     #[test]

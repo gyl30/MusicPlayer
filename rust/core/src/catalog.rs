@@ -136,7 +136,12 @@ impl Catalog {
             s.tracks = review
                 .chunk_by(|a, b| a.album == b.album)
                 .filter(|g| {
-                    query.is_empty() || g.iter().any(|t| search_key(&t.path).contains(&query))
+                    query.is_empty()
+                        || g.iter().any(|t| {
+                            search_fields(t)
+                                .iter()
+                                .any(|field| search_key(field).contains(&query))
+                        })
                 })
                 .flatten()
                 .cloned()
@@ -166,6 +171,10 @@ fn search_key(value: &str) -> String {
     value.chars().map(|c| mapper.simple_fold(c)).collect()
 }
 
+fn search_fields(t: &Track) -> [&str; 4] {
+    [&t.title, &t.artist, &t.album, t.file_name()]
+}
+
 /// 按原顺序连续存储折叠后的字段。0xff 不可能出现在 UTF-8 查询中，匹配不能跨字段。
 struct SearchIndex {
     text: Vec<u8>,
@@ -177,7 +186,7 @@ impl SearchIndex {
         let mut text = Vec::new();
         let mut ends = Vec::with_capacity(tracks.len());
         for t in tracks {
-            for field in [t.title.as_str(), &t.artist, &t.album, t.file_name()] {
+            for field in search_fields(t) {
                 text.extend_from_slice(search_key(field).as_bytes());
                 text.push(0xff);
             }

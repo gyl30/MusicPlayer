@@ -162,7 +162,8 @@ impl App {
                     .height(Fill),
             );
         }
-        let tint = self.art.tint;
+        let [r, g, b] = self.fade.color(std::time::Instant::now());
+        let tint = Color::from_rgb8(r, g, b);
         let root = container(column![self.title_bar(), layout])
             .width(Fill)
             .height(Fill)
@@ -405,7 +406,12 @@ impl App {
                     }));
                 }
                 anchor = Some(*pos);
-                if song_menu {
+                if submenu
+                    .as_ref()
+                    .is_some_and(player_desktop::library::is_information)
+                {
+                    310.
+                } else if song_menu {
                     134.
                 } else if context && submenu.is_none() {
                     168.
@@ -413,11 +419,21 @@ impl App {
                     192.
                 }
             }
-            Popup::Confirm(name, _) => {
+            Popup::Confirm(name, command) => {
+                let merge = matches!(command, Command::Merge { .. });
+                let label = player_desktop::library::confirmation_action(command).unwrap_or("确定");
                 items = items
-                    .push(text(name.as_str()).size(15))
-                    .push(action("确定".into(), Message::Confirm));
-                300.
+                    .push(
+                        text(name.as_str())
+                            .size(if merge { 13 } else { 15 })
+                            .wrapping(text::Wrapping::WordOrGlyph),
+                    )
+                    .push(action(label.into(), Message::Confirm));
+                if merge {
+                    (self.size.width - 32.).min(480.)
+                } else {
+                    300.
+                }
             }
             Popup::Name(id, v) => {
                 items = items

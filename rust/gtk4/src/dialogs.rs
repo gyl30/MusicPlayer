@@ -56,6 +56,7 @@ pub(super) fn ask(
     parent: &gtk::ApplicationWindow,
     title: &str,
     value: Option<&str>,
+    action: &str,
     accept: impl Fn(String) + 'static,
 ) {
     let dialog = gtk::Dialog::builder()
@@ -64,7 +65,7 @@ pub(super) fn ask(
         .title("MusicPlayer")
         .build();
     dialog.add_button("取消", ResponseType::Cancel);
-    dialog.add_button("确定", ResponseType::Accept);
+    dialog.add_button(action, ResponseType::Accept);
     let body = dialog.content_area();
     inherit_theme(parent, &body);
     body.set_spacing(12);
@@ -112,7 +113,7 @@ pub fn remove(
         return;
     }
     let title = player_desktop::library::removal_prompt(source, ids.len());
-    ask(parent, &title, None, move |_| {
+    ask(parent, &title, None, "移除", move |_| {
         player.send(Command::Remove(source, ids.clone()))
     });
 }
@@ -289,6 +290,7 @@ impl Actions<'_> {
                             "新建歌单"
                         },
                         Some(old),
+                        "确定",
                         move |name| {
                             player.send(match id {
                                 Some(id) => Command::Rename(id, name),
@@ -297,9 +299,13 @@ impl Actions<'_> {
                         },
                     );
                 }
-                Choice::Confirm(question, command) => ask(&parent, &question, None, move |_| {
-                    player.send(command.clone())
-                }),
+                Choice::Confirm(question, command) => ask(
+                    &parent,
+                    &question,
+                    None,
+                    player_desktop::library::confirmation_action(&command).unwrap_or("确定"),
+                    move |_| player.send(command.clone()),
+                ),
             }
         });
     }

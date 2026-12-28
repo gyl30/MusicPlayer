@@ -24,9 +24,12 @@ impl App {
         } else {
             title.padding(padding::left(if xp { 12 } else { 13 }))
         };
-        let drag = mouse_area(title)
-            .on_press(Message::Drag)
-            .on_double_click(Message::Maximize);
+        let drag = mouse_area(super::player::detail(
+            title.into(),
+            &self.state.analysis_hint,
+        ))
+        .on_press(Message::Drag)
+        .on_double_click(Message::Maximize);
         let buttons = [
             ("minimize", Message::Minimize),
             (
@@ -133,27 +136,28 @@ impl App {
 }
 
 pub fn edges() -> Element<'static, Message> {
+    let edge = Length::Fixed(player_desktop::layout::RESIZE_BORDER);
     let corner = |d: D| {
         let cursor = if matches!(d, D::NorthEast | D::SouthWest) {
             I::ResizingDiagonallyUp
         } else {
             I::ResizingDiagonallyDown
         };
-        grip(d, 8.into(), 6.into(), cursor)
+        grip(d, edge, edge, cursor)
     };
     let line = |a, d, b| {
         row![
             corner(a),
-            grip(d, Fill, 6.into(), I::ResizingVertically),
+            grip(d, Fill, edge, I::ResizingVertically),
             corner(b)
         ]
     };
     column![
         line(D::NorthWest, D::North, D::NorthEast),
         row![
-            grip(D::West, 6.into(), Fill, I::ResizingHorizontally),
+            grip(D::West, edge, Fill, I::ResizingHorizontally),
             space().width(Fill),
-            grip(D::East, 6.into(), Fill, I::ResizingHorizontally)
+            grip(D::East, edge, Fill, I::ResizingHorizontally)
         ]
         .height(Fill),
         line(D::SouthWest, D::South, D::SouthEast)

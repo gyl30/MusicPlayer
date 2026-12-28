@@ -80,9 +80,10 @@ function options(labels, active, command) {
   ]);
 }
 
-function ask(question, value, confirm) {
+function ask(question, value, confirm, action = "确定") {
   const dialog = $("prompt");
   $("question").textContent = question;
+  dialog.querySelector(".primary").textContent = action;
   $("name").hidden = value === null;
   $("name").value = value || "";
   dialog.returnValue = "";
@@ -121,9 +122,9 @@ $("maximize").onclick = () => appWindow.toggleMaximize().catch(showError);
 $("close").onclick = () => appWindow.close().catch(showError);
 function edge(event) {
   if (maximized) return "";
-  const y = event.clientY, x = event.clientX;
-  return (y < 5 ? "North" : y >= innerHeight - 5 ? "South" : "") +
-    (x < 5 ? "West" : x >= innerWidth - 5 ? "East" : "");
+  const y = event.clientY, x = event.clientX, border = 8;
+  return (y < border ? "North" : y >= innerHeight - border ? "South" : "") +
+    (x < border ? "West" : x >= innerWidth - border ? "East" : "");
 }
 document.addEventListener("mousemove", event => {
   const direction = edge(event);
@@ -160,11 +161,12 @@ const volume = $("volume");
 volume.onpointerdown = () => volume.focus();
 volume.oninput = () => {
   range(volume, volume.value);
-  send({ Volume: volume.valueAsNumber });
+  send({ PreviewVolume: volume.valueAsNumber });
 };
+volume.onchange = () => send({ Volume: volume.valueAsNumber });
 function adjustVolume(value) {
-  volume.value = value;
-  volume.oninput();
+  range(volume, value);
+  volume.onchange();
 }
 volume.onkeydown = event => {
   const current = volume.valueAsNumber;
@@ -271,7 +273,11 @@ function render(frame) {
   const previous = state;
   state = frame.state;
   if (!frame.playlists_changed) state.playlists = previous.playlists;
-  if (frame.tint) document.body.style.setProperty("--top", "rgb(" + frame.tint.join(",") + ")");
+  if (frame.tint) {
+    document.body.classList.toggle("tinted", state.theme === "Light" || state.theme === "Dark");
+    document.body.classList.toggle("fade-cover", previous?.theme === state.theme);
+    document.body.style.setProperty("--top", "rgb(" + frame.tint.join(",") + ")");
+  }
   const current = state.current;
   if (frame.icons) {
     icons = Object.fromEntries(Object.entries(frame.icons).map(([key, data]) => [key, "data:image/png;base64," + data]));
@@ -292,7 +298,6 @@ function render(frame) {
   if (frame.cover !== undefined || (frame.icons && !current)) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
-    document.body.classList.toggle("playing", !!frame.cover);
   }
   if (!$("seek").matches(":active")) $("position").textContent = clock(state.position_ms);
   $("duration").textContent = state.duration_ms ? clock(state.duration_ms) : "--:--";
@@ -305,6 +310,9 @@ function render(frame) {
   icon("mode", modeIcons[state.mode], modes[state.mode]);
   const playing = state.playback === "Playing";
   icon("toggle", playing ? "pause" : "play", playing ? "暂停" : "播放");
+  if (previous?.analysis_hint !== state.analysis_hint) {
+    document.querySelector("header").title = state.analysis_hint;
+  }
   if (previous?.status !== state.status) {
     clearTimeout(statusTimer);
     $("status").textContent = state.status;

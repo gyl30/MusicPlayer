@@ -15,7 +15,7 @@ impl App {
         let art = area(k.margin + 6., top, side, side);
         let radius = if k.classic { 0 } else { 12 };
         if let Some(cover) = &self.cover {
-            egui::Image::new(&cover.image)
+            egui::Image::new(cover)
                 .corner_radius(radius)
                 .paint_at(ui, art);
         } else {
@@ -342,7 +342,15 @@ impl App {
         }
         let f = change.unwrap_or(frac).clamp(0., 1.);
         let change = if volume {
-            change
+            if response.is_pointer_button_down_on() {
+                if let Some(value) = change {
+                    self.player
+                        .send(Command::PreviewVolume((value * 100.).round() as u8));
+                }
+                None
+            } else {
+                change
+            }
         } else if response.clicked() || response.drag_stopped() {
             ui.data_mut(|data| data.remove::<f32>(response.id));
             change

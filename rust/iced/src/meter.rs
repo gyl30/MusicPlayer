@@ -99,8 +99,11 @@ impl Widget<Message, Theme, Renderer> for Bar {
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-                if std::mem::take(dragging) && matches!(self.1, Meter::Seek { .. }) {
-                    shell.publish(Message::Seek);
+                if std::mem::take(dragging) {
+                    shell.publish(match self.1 {
+                        Meter::Seek { .. } => Message::Seek,
+                        Meter::Volume { .. } => Message::CommitVolume,
+                    });
                 }
                 return;
             }

@@ -5,7 +5,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [{
-      "title": "MusicPlayer · Tauri",
+      "title": "音乐播放器",
       "width": 540, "height": 740, "minWidth": 340, "minHeight": 400,
       "decorations": false, "visible": false
     }],

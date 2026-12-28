@@ -218,7 +218,7 @@ function updateTracks(previous, frame) {
   }
   if (state.cleanup && state.cleanup.id !== previous?.cleanup?.id) {
     const { message, id } = state.cleanup;
-    ask(message, null, () => send({ ConfirmCleanup: id }));
+    ask(message, null, () => send({ ConfirmCleanup: id }), "移除");
   }
   if (submittedSearch === state.query) focusFirstMatch();
 }
@@ -322,9 +322,9 @@ function imports(listId) {
 }
 function remove(from = source, selection = ids()) {
   if (!selection.length) return;
-  const question = from === null ? `从音乐库和所有歌单移除 ${selection.length} 首歌曲？本地文件会保留。` :
+  const question = from === null ? `从音乐库移除所选的 ${selection.length} 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。` :
     `从歌单移除 ${selection.length} 首歌曲？`;
-  ask(question, null, () => send({ Remove: [from, selection] }));
+  ask(question, null, () => send({ Remove: [from, selection] }), "移除");
 }
 function libraryTools(selection = []) {
   const items = [["响度均衡", options({ Off: "关闭", Track: "单曲均衡", Album: "专辑均衡" }, state.normalization, "Normalize")]];
@@ -346,14 +346,14 @@ function libraryTools(selection = []) {
   return items;
 }
 function reviewMenu(t) {
-  if (!t) return libraryTools();
+  if (!t?.review) return libraryTools();
   const items = [["试听此版", () => send({ Play: t.id })],
-    ["音质信息", t.artist.split(" · ").map(field => [field, null])]];
-  for (const other of tracks.filter(u => u.id !== t.id && u.album === t.album)) {
-    const version = other.title.split(" ")[0];
+    ["音质信息", t.review.quality.map(field => [field, null])]];
+  for (const other of tracks.filter(u => u.review && u.id !== t.id && u.album === t.album)) {
+    const version = other.review.number;
     items.push([`保留此版，合并版本 ${version}`, () =>
-      ask(`保留 ${t.title.split(" ")[0]}，合并版本 ${version} 的歌单引用？原文件均保留。`, null,
-        () => send({ Merge: {keep: t.id, remove: other.id} }))]);
+      ask(`保留 ${t.path}\n合并 ${other.path} 的歌单引用？原文件均保留。`, null,
+        () => send({ Merge: {keep: t.id, remove: other.id} }), "合并")]);
   }
   return [...items, null, ...libraryTools()];
 }
@@ -368,15 +368,6 @@ function contextMenu(row) {
     if (row.list !== null) entries.push(["移动到歌单", targets.map(p => [p.name, () => send({ MoveTo: { from: row.list, to: p.id, ids: selection, before: null } })])]);
     if (row.list !== null) {
       entries.push(["更新歌曲信息", () => send({ Rescan: selection })]);
-      if (!state.query) {
-        const songs = tree.find(b => b.id === row.list).tracks;
-        const first = songs.findIndex(t => selected.has(t.id));
-        const rest = songs.filter(t => !selected.has(t.id));
-        for (const [text, index] of [["上移", first - 1], ["下移", first + 1]]) {
-          entries.push([text, index < 0 || index > rest.length ? null :
-            () => send({ MoveTo: { from: row.list, to: row.list, ids: selection, before: rest[index]?.id ?? null } })]);
-        }
-      }
       entries.push(null, ["从歌单移除", () => remove(row.list, selection)]);
       return entries;
     }
@@ -384,7 +375,7 @@ function contextMenu(row) {
   } else if (row?.list != null) {
     entries.push(...imports(row.list), ["按歌名排序", () => send({ Sort: row.list })], null,
       ["重命名", () => ask("重命名歌单", row.name, name => send({ Rename: [row.list, name] }))],
-      [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？此操作无法撤销，音乐文件会保留。", null, () => send({ Delete: row.list }))], null);
+      [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("确定要删除歌单“" + row.name + "”吗？此操作无法撤销，音乐文件不会被删除。", null, () => send({ Delete: row.list }), "删除")], null);
   }
   if (state.playlist !== null) {
     entries.push(["新建歌单", () => ask("新建歌单", "新建歌单", name => send({ Create: name }))],

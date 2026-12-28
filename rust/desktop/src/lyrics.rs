@@ -17,6 +17,15 @@ pub struct Expansion {
 }
 
 impl Expansion {
+    /// 收起歌词或保存窗口尺寸时，只扣除展开歌词自动增加的宽度。
+    pub fn normal_width(&self, width: f32) -> f32 {
+        if width >= 700. {
+            width - self.growth
+        } else {
+            width
+        }
+    }
+
     /// GTK4、GPUI 不能直接设置窗口位置。X11 可用时通过原生窗口操作。
     #[cfg(target_os = "linux")]
     pub fn resize_x11(
@@ -70,7 +79,7 @@ impl Expansion {
             let previous = std::mem::take(self);
             return if width >= 700. {
                 (
-                    width - previous.growth,
+                    previous.normal_width(width),
                     x.filter(|_| previous.shift > 0.)
                         .map(|x| x + previous.shift),
                 )
@@ -401,8 +410,13 @@ mod tests {
             panel.resize(true, 540., Some(120.), 0.0..700.),
             (700., Some(0.))
         );
+        assert_eq!(panel.normal_width(700.), 540.);
+        assert_eq!(panel.normal_width(699.), 699.);
         assert_eq!(panel.resize(false, 699., Some(0.), 0.0..700.), (699., None));
         assert_eq!(panel.resize(true, 540., None, 0.0..1300.), (900., None));
+        assert_eq!(panel.normal_width(980.), 620.);
+        assert_eq!(panel.resize(false, 980., None, 0.0..1300.), (620., None));
+        assert_eq!(panel.normal_width(980.), 980.);
     }
 
     fn lyrics(lines: &[&str]) -> Snapshot {

@@ -13,7 +13,7 @@ use gtk::{
 };
 use gtk4 as gtk;
 use player_core::{Command, Player, Snapshot, Theme};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc};
 
 fn main() -> anyhow::Result<()> {
     let player = Player::new()?;
@@ -63,7 +63,7 @@ fn build(app: &gtk::Application, player: &Player) {
     let (width, height, maximized) = player.snapshot().window_size;
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("MusicPlayer · GTK4")
+        .title(player_desktop::WINDOW_TITLE)
         .decorated(false)
         .width_request(340)
         .height_request(400)
@@ -73,18 +73,16 @@ fn build(app: &gtk::Application, player: &Player) {
         .build();
     let css = gtk::CssProvider::new();
     css.load_from_data(include_str!("style.css"));
-    let tint = gtk::CssProvider::new();
-    for provider in [&css, &tint] {
-        gtk::style_context_add_provider_for_display(
-            &gtk::prelude::WidgetExt::display(&window),
-            provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
+    gtk::style_context_add_provider_for_display(
+        &gtk::prelude::WidgetExt::display(&window),
+        &css,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
     let root = gtk::Box::new(Vertical, 0);
     root.add_css_class("panel");
     window.set_child(Some(&root));
-    let caption = frame::mount(&root, &window);
+    let mut tint = frame::background(&root, &player.snapshot());
+    let (title_handle, caption) = frame::mount(&root, &window);
     let content = gtk::Box::new(Horizontal, 0);
     content.set_vexpand(true);
     let left = gtk::Box::new(Vertical, 0);
@@ -267,7 +265,14 @@ fn build(app: &gtk::Application, player: &Player) {
         let old = last.as_ref();
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(old, &state) {
             let controller = player.clone();
-            dialogs::ask(&window, &label, None, move |_| controller.send(cmd.clone()));
+            dialogs::ask(&window, &label, None, "移除", move |_| {
+                controller.send(cmd.clone())
+            });
+        }
+        if old.is_none_or(|s| s.analysis_hint != state.analysis_hint) {
+            title_handle.set_tooltip_text(
+                (!state.analysis_hint.is_empty()).then_some(&state.analysis_hint),
+            );
         }
         let restyle = old.is_none_or(|s| s.theme != state.theme);
         let maximized = window.is_maximized();
@@ -288,20 +293,8 @@ fn build(app: &gtk::Application, player: &Player) {
                 set_icon(b, state.theme, name, 20);
             }
         }
-        if restyle
-            || old.is_none_or(|s| match (&s.cover, &state.cover) {
-                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-                (None, None) => false,
-                _ => true,
-            })
-        {
-            if let Some(data) = state.cover.as_ref() {
-                let [r, g, b] = player_desktop::tint::cover_tint(state.theme, data);
-                let [red, green, blue] = player_desktop::tint::cover_tint(state.theme, &[]);
-                tint.load_from_data(&format!(".panel {{ background-image: linear-gradient(to bottom,rgb({r},{g},{b}),rgb({red},{green},{blue}) 55%); }}"));
-            } else {
-                tint.load_from_data("");
-            }
+        if restyle || state.cover_changed(old) {
+            tint(&root, &state);
         }
         let opening = lyrics_toggle.is_active() != open;
         if restyle || opening || old.is_none_or(|s| s.lyrics.is_empty() != state.lyrics.is_empty())

@@ -45,6 +45,12 @@ pub enum Playback {
     Paused,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ReviewVersion {
+    pub number: usize,
+    pub quality: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Track {
     pub id: TrackId,
@@ -56,6 +62,8 @@ pub struct Track {
     pub playlist_names: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_total: Option<std::num::NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Box<ReviewVersion>>,
     pub unavailable: bool,
     pub duration_ms: u64,
 }
@@ -141,11 +149,21 @@ pub struct Snapshot {
     pub scanning: bool,
     pub normalization: Normalization,
     pub analysis_progress: Option<(usize, usize)>,
+    pub analysis_hint: String,
     pub duplicate_groups: usize,
     pub review: bool,
 }
 
 impl Snapshot {
+    /// 封面在快照间共享，播放进度更新不需要重新解码或取色。
+    pub fn cover_changed(&self, previous: Option<&Self>) -> bool {
+        match (previous.map(|s| &s.cover), &self.cover) {
+            (Some(Some(a)), Some(b)) => !Arc::ptr_eq(a, b),
+            (Some(None), None) => false,
+            _ => true,
+        }
+    }
+
     pub fn new_transfer(&self, old: &Self) -> Option<&Transfer> {
         let transfer = self.transfer.as_ref()?;
         (self.playlist.is_some()
@@ -188,6 +206,7 @@ pub enum Command {
     Previous,
     Next,
     Seek(u64),
+    PreviewVolume(u8),
     Volume(u8),
     Mute,
     CycleMode,

@@ -90,7 +90,7 @@ impl App {
             }
         }
         let right = w - k.margin - 16.;
-        if k.button(ui, "search", "搜索歌曲 (Ctrl+F)", pos2(right - 114., y), 20)
+        if k.button(ui, "search", "搜索（Ctrl+F）", pos2(right - 114., y), 20)
             .clicked()
         {
             if self.search != SearchState::Closed {
@@ -223,58 +223,14 @@ impl App {
     }
 
     fn add_menu(&mut self, ui: &mut Ui, s: &Snapshot) {
-        for (name, folder) in [("添加文件", false), ("添加文件夹", true)] {
-            if s.playlist.is_some() && s.playlists.len() > 1 {
-                ui.menu_button(name, |ui| {
-                    for p in s.playlists.iter() {
-                        if ui
-                            .selectable_label(s.playlist == Some(p.id), &p.name)
-                            .clicked()
-                        {
-                            ui.close();
-                            self.pick(folder, Some(p.id));
-                        }
-                    }
-                });
-            } else if ui.button(name).clicked() {
-                ui.close();
-                self.pick(folder, s.playlist);
-            }
-        }
-        if ui.button("新建歌单").clicked() {
-            self.dialog = Some(Dialog::Name(None, "新建歌单".into(), true));
-            ui.close();
+        if let Some(choice) = actions(ui, &self.library.menu(s, Menu::Import)) {
+            self.choose(choice, s);
         }
     }
 
     fn context_menu(&mut self, hit: &egui::Response, s: &Snapshot, index: Option<usize>) {
         if hit.secondary_clicked() {
-            let mut entries = self.library.menu(s, Menu::Context(index));
-            if let Some(row) = index.and_then(|i| self.library.rows.get(i))
-                && let (Some(from), Some(_)) = (row.list, row.id())
-            {
-                let pos = entries
-                    .iter()
-                    .position(|(_, c)| matches!(c, Choice::Separator))
-                    .unwrap_or(entries.len());
-                entries.insert(
-                    pos,
-                    (
-                        "移到歌单末尾".into(),
-                        Choice::Send(Command::MoveTo {
-                            from,
-                            to: from,
-                            ids: self.library.selection(),
-                            before: None,
-                        }),
-                    ),
-                );
-            }
-            if s.playlist.is_none() && !s.review {
-                entries.push((String::new(), Choice::Separator));
-                entries.push(("新建歌单".into(), Choice::Edit(None)));
-            }
-            self.context = entries;
+            self.context = self.library.menu(s, Menu::Context(index));
         }
         let k = Skin::new(s.theme);
         let frame = egui::Frame::new()
@@ -286,26 +242,31 @@ impl App {
             })
             .stroke((1., k.border));
         Popup::context_menu(hit).frame(frame).show(|ui| {
-            let Some(choice) = actions(ui, &self.context) else {
-                return;
-            };
-            match choice {
-                Choice::Files(target) => self.pick(false, target),
-                Choice::Folder(target) => self.pick(true, target),
-                Choice::Send(cmd) => {
-                    if matches!(cmd, Command::MoveTo { .. } | Command::Group(_)) {
-                        self.library.clear();
-                    }
-                    self.player.send(cmd);
-                }
-                Choice::Edit(id) => {
-                    let name = player_desktop::library::playlist_name(s, id);
-                    self.dialog = Some(Dialog::Name(id, name.into(), true));
-                }
-                Choice::Confirm(prompt, cmd) => self.dialog = Some(Dialog::Confirm(prompt, cmd)),
-                Choice::Disabled | Choice::Separator | Choice::Submenu(_) => {}
+            ui.spacing_mut().interact_size.y = 26.;
+            ui.spacing_mut().button_padding.x = 10.;
+            if let Some(choice) = actions(ui, &self.context) {
+                self.choose(choice, s);
             }
         });
+    }
+
+    fn choose(&mut self, choice: Choice, s: &Snapshot) {
+        match choice {
+            Choice::Files(target) => self.pick(false, target),
+            Choice::Folder(target) => self.pick(true, target),
+            Choice::Send(cmd) => {
+                if matches!(cmd, Command::MoveTo { .. } | Command::Group(_)) {
+                    self.library.clear();
+                }
+                self.player.send(cmd);
+            }
+            Choice::Edit(id) => {
+                let name = player_desktop::library::playlist_name(s, id);
+                self.dialog = Some(Dialog::Name(id, name.into(), true));
+            }
+            Choice::Confirm(prompt, cmd) => self.dialog = Some(Dialog::Confirm(prompt, cmd)),
+            Choice::Disabled | Choice::Separator | Choice::Submenu(_) => {}
+        }
     }
 
     pub fn library(
@@ -477,7 +438,13 @@ impl App {
             return;
         };
         let response = egui::Modal::new("confirm".into()).show(ctx, |ui| {
-            ui.set_width(300.);
+            let merge = matches!(dialog, Dialog::Confirm(_, Command::Merge { .. }));
+            let width = if merge {
+                480_f32.min(ctx.content_rect().width() - 32.)
+            } else {
+                300.
+            };
+            ui.set_width(width);
             let mut enter = false;
             let command = match dialog {
                 Dialog::Name(id, text, opening) => {
@@ -502,18 +469,31 @@ impl App {
                     })
                 }
                 Dialog::Confirm(prompt, cmd) => {
-                    ui.label(prompt.as_str());
+                    ScrollArea::vertical()
+                        .max_height(ctx.content_rect().height() - 100.)
+                        .show(ui, |ui| {
+                            ui.label(prompt.as_str());
+                        });
                     Some(cmd.clone())
                 }
             };
             ui.horizontal(|ui| {
-                if ui.button("取消").clicked() {
+                let button = |text| {
+                    let button = Button::new(text);
+                    if merge {
+                        button.min_size(vec2(88., 30.))
+                    } else {
+                        button
+                    }
+                };
+                if ui.add(button("取消")).clicked() {
                     ui.close();
                 }
-                if (ui
-                    .add_enabled(command.is_some(), Button::new("确定"))
-                    .clicked()
-                    || enter)
+                let label = command
+                    .as_ref()
+                    .and_then(player_desktop::library::confirmation_action)
+                    .unwrap_or("确定");
+                if (ui.add_enabled(command.is_some(), button(label)).clicked() || enter)
                     && let Some(command) = command
                 {
                     self.library.clear();
@@ -529,8 +509,6 @@ impl App {
 }
 
 fn actions(ui: &mut Ui, entries: &Entries) -> Option<Choice> {
-    ui.spacing_mut().interact_size.y = 26.;
-    ui.spacing_mut().button_padding.x = 10.;
     let mut selected = None;
     for (name, choice) in entries {
         match choice {

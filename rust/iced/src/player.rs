@@ -217,7 +217,7 @@ impl App {
     }
 }
 
-fn detail<'a>(content: Element<'a, Message>, hint: &'a str) -> Element<'a, Message> {
+pub(super) fn detail<'a>(content: Element<'a, Message>, hint: &'a str) -> Element<'a, Message> {
     if hint.is_empty() {
         return content;
     }

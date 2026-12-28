@@ -13,6 +13,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub const WINDOW_TITLE: &str = "音乐播放器";
+
 #[cfg(target_os = "linux")]
 pub fn x11_window_id(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<u32> {
     use raw_window_handle::RawWindowHandle;

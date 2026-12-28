@@ -5,12 +5,22 @@ use eframe::egui::{
 };
 use player_core::Theme;
 
-pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
+pub fn frame(ui: &Ui, skin: Skin, analysis_hint: &str, tint: Option<&egui::TextureHandle>) {
     let r = ui.max_rect();
     let width = r.width();
     let xp = skin.theme == Theme::Xp;
     let mac = skin.theme == Theme::Mac;
-    let maximized = ui.input(|i| i.viewport().maximized == Some(true));
+    let (maximized, fullscreen) = ui.input(|i| {
+        (
+            i.viewport().maximized == Some(true),
+            i.viewport().fullscreen == Some(true),
+        )
+    });
+    let border = if maximized || fullscreen {
+        0.
+    } else {
+        player_desktop::layout::RESIZE_BORDER
+    };
     if let Some(gradient) = tint {
         egui::Image::new(gradient).paint_at(ui, area(0., 0., width, r.height() * 0.55));
     }
@@ -73,15 +83,25 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
     } else {
         (6., width - if xp { 102. } else { 147. })
     };
-    let drag = ui.interact(
-        area(start, 5., end - start, skin.top - 5.),
-        "title".into(),
-        Sense::CLICK | Sense::DRAG,
-    );
-    if drag.double_clicked() {
-        ui.ctx().send_viewport_cmd(Win::Maximized(!maximized));
-    } else if drag.drag_started() {
-        ui.ctx().send_viewport_cmd(Win::StartDrag);
+    let title = area(start, 0., end - start, skin.top);
+    let interior = r.shrink(border);
+    let drag = ui.interact(title.intersect(interior), "title".into(), Sense::CLICK);
+    if drag.contains_pointer()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let double = ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<player_desktop::layout::TitlePress>(drag.id)
+                .double_click(p.x, p.y)
+        });
+        ui.ctx().send_viewport_cmd(if double {
+            Win::Maximized(!maximized)
+        } else {
+            Win::StartDrag
+        });
+    }
+    if !analysis_hint.is_empty() {
+        drag.on_hover_text(analysis_hint);
     }
     for (i, (name, cmd, hint)) in [
         ("close", Win::Close, "关闭"),
@@ -116,7 +136,7 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
             },
         );
         let hit = ui
-            .interact(rect, ui.id().with(name), Sense::CLICK)
+            .interact(rect.intersect(interior), ui.id().with(name), Sense::CLICK)
             .on_hover_text(hint);
         if mac {
             ui.painter().circle(
@@ -152,19 +172,19 @@ pub fn frame(ui: &Ui, skin: Skin, tint: Option<&egui::TextureHandle>) {
             ui.ctx().send_viewport_cmd(cmd);
         }
     }
-    if !maximized {
-        resize(ui, r);
+    if border > 0. {
+        resize(ui, interior);
     }
 }
 
-fn resize(ui: &Ui, r: Rect) {
+fn resize(ui: &Ui, interior: Rect) {
     let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    let west = p.x <= 6.;
-    let east = p.x >= r.right() - 6.;
-    let north = p.y <= 6.;
-    let south = p.y >= r.bottom() - 6.;
+    let west = p.x < interior.left();
+    let east = p.x >= interior.right();
+    let north = p.y < interior.top();
+    let south = p.y >= interior.bottom();
     let (dir, icon) = match (west, east, north, south) {
         (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNwSe),
         (_, true, true, _) => (D::NorthEast, CursorIcon::ResizeNeSw),

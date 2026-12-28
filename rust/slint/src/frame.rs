@@ -17,7 +17,8 @@ use std::{
 
 fn edge(x: f64, y: f64, width: f64, height: f64) -> Option<ResizeDirection> {
     use ResizeDirection::*;
-    Some(match (x < 5., x > width - 5., y < 5., y > height - 5.) {
+    let b = f64::from(player_desktop::layout::RESIZE_BORDER);
+    Some(match (x < b, x >= width - b, y < b, y >= height - b) {
         (true, _, true, _) => NorthWest,
         (true, _, _, true) => SouthWest,
         (_, true, true, _) => NorthEast,
@@ -35,14 +36,21 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
     ui.window().set_size(LogicalSize::new(w as f32, h as f32));
     ui.window().set_maximized(maximized);
     let weak = ui.as_weak();
+    let clicks = RefCell::new(player_desktop::layout::TitlePress::default());
+    ui.on_title_pressed(move |x, y| {
+        let Some(ui) = weak.upgrade() else { return };
+        if clicks.borrow_mut().double_click(x, y) {
+            ui.window().set_maximized(!ui.window().is_maximized());
+        } else {
+            ui.window().with_winit_window(|w| {
+                let _ = w.drag_window();
+            });
+        }
+    });
+    let weak = ui.as_weak();
     ui.on_window_action(move |action| {
         if let Some(ui) = weak.upgrade() {
             match action.as_str() {
-                "drag" => {
-                    ui.window().with_winit_window(|w| {
-                        let _ = w.drag_window();
-                    });
-                }
                 "minimize" => ui.window().set_minimized(true),
                 "maximize" => ui.window().set_maximized(!ui.window().is_maximized()),
                 "close" => {
@@ -144,7 +152,7 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                 ));
                 let size = window.size();
                 let scale = f64::from(window.scale_factor());
-                let next = if window.is_maximized() {
+                let next = if window.is_maximized() || window.is_fullscreen() {
                     None
                 } else {
                     edge(
@@ -159,6 +167,10 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                     window.with_winit_window(|w| {
                         w.set_cursor(direction.map(CursorIcon::from).unwrap_or_default())
                     });
+                }
+                // 边框覆盖标题栏按钮，避免下层控件覆盖缩放指针。
+                if direction.is_some() {
+                    return EventResult::PreventDefault;
                 }
             }
             WindowEvent::MouseInput {

@@ -143,7 +143,12 @@ impl Engine {
                 for (j, (t, m)) in members.into_iter().enumerate() {
                     let mut track = t.clone();
                     track.album = group.clone();
-                    track.title = format!("{} · {}", j + 1, t.file_name());
+                    let number = j + 1;
+                    track.title = format!("{number} · {}", t.file_name());
+                    track.review = Some(Box::new(ReviewVersion {
+                        number,
+                        quality: m.quality(),
+                    }));
                     track.artist = m.label();
                     track.group_total = total;
                     tracks.push(Arc::new(track));
@@ -215,6 +220,81 @@ mod tests {
                 .recv_timeout(Duration::from_secs(15))?;
             engine.analysis_event(event, audio)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn review_search_matches_displayed_fields_and_keeps_the_whole_group() -> Result<()> {
+        use crate::analysis::{Info, Measurement, Stamp};
+        let root = tempdir()?;
+        let mut db = Library::open(root.path())?;
+        let tracks = ["甲.wav", "乙.wav", "丙.wav", "丁.wav"].map(|name| Track {
+            path: format!("目录/{name}"),
+            ..Default::default()
+        });
+        db.import(None, &tracks)?;
+        let mut engine = Engine::new(db, "test".into())?;
+        let mut audio = Output::default();
+        engine.apply(Command::Open(None), &mut audio)?;
+        let ids = engine.state.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        engine.analysis.groups = vec![ids[..2].to_vec(), ids[2..].to_vec()];
+        for (index, id) in ids.iter().enumerate() {
+            let info = Info {
+                loudness: -18.3,
+                range: 3.5,
+                peak: if index == 0 { 0.2 } else { -2. },
+                high: -45.6,
+                bitrate: if index == 0 { 320 } else { 0 },
+                errors: index == 0,
+                hash: "相同".into(),
+            };
+            engine.analysis.cache.insert(
+                *id,
+                Arc::new(Measurement {
+                    stamp: Stamp {
+                        bytes: 1,
+                        modified: 0,
+                    },
+                    info,
+                    raw: Vec::new(),
+                }),
+            );
+        }
+        engine.apply(Command::Review(true), &mut audio)?;
+        let first = &engine.state.tracks[0];
+        assert!(first.artist.ends_with(" · 解码提示 · 峰值超限"));
+        let review = first.review.as_ref().unwrap();
+        assert_eq!(review.number, 1);
+        assert_eq!(
+            review.quality,
+            [
+                "响度 -18.3 LUFS · 范围 3.5 LU",
+                "峰值 0.2 dBFS · 高频 -45.6 dBFS",
+                "320 kbps",
+                "峰值超限",
+                "解码有提示，请检查首尾",
+            ]
+        );
+        assert_eq!(
+            engine.state.tracks[1]
+                .review
+                .as_ref()
+                .unwrap()
+                .quality
+                .len(),
+            2
+        );
+        let filename = first.file_name().to_owned();
+        for query in ["峰值超限", "第 1 组", "320K", "解码提示", &filename] {
+            engine.apply(Command::Search(query.into()), &mut audio)?;
+            assert_eq!(
+                engine.state.tracks.iter().map(|t| t.id).collect::<Vec<_>>(),
+                ids[..2],
+                "{query}"
+            );
+        }
+        engine.apply(Command::Search("目录".into()), &mut audio)?;
+        assert!(engine.state.tracks.is_empty());
         Ok(())
     }
 

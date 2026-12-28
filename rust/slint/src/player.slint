@@ -20,7 +20,7 @@ export enum Action {
 }
 
 export component PlayerWindow inherits Window {
-    title: "MusicPlayer · Slint";
+    title: "音乐播放器";
     no-frame: true;
     preferred-width: 540px; preferred-height: 740px;
     min-width: 340px; min-height: 400px;
@@ -28,7 +28,11 @@ export component PlayerWindow inherits Window {
     default-font-family: Colors.classic ? "Noto Sans CJK SC" : "";
     background: Colors.page;
     in-out property <int> theme <=> Colors.theme;
-    in property <image> cover-gradient;
+    pure callback cover-gradient(bool, color) -> image;
+    in property <color> cover-target: Colors.page;
+    private property <color> cover-top: root.cover-target;
+    in property <int> fade-ms;
+    animate cover-top { duration: root.fade-ms * 1ms; easing: linear; }
     in property <string> song-title;
     in property <string> artist;
     in property <string> album;
@@ -45,6 +49,7 @@ export component PlayerWindow inherits Window {
     in property <string> hint;
     in property <bool> filtered;
     in property <string> status;
+    in property <string> analysis-hint;
     in property <color> row-selection;
     in property <color> playing-selection;
     in property <[Song]> songs;
@@ -67,7 +72,9 @@ export component PlayerWindow inherits Window {
     in-out property <[MenuItem]> options;
     in property <bool> in-submenu;
     in property <bool> compact-menu;
-    in property <bool> confirmation;
+    in property <string> confirm-action;
+    property <bool> confirmation: root.confirm-action != "";
+    in property <bool> information;
     in property <int> menu-height;
     callback next-option(int, bool) -> int;
     pure callback lyric-button(bool, bool) -> LyricButton;
@@ -109,9 +116,11 @@ export component PlayerWindow inherits Window {
         }
     }
     callback set-volume(float);
+    callback preview-volume(float);
     callback seek(float);
     pure callback preview-time(float) -> string;
     callback window-action(string);
+    callback title-pressed(float, float);
     pure callback drag-data(int) -> data-transfer;
     callback reorder(data-transfer, int, bool);
     callback resize-for-lyrics(bool);
@@ -215,15 +224,18 @@ export component PlayerWindow inherits Window {
         }
 
         Rectangle { background: Colors.page; }
-        if root.cover-gradient.width > 0 : Image {
-            x: 0; y: 0; width: 100%; height: 55%; source: root.cover-gradient;
+        if !Colors.classic && root.cover-top != Colors.page: Image {
+            x: 0; y: 0; width: 100%; height: 55%;
+            source: root.cover-gradient(Colors.dark, root.cover-top);
             image-fit: fill; image-rendering: pixelated;
         }
         Rectangle { border-width: root.frame; border-color: Colors.edge; }
         bar := TitleBar {
             x: root.frame; y: root.frame; width: root.width - 2 * root.frame;
             maximized: root.zoomed;
+            analysis-hint: root.analysis-hint;
             window-action(action) => {root.window-action(action);}
+            title-pressed(x, y) => {root.title-pressed(x, y);}
         }
         page := Rectangle {
             x: root.frame; y: bar.y + bar.height;
@@ -304,6 +316,7 @@ export component PlayerWindow inherits Window {
             volume-bar := Meter {
                 x: parent.width - self.width - 17px; y: controls.y + 9px;
                 width: root.compact ? 38px : 78px; value: root.volume;
+                preview-volume(v) => {root.preview-volume(v);}
                 changed-value(v) => {root.set-volume(v);}
                 adjust(step) => {root.adjust-volume(step);}
             }
@@ -515,24 +528,36 @@ export component PlayerWindow inherits Window {
     if root.options.length > 0: Rectangle {
         TouchArea {pointer-event(e) => {if e.kind == PointerEventKind.down {root.options = [];}}}
         Rectangle {
-            width: root.confirmation ? min(410px, root.width - 10px) : root.compact-menu ? 176px : 208px;
-            height: min(root.height - 10px, root.menu-height * 1px + 10px + self.header);
+            width: root.confirmation ? min(410px, root.width - 10px) : root.information ? 310px : root.compact-menu ? 176px : 208px;
+            height: min(root.height - 10px, self.list-height + 10px + self.header);
+            property <length> list-height: root.confirmation ? max(76px, measure.preferred-height + 12px) : root.menu-height * 1px;
+            measure := Label {
+                visible: false; width: parent.width - 32px;
+                text: root.confirmation ? root.options[0].label : "";
+                overflow: clip; wrap: char-wrap;
+            }
             property <length> header: root.in-submenu || root.confirmation ? 32px : 0px;
             x: clamp(root.menu-x,5px,root.width - self.width - 5px);
             y: clamp(root.menu-y,5px,root.height - self.height - 5px);
             border-radius: root.compact-menu ? 0px : 6px; border-width: 1px; border-color: Colors.edge; background: Colors.surface;
             drop-shadow-blur: 14px; drop-shadow-color: #0003;
             if root.in-submenu || root.confirmation: Rectangle {
-                x: 5px; y: 5px; width: parent.width - 10px; height: 32px;
+                x: 5px; y: 5px; width: root.confirmation ? (parent.width - 10px) / 2 : parent.width - 10px; height: 32px;
                 background: back.has-hover ? Colors.tint : transparent;
                 Label { x: 8px; text: root.confirmation ? "取消" : "‹  返回"; }
                 back := TouchArea { mouse-cursor: pointer; clicked => {root.act(menu-back,0);} }
             }
+            if root.confirmation: Rectangle {
+                x: parent.width / 2; y: 5px; width: self.x - 5px; height: 32px;
+                background: accept.has-hover || root.menu-index == 0 ? Colors.tint : transparent;
+                Label { horizontal-alignment: center; text: root.confirm-action; }
+                accept := TouchArea { mouse-cursor: pointer; clicked => {root.act(choose,0);} }
+            }
             menu-list := ScrollView {
-                content-height: root.menu-height * 1px;
+                content-height: parent.list-height;
                 x: 5px; y: 5px + parent.header; width: parent.width - 10px; height: parent.height - 10px - parent.header;
                 property <int> current: root.menu-index;
-                property <length> row-size: root.confirmation ? 76px : root.compact-menu ? 29px : 32px;
+                property <length> row-size: root.confirmation ? parent.list-height : root.compact-menu ? 29px : 32px;
                 property <length> top: self.current >= 0 && self.current < root.options.length ? root.options[self.current].top * 1px : 0px;
                 changed current => {
                     if self.current < 0 { self.content-y = 0px; }
@@ -541,15 +566,17 @@ export component PlayerWindow inherits Window {
                 for option[i] in root.options: Rectangle {
                     x: 0px; y: option.top * 1px; width: menu-list.width;
                     height: option.separator ? 3px : menu-list.row-size; border-radius: 5px;
-                    background: option.enabled && (option-area.has-hover || root.menu-index == i) ? Colors.tint : transparent;
+                    background: !root.confirmation && option.enabled && (option-area.has-hover || root.menu-index == i) ? Colors.tint : transparent;
                     if option.separator: Rectangle {height: 1px; background: Colors.edge;}
                     if !option.separator: Label {
                         x: root.compact-menu ? 20px : 8px; width: parent.width - self.x - 14px; text: option.label;
-                        wrap: root.confirmation ? word-wrap : no-wrap;
+                        height: parent.height;
+                        overflow: root.confirmation ? clip : elide;
+                        wrap: root.confirmation ? char-wrap : no-wrap;
                         color: option.enabled ? Colors.ink : Colors.menu-disabled;
                     }
                     if option.submenu: Label {x: parent.width - 10px; text: "›"; color: option.enabled ? Colors.muted : Colors.menu-disabled;}
-                    option-area := TouchArea {enabled: option.enabled; mouse-cursor: pointer; clicked => {root.act(choose,i);}}
+                    option-area := TouchArea {enabled: option.enabled && !root.confirmation; mouse-cursor: pointer; clicked => {root.act(choose,i);}}
                 }
             }
         }

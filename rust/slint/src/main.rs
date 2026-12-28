@@ -105,6 +105,9 @@ impl View {
         let active = last.playing_list != next.playing_list
             || last.current.as_ref().map(|t| t.id) != next.current.as_ref().map(|t| t.id);
         let new_lyrics = !Arc::ptr_eq(&last.lyrics, &next.lyrics);
+        if last.analysis_hint != next.analysis_hint {
+            ui.set_analysis_hint(next.analysis_hint.as_str().into());
+        }
         if last.status != next.status {
             ui.set_status(next.status.as_str().into());
         }
@@ -112,10 +115,7 @@ impl View {
         if lyrics_changed {
             ui.set_has_lyrics(!next.lyrics.is_empty());
         }
-        if last.theme != next.theme
-            || !matches!((&last.cover, &next.cover), (None, None))
-                && !matches!((&last.cover,&next.cover),(Some(a),Some(b)) if Arc::ptr_eq(a,b))
-        {
+        if last.theme != next.theme || next.cover_changed(Some(last)) {
             let bytes = next
                 .cover
                 .as_deref()
@@ -125,14 +125,14 @@ impl View {
             } else {
                 cover(png(bytes), next.theme)
             });
-            let background = player_desktop::tint::cover_gradient(next.theme, bytes).map(|ramp| {
-                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                    ramp.as_raw(),
-                    ramp.width(),
-                    ramp.height(),
-                ))
-            });
-            ui.set_cover_gradient(background.unwrap_or_default());
+            let [r, g, b] = player_desktop::tint::target(&next);
+            let ms = if last.theme == next.theme {
+                player_desktop::tint::FADE_TIME.as_millis() as i32
+            } else {
+                0
+            };
+            ui.set_fade_ms(ms);
+            ui.set_cover_target(slint::Color::from_rgb_u8(r, g, b));
         }
         ui.set_filtered(!next.query.is_empty());
         ui.set_playlist(next.playlist.is_some());
@@ -274,7 +274,7 @@ impl View {
                 Choice::Send(player_core::Command::PlayIn(..) | player_core::Command::Play(_))
             ))
         );
-        let confirmation = player_desktop::library::is_confirmation(&entries);
+        let confirmation = player_desktop::library::confirmation(&entries);
         let mut height = 0;
         let labels = entries
             .iter()
@@ -288,8 +288,6 @@ impl View {
                 };
                 height += if item.separator {
                     3
-                } else if confirmation {
-                    76
                 } else if compact {
                     29
                 } else {
@@ -299,7 +297,8 @@ impl View {
             })
             .collect::<Vec<_>>();
         ui.set_menu_index(-1);
-        ui.set_confirmation(confirmation);
+        ui.set_confirm_action(confirmation.unwrap_or_default().into());
+        ui.set_information(player_desktop::library::is_information(&entries));
         ui.set_compact_menu(compact);
         ui.set_menu_height(height);
         ui.set_in_submenu(!self.parent.is_empty());
@@ -477,6 +476,19 @@ fn main() -> anyhow::Result<()> {
         let theme = [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac][theme as usize];
         png(&player_desktop::icon_png(theme, &name, side as u32 * 2))
     });
+    ui.on_cover_gradient(|dark, color| {
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        let top = [color.red(), color.green(), color.blue()];
+        player_desktop::tint::cover_gradient(theme, top)
+            .map(|ramp| {
+                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    ramp.as_raw(),
+                    ramp.width(),
+                    ramp.height(),
+                ))
+            })
+            .unwrap_or_default()
+    });
     ui.set_hold_ms(player_desktop::lyrics::HOLD.as_millis() as i32);
     ui.on_lyric_button(|available, open| {
         let button = player_desktop::transport::lyrics_button(available, open);
@@ -557,6 +569,8 @@ fn main() -> anyhow::Result<()> {
             controller.send(cmd);
         }
     });
+    let controller = player.clone();
+    ui.on_preview_volume(move |v| controller.send(Command::PreviewVolume((v * 100.) as u8)));
     let controller = player.clone();
     ui.on_set_volume(move |v| controller.send(Command::Volume((v * 100.) as u8)));
     let controller = player.clone();

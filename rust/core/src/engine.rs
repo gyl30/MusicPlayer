@@ -20,6 +20,8 @@ struct Session {
     playlist: Option<PlaylistId>,
     current: Option<TrackId>,
     position_ms: u64,
+    #[serde(default)]
+    duration_ms: u64,
     volume: u8,
     #[serde(default)]
     normalization: Normalization,
@@ -83,7 +85,11 @@ impl Engine {
             Some(id) => db.get(id)?,
             None => None,
         };
-        let duration_ms = current.as_ref().map_or(0, |t| t.duration_ms);
+        // 实际解码时长可能比曲库扫描值更准确，也可能是唯一可用的时长。
+        let duration_ms = current.as_ref().map_or(0, |t| match saved.duration_ms {
+            0 => t.duration_ms,
+            ms => ms,
+        });
         let state = Snapshot {
             window_size: window_size(saved.window_size),
             playlist: saved.playlist,
@@ -110,10 +116,9 @@ impl Engine {
             catalog: catalog::Catalog::default(),
             ui,
             state,
-            unmuted: if saved.unmuted == 0 {
-                80
-            } else {
-                saved.unmuted.min(100)
+            unmuted: match (saved.volume, saved.unmuted) {
+                (0, 0) => 80,
+                (0, v) | (v, _) => v.min(100),
             },
 
             order: Order::default(),
@@ -153,6 +158,7 @@ impl Engine {
             playlist: s.playlist,
             current: s.current.as_ref().map(|t| t.id),
             position_ms: s.position_ms,
+            duration_ms: s.duration_ms,
             volume: s.volume,
             normalization: s.normalization,
             mode: s.mode,
@@ -269,13 +275,11 @@ impl Engine {
             }
             lyrics.update(&mut self.state);
             let mut snapshot = self.state.clone();
-            if snapshot.status.is_empty()
-                && let Some((done, total)) = snapshot.analysis_progress
-            {
-                snapshot.status = if done == total && self.want_review {
-                    "正在比对音频指纹…".into()
+            if let Some((done, total)) = snapshot.analysis_progress {
+                snapshot.analysis_hint = if done == total && self.want_review {
+                    "正在比对指纹…".into()
                 } else {
-                    format!("正在分析响度与指纹 {done}/{total}")
+                    format!("分析 {done}/{total}")
                 };
             }
             *output.write().unwrap() = snapshot;
@@ -735,15 +739,16 @@ impl Engine {
                     self.save()?;
                 }
             }
-            Volume(_) | Mute => {
-                if s.volume > 0 {
-                    self.unmuted = s.volume;
-                }
+            PreviewVolume(_) | Volume(_) | Mute => {
                 s.volume = match command {
-                    Volume(v) => v.min(100),
+                    PreviewVolume(v) | Volume(v) => v.min(100),
                     _ if s.volume > 0 => 0,
                     _ => self.unmuted,
                 };
+                // 拖动途中的音量只用于试听，松手后才更新取消静音时恢复的值。
+                if s.volume > 0 && !matches!(command, PreviewVolume(_)) {
+                    self.unmuted = s.volume;
+                }
                 audio.volume(s.volume);
             }
             SetMode(_) | CycleMode => {

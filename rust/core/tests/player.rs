@@ -361,6 +361,30 @@ fn session_is_durable_and_private_to_the_ui() {
     assert_eq!((other.volume, other.theme), (80, Theme::Light));
 }
 
+#[test]
+fn dragging_volume_to_zero_remembers_the_last_committed_level() {
+    let dir = tempdir().unwrap();
+    let open = || Player::open(dir.path(), "drag").unwrap();
+    let player = open();
+    player.send(Volume(63));
+    player.send(PreviewVolume(25));
+    until(&player, |s| s.volume == 25);
+    player.send(PreviewVolume(3));
+    player.send(Volume(0));
+    until(&player, |s| s.volume == 0);
+    drop(player);
+
+    let player = open();
+    player.send(Mute);
+    until(&player, |s| s.volume == 63);
+    player.send(PreviewVolume(10));
+    player.send(Volume(42));
+    player.send(Mute);
+    until(&player, |s| s.volume == 0);
+    player.send(Mute);
+    until(&player, |s| s.volume == 42);
+}
+
 fn saved_session(dir: &Path, ui: &str) -> serde_json::Value {
     let json: String = rusqlite::Connection::open(dir.join("library.sqlite3"))
         .unwrap()
@@ -427,6 +451,39 @@ fn play_pause_seek_and_restore() {
     });
     assert!(saved()["current"].is_null());
     assert_eq!(saved()["position_ms"], 0);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn restored_position_uses_playback_duration_when_library_duration_is_missing() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("test.wav");
+    silence(&path);
+    let open = || Player::open(dir.path(), "duration").unwrap();
+    let player = open();
+    player.send(Import(vec![path]));
+    let track = until(&player, |s| s.tracks.len() == 1).tracks[0].id;
+    drop(player);
+
+    // 模拟标签扫描未能给出时长，但播放解码器能读取时长的文件。
+    rusqlite::Connection::open(dir.path().join("library.sqlite3"))
+        .unwrap()
+        .execute("UPDATE tracks SET duration=0", [])
+        .unwrap();
+    let player = open();
+    player.send(Play(track));
+    until(&player, |s| {
+        s.playback == Playback::Playing && s.duration_ms == 12000
+    });
+    player.send(Toggle);
+    player.send(Seek(5100));
+    until(&player, |s| {
+        s.playback == Playback::Paused && s.position_ms == 5100
+    });
+    drop(player);
+
+    let restored = open().snapshot();
+    assert_eq!((restored.position_ms, restored.duration_ms), (5100, 12000));
 }
 
 #[test]

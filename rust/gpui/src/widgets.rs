@@ -206,8 +206,8 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
                     cx.notify();
                 }
             } else {
-                s.dragging = Some(SliderDrag::Volume);
-                s.player.send(Command::Volume((value * 100.) as u8));
+                s.dragging = Some(SliderDrag::Volume(bounds));
+                s.player.send(Command::PreviewVolume((value * 100.) as u8));
             }
         }
     };
@@ -330,7 +330,7 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
             if e.pressed_button == Some(MouseButton::Left)
                 && matches!(
                     (s.dragging, seek),
-                    (Some(SliderDrag::Seek(_)), true) | (Some(SliderDrag::Volume), false)
+                    (Some(SliderDrag::Seek(_)), true) | (Some(SliderDrag::Volume(_)), false)
                 )
             {
                 drag(s, e.position.x, cx)

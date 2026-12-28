@@ -7,33 +7,23 @@ use iced::{
     widget::{button, container, scrollable, text, tooltip},
 };
 use player_core::{Snapshot, Theme};
-use player_desktop::{icon_png, tint::cover_tint};
+use player_desktop::icon_png;
 use std::{cell::RefCell, collections::HashMap};
 
 pub struct Art {
     pub cover: Option<image::Handle>,
-    pub tint: Color,
     pub skin: Skin,
     icons: RefCell<HashMap<(&'static str, u32), image::Handle>>,
 }
 impl Art {
     pub fn new(s: &Snapshot) -> Self {
         let skin = Skin::new(s.theme);
-        let tint = s
-            .cover
-            .as_ref()
-            .map(|bytes| {
-                let [r, g, b] = cover_tint(s.theme, bytes);
-                Color::from_rgb8(r, g, b)
-            })
-            .unwrap_or(skin.bg);
         let cover = s
             .cover
             .as_ref()
             .and_then(|bytes| artwork(bytes, skin.classic));
         Self {
             skin,
-            tint,
             cover,
             icons: RefCell::default(),
         }

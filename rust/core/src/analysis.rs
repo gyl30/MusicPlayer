@@ -71,13 +71,30 @@ impl Info {
             self.range,
             self.peak,
             self.high,
+            if self.errors { " · 解码提示" } else { "" },
             if self.peak > 0. {
                 " · 峰值超限"
             } else {
                 ""
-            },
-            if self.errors { " · 解码提示" } else { "" }
+            }
         )
+    }
+
+    pub fn quality(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!("响度 {} LUFS · 范围 {} LU", self.loudness, self.range),
+            format!("峰值 {} dBFS · 高频 {} dBFS", self.peak, self.high),
+        ];
+        if self.bitrate > 0 {
+            lines.push(format!("{} kbps", self.bitrate));
+        }
+        if self.peak > 0. {
+            lines.push("峰值超限".into());
+        }
+        if self.errors {
+            lines.push("解码有提示，请检查首尾".into());
+        }
+        lines
     }
 }
 

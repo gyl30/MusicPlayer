@@ -21,6 +21,7 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         path: row.get(1)?,
         playlist_names: None,
         group_total: None,
+        review: None,
         unavailable: false,
         title: row.get(2)?,
         artist: row.get(3)?,

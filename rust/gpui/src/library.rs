@@ -90,7 +90,8 @@ impl View {
             player_core::Theme::Xp => 0x8a877b,
             player_core::Theme::Mac => 0x8a8a8a,
         });
-        let confirmation = player_desktop::library::is_confirmation(&self.menu);
+        let action = player_desktop::library::confirmation(&self.menu);
+        let confirmation = action.is_some();
         let row_height = if confirmation {
             76.
         } else if song_menu {
@@ -113,6 +114,8 @@ impl View {
         .min(size.height - px(12.));
         let width = if confirmation {
             px(410.).min(size.width - px(12.))
+        } else if player_desktop::library::is_information(&self.menu) {
+            px(310.).min(size.width - px(12.))
         } else if song_menu {
             px(176.)
         } else {
@@ -159,25 +162,44 @@ impl View {
                     .bg(p.surface)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(submenu || confirmation, |d| {
-                        d.child(
-                            row()
-                                .id("back")
-                                .flex_none()
-                                .h(px(32.))
-                                .w_full()
-                                .px(px(8.))
-                                .cursor_pointer()
-                                .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
-                                .child(if confirmation {
-                                    "取消"
-                                } else {
-                                    "‹  返回"
-                                })
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.menu_back();
-                                    cx.notify()
-                                })),
-                        )
+                        let back = row()
+                            .id("back")
+                            .flex_1()
+                            .h_full()
+                            .px(px(8.))
+                            .cursor_pointer()
+                            .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
+                            .child(if confirmation {
+                                "取消"
+                            } else {
+                                "‹  返回"
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.menu_back();
+                                cx.notify()
+                            }));
+                        d.child(row().flex_none().h(px(32.)).w_full().child(back).when_some(
+                            action,
+                            |d, action| {
+                                d.child(
+                                    row()
+                                        .id("accept")
+                                        .flex_1()
+                                        .h_full()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(self.menu_index == Some(0), |d| d.bg(p.tint))
+                                        .when(p.window_hovered, |d| d.hover(move |d| d.bg(p.tint)))
+                                        .child(action)
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            if let Some((_, choice)) = s.menu.first() {
+                                                s.apply(choice.clone(), window, cx);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                            },
+                        ))
                     })
                     .child(
                         div()
@@ -199,8 +221,11 @@ impl View {
                                     .id(("option", i))
                                     .role(Role::MenuItem)
                                     .aria_label(text.clone())
-                                    .when(self.menu_index == Some(i), |d| d.bg(p.tint))
-                                    .h(px(row_height))
+                                    .when(!confirmation && self.menu_index == Some(i), |d| {
+                                        d.bg(p.tint)
+                                    })
+                                    .when(confirmation, |d| d.flex_none().min_h(px(row_height)))
+                                    .when(!confirmation, |d| d.h(px(row_height)))
                                     .w_full()
                                     .rounded_md()
                                     .pl(px(if song_menu { 20. } else { 8. }))
@@ -208,12 +233,14 @@ impl View {
                                     .child(
                                         div()
                                             .flex_1()
+                                            .min_w_0()
+                                            .whitespace_normal()
                                             .when(!confirmation, |d| d.truncate())
                                             .child(text.clone()),
                                     )
                                     .when(submenu, |d| d.child("›"))
                                     .when(!enabled, |d| d.text_color(disabled))
-                                    .when(enabled, |d| {
+                                    .when(enabled && !confirmation, |d| {
                                         d.cursor_pointer()
                                             .when(p.window_hovered, |d| {
                                                 d.hover(move |d| d.bg(p.tint))

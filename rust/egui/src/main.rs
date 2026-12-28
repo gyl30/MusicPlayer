@@ -8,11 +8,11 @@ use player_core::{Command, Player, Snapshot, Theme};
 use player_desktop::{
     Tray, TrayEvent,
     library::{Entries, Library, ListKey, SearchState, removal_prompt},
-    tint::cover_gradient,
+    tint::{Fade, cover_gradient},
 };
 use skin::{Skin, area, label};
 use std::{
-    sync::{Arc, mpsc},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -26,6 +26,7 @@ fn main() -> anyhow::Result<()> {
     let (w, h, maximized) = window_size;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_title(player_desktop::WINDOW_TITLE)
             .with_decorations(false)
             .with_maximized(maximized)
             .with_inner_size([w as f32, h as f32])
@@ -43,13 +44,17 @@ fn main() -> anyhow::Result<()> {
                 let _ = sender.send(event);
                 ctx.request_repaint();
             });
+            let state = player.snapshot();
             Ok(Box::new(App {
                 tray: Some(tray),
                 tray_events,
                 hidden: false,
-                query: player.snapshot().query,
-                player,
+                fade: Fade::new(&state),
+                query: state.query,
                 cover: None,
+                player,
+                gradient: None,
+                tint: None,
                 library: Library::default(),
                 previous: None,
                 reveal: None,
@@ -72,12 +77,6 @@ fn main() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-struct CoverArt {
-    bytes: Arc<Vec<u8>>,
-    image: egui::TextureHandle,
-    gradient: Option<egui::TextureHandle>,
-}
-
 struct App {
     player: Player,
     tray: Option<Tray>,
@@ -95,7 +94,10 @@ struct App {
     last_click: Option<(egui::Id, f64)>,
     dialog: Option<library::Dialog>,
     context: Entries,
-    cover: Option<CoverArt>,
+    cover: Option<egui::TextureHandle>,
+    fade: Fade,
+    gradient: Option<egui::TextureHandle>,
+    tint: Option<[u8; 3]>,
     theme: Option<Theme>,
     lyrics: bool,
     expansion: player_desktop::lyrics::Expansion,
@@ -136,10 +138,10 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(150));
         let state = self.player.snapshot();
         let k = Skin::new(state.theme);
-        if self.theme != Some(state.theme) {
+        let restyle = self.theme != Some(state.theme);
+        if restyle {
             k.apply(&ctx);
             self.theme = Some(state.theme);
-            self.cover = None;
         }
         if let Some((label, cmd)) =
             player_desktop::library::cleanup_prompt(self.previous.as_ref(), &state)
@@ -147,26 +149,28 @@ impl eframe::App for App {
             self.dialog = Some(library::Dialog::Confirm(label, cmd));
         }
         self.reveal = self.library.sync(self.previous.as_ref(), &state).reveal;
-        if let Some(ref data) = state.cover {
-            if self
+        let cover_changed = state.cover_changed(self.previous.as_ref());
+        if cover_changed {
+            self.cover = state
                 .cover
                 .as_ref()
-                .is_none_or(|art| !Arc::ptr_eq(&art.bytes, data))
-            {
-                self.cover = skin::texture(&ctx, "cover", data).map(|image| CoverArt {
-                    bytes: data.clone(),
-                    image,
-                    gradient: cover_gradient(state.theme, data).map(|ramp| {
-                        let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                            [1, ramp.height() as usize],
-                            &ramp,
-                        );
-                        ctx.load_texture("cover-gradient", pixels, egui::TextureOptions::NEAREST)
-                    }),
-                });
-            }
-        } else {
-            self.cover = None;
+                .and_then(|data| skin::texture(&ctx, "cover", data));
+        }
+        if cover_changed || restyle {
+            self.fade.update(&state);
+        }
+        let now = Instant::now();
+        let color = self.fade.color(now);
+        if self.tint != Some(color) || restyle {
+            self.tint = Some(color);
+            self.gradient = cover_gradient(state.theme, color).map(|ramp| {
+                let pixels =
+                    egui::ColorImage::from_rgba_unmultiplied([1, ramp.height() as usize], &ramp);
+                ctx.load_texture("cover-gradient", pixels, egui::TextureOptions::NEAREST)
+            });
+        }
+        if self.fade.running(now) {
+            ctx.request_repaint();
         }
         let mut dropped = Vec::new();
         if !egui::Popup::is_any_open(&ctx) {
@@ -188,21 +192,21 @@ impl eframe::App for App {
                 let beside = self.lyrics && size.x >= BESIDE_MIN_WIDTH;
                 let w = size.x - if beside { LYRICS_PANEL_WIDTH } else { 0. };
                 let maximized = ui.input(|i| i.viewport().maximized == Some(true));
-                let new_size = if maximized || self.lyrics {
+                let new_size = if maximized {
                     (self.window_size.0, self.window_size.1, maximized)
                 } else {
-                    (w as u32, size.y as u32, false)
+                    (
+                        self.expansion.normal_width(size.x) as u32,
+                        size.y as u32,
+                        false,
+                    )
                 };
                 if new_size != self.window_size {
                     self.window_size = new_size;
                     self.player
                         .send(Command::WindowSize(new_size.0, new_size.1, new_size.2));
                 }
-                frame::frame(
-                    ui,
-                    k,
-                    self.cover.as_ref().and_then(|art| art.gradient.as_ref()),
-                );
+                frame::frame(ui, k, &state.analysis_hint, self.gradient.as_ref());
                 let center = self.controls(ui, &state, k, w);
                 let y = self.toolbar(ui, &state, k, w, center);
                 if beside {

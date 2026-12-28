@@ -20,7 +20,7 @@ use widgets::{Palette, row};
 #[derive(Clone, Copy)]
 enum SliderDrag {
     Seek(u64),
-    Volume,
+    Volume(Bounds<Pixels>),
 }
 
 struct View {
@@ -40,6 +40,8 @@ struct View {
     started: Instant,
     dragging: Option<SliderDrag>,
     background: Option<Arc<RenderImage>>,
+    fade: player_desktop::tint::Fade,
+    tint: Option<[u8; 3]>,
     saved: (u32, u32, bool),
     bounds: WindowBounds,
     lyrics: bool,
@@ -59,8 +61,8 @@ fn cover(state: &Snapshot) -> Arc<Image> {
     })
 }
 
-fn background(state: &Snapshot) -> Option<Arc<RenderImage>> {
-    let mut ramp = player_desktop::tint::cover_gradient(state.theme, state.cover.as_ref()?)?;
+fn background(state: &Snapshot, color: [u8; 3]) -> Option<Arc<RenderImage>> {
+    let mut ramp = player_desktop::tint::cover_gradient(state.theme, color)?;
     for pixel in ramp.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -98,7 +100,9 @@ impl View {
             library,
             dragging: None,
             started: Instant::now(),
-            background: background(&state),
+            background: None,
+            fade: player_desktop::tint::Fade::new(&state),
+            tint: None,
             saved: state.window_size,
             bounds: if zoom {
                 WindowBounds::Maximized(bounds)
@@ -127,20 +131,14 @@ impl View {
             self.started = Instant::now();
             self.lyric_scroll.reset(next.line);
         }
-        let cover_changed = match (&last.cover, &next.cover) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
-            _ => true,
-        };
+        let cover_changed = next.cover_changed(Some(last));
         if cover_changed {
             self.cover.clone().remove_asset(cx);
             self.cover = cover(&next);
         }
         if cover_changed || last.theme != next.theme {
-            if let Some(previous) = self.background.take() {
-                cx.drop_image(previous, None);
-            }
-            self.background = background(&next);
+            self.fade.update(&next);
+            self.tint = None;
         }
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
             self.menu = vec![(label, Choice::Send(cmd))];
@@ -433,6 +431,18 @@ fn list_key(key: &str, size: gpui::Size<Pixels>) -> Option<ListKey> {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.state.theme, window.is_window_hovered());
+        let now = Instant::now();
+        let top = self.fade.color(now);
+        if self.tint != Some(top) {
+            self.tint = Some(top);
+            if let Some(previous) = self.background.take() {
+                cx.drop_image(previous, Some(window));
+            }
+            self.background = background(&self.state, top);
+        }
+        if self.fade.running(now) {
+            window.request_animation_frame();
+        }
         self.bounds = window.window_bounds();
         let size = window.viewport_size();
         let zoomed = window.is_maximized();
@@ -446,14 +456,7 @@ impl Render for View {
             (self.saved.0, self.saved.1, true)
         } else {
             (
-                f32::from(
-                    size.width
-                        - if beside {
-                            px(self.expansion.growth)
-                        } else {
-                            px(0.)
-                        },
-                ) as u32,
+                self.expansion.normal_width(size.width.into()) as u32,
                 f32::from(size.height) as u32,
                 false,
             )
@@ -552,9 +555,15 @@ impl Render for View {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| {
-                    if let Some(SliderDrag::Seek(ms)) = s.dragging.take() {
-                        s.player.send(Command::Seek(ms));
+                cx.listener(|s, e: &gpui::MouseUpEvent, _, _| {
+                    match s.dragging.take() {
+                        Some(SliderDrag::Seek(ms)) => s.player.send(Command::Seek(ms)),
+                        Some(SliderDrag::Volume(bounds)) => {
+                            let ratio =
+                                ((e.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                            s.player.send(Command::Volume((ratio * 100.) as u8));
+                        }
+                        None => {}
                     }
                     s.bar_drag = None;
                 }),
@@ -614,8 +623,8 @@ impl Render for View {
                         .child(self.state.status.clone()),
                 )
             })
-            .when(!zoomed, |d| {
-                d.children(frame::handles(size.width, size.height))
+            .when(!zoomed && !window.is_fullscreen(), |d| {
+                d.children(frame::handles(size.width, size.height, border))
             })
             .when(!self.menu.is_empty(), |d| {
                 d.child(self.popup_view(p, size, cx))
@@ -633,7 +642,7 @@ async fn open_player(view: gpui::Entity<View>, cx: &mut gpui::AsyncApp) -> anyho
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        window.set_window_title("MusicPlayer · GPUI");
+        window.set_window_title(player_desktop::WINDOW_TITLE);
         view.update(cx, |view, cx| {
             view.dragging = None;
             view.bar_drag = None;
