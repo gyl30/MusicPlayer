@@ -15,6 +15,7 @@ struct View {
     lyric_layout: player_desktop::lyrics::Layout,
     library: Library,
     model: Rc<VecModel<Song>>,
+    selected_rows: Vec<usize>,
     menu: Entries,
     parent: Entries,
     rename: Option<PlaylistId>,
@@ -192,7 +193,7 @@ impl View {
         }
         if let Some(i) = update.reveal {
             if !update.rebuilt {
-                self.refresh_selection();
+                self.refresh_selection(Some(i));
             }
             ui.invoke_reveal(i as i32);
         }
@@ -210,7 +211,7 @@ impl View {
         if let Some(i) = self.library.select_first(&self.snapshot) {
             self.open_source(player);
             if self.model.row_count() == self.library.rows.len() {
-                self.refresh_selection();
+                self.refresh_selection(Some(i));
             } else {
                 self.rows(ui);
             }
@@ -218,17 +219,34 @@ impl View {
         }
     }
 
-    fn refresh_selection(&self) {
-        for (i, mut song) in self.model.iter().enumerate() {
-            let selected = self.library.selected(i);
-            if song.selected != selected {
+    fn refresh_selection(&mut self, single: Option<usize>) {
+        let set = |i, selected| {
+            if let Some(mut song) = self.model.row_data(i)
+                && song.selected != selected
+            {
                 song.selected = selected;
                 self.model.set_row_data(i, song);
+            }
+        };
+        for i in self.selected_rows.drain(..) {
+            if !self.library.selected(i) {
+                set(i, false);
+            }
+        }
+        let candidates = match single {
+            Some(i) if i < self.model.row_count() => i..i + 1,
+            _ => 0..self.model.row_count(),
+        };
+        for i in candidates {
+            if self.library.selected(i) {
+                set(i, true);
+                self.selected_rows.push(i);
             }
         }
     }
 
-    fn rows(&self, ui: &PlayerWindow) {
+    fn rows(&mut self, ui: &PlayerWindow) {
+        self.selected_rows.clear();
         let rows = self
             .library
             .rows
@@ -245,7 +263,13 @@ impl View {
                 expanded: r.expanded,
                 expandable: r.expandable,
                 active: r.is_current(&self.snapshot),
-                selected: self.library.selected(i),
+                selected: {
+                    let selected = self.library.selected(i);
+                    if selected {
+                        self.selected_rows.push(i);
+                    }
+                    selected
+                },
             })
             .collect::<Vec<_>>();
         if rows.len() != self.model.row_count() {
@@ -410,7 +434,8 @@ impl View {
                 if action == Action::Expand {
                     self.toggle(ui, index);
                 } else {
-                    self.refresh_selection();
+                    let single = action == Action::Select && !self.ctrl && !self.shift;
+                    self.refresh_selection(single.then_some(index));
                 }
                 return None;
             }
@@ -423,12 +448,12 @@ impl View {
                     _ => {
                         if !self.library.selected(index) {
                             self.library.select(index, false, false);
-                            self.refresh_selection();
+                            self.refresh_selection(Some(index));
                         }
                         Menu::Context(Some(index))
                     }
                 };
-                self.menu(ui, self.library.menu(state, menu));
+                self.menu(ui, self.library.menu(&self.snapshot, menu));
                 return None;
             }
             Action::SubmitSearch => {
@@ -534,7 +559,7 @@ fn main() -> anyhow::Result<()> {
             return -1;
         };
         view.open_source(&controller);
-        view.refresh_selection();
+        view.refresh_selection((!extend).then_some(index));
         index as i32
     });
     let controller = player.clone();
