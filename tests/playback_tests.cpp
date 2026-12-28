@@ -1878,6 +1878,49 @@ private slots:
         QCOMPARE(window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->childCount(), 1);
     }
 
+    void system_theme_restore()
+    {
+        auto restore = preserve_theme();
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        settings.remove("appearance");
+        // 兼容旧配置，只保存了当前主题，尚无夜间模式记录。
+        save_theme(app_theme::xp);
+        playlist_window window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const QSize initial_size = window.size();
+        auto* close = window.findChild<QWidget*>("windowCloseButton");
+        QVERIFY(close != nullptr);
+        const auto close_on_left = [&] { return close->mapTo(&window, QPoint()).x() < 20; };
+        for (const auto light : {app_theme::xp, app_theme::mac, app_theme::light})
+        {
+            if (light != app_theme::xp) apply_app_theme(light);
+            apply_system_theme(true);
+            QCOMPARE(current_theme(), app_theme::dark);
+            QTRY_VERIFY(!close_on_left());
+            apply_system_theme(true);
+            apply_system_theme(false);
+            QCOMPARE(current_theme(), light);
+            QCOMPARE(saved_theme(), light);
+            QTRY_COMPARE(close_on_left(), light == app_theme::mac);
+            QCOMPARE(window.size(), initial_size);
+        }
+
+        apply_system_theme(true);
+        apply_app_theme(app_theme::mac);
+        apply_system_theme(true);
+        QCOMPARE(current_theme(), app_theme::mac);
+        apply_app_theme(app_theme::dark);
+        apply_system_theme(false);
+        QCOMPARE(current_theme(), app_theme::mac);
+        QTRY_VERIFY(close_on_left());
+
+        apply_system_theme(true);
+        settings.setValue("appearance/lightTheme", "dark");
+        apply_system_theme(false);
+        QCOMPARE(current_theme(), app_theme::light);
+    }
+
     void theme_toggle()
     {
         auto restore = preserve_theme();

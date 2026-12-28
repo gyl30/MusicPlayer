@@ -18,6 +18,7 @@ pub use model::*;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Sender, unbounded};
 use directories::ProjectDirs;
+use engine::appearance::SystemTheme;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -29,6 +30,7 @@ pub struct Player(Arc<Client>);
 
 struct Client {
     commands: Option<Sender<Command>>,
+    _system_theme: Option<SystemTheme>,
     snapshot: Arc<RwLock<Snapshot>>,
     updates: async_channel::Receiver<()>,
     worker: Option<JoinHandle<()>>,
@@ -64,7 +66,7 @@ impl Player {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("default");
-        let player = Self::open(&dir, ui)?;
+        let player = Self::start(&dir, ui, Some(SystemTheme::watch()))?;
         let paths: Vec<_> = args.map(PathBuf::from).collect();
         if !paths.is_empty() {
             player.send(Command::Import(paths));
@@ -73,16 +75,27 @@ impl Player {
     }
 
     pub fn open(dir: &Path, ui: &str) -> Result<Self> {
+        Self::start(dir, ui, None)
+    }
+
+    fn start(dir: &Path, ui: &str, system_theme: Option<SystemTheme>) -> Result<Self> {
         let (commands, rx) = unbounded();
-        let engine = engine::Engine::new(library::Library::open(dir)?, ui.to_owned())?;
+        let mut engine = engine::Engine::new(library::Library::open(dir)?, ui.to_owned())?;
+        let changes = system_theme
+            .as_ref()
+            .map_or_else(crossbeam_channel::never, |monitor| {
+                monitor.initialize(&mut engine);
+                monitor.changes.clone()
+            });
         let snapshot = Arc::new(RwLock::new(engine.state.clone()));
         let output = snapshot.clone();
         let (notify, updates) = async_channel::bounded(1);
         let worker = thread::Builder::new()
             .name("music-player".into())
-            .spawn(move || engine.run(rx, output, notify))?;
+            .spawn(move || engine.run(rx, changes, output, notify))?;
         Ok(Self(Arc::new(Client {
             commands: Some(commands),
+            _system_theme: system_theme,
             snapshot,
             updates,
             worker: Some(worker),

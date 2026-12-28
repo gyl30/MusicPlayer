@@ -17,6 +17,7 @@ crossbeam-channel = "0.5"
 directories = "6"
 walkdir = "2"
 notify = "9.0.1"
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "callback", "color-scheme"] }
 rand = "0.9"
 rusqlite = { version = "0.44", features = ["bundled"] }
 lofty = "0.26"

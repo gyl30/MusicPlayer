@@ -7,6 +7,7 @@
 #include "log.h"
 #include "scoped_exit.h"
 #include "playlist_window.h"
+#include "system_theme.h"
 
 extern "C"
 {
@@ -36,6 +37,7 @@ int main(int argc, char* argv[])
 
     QApplication::setWindowIcon(QIcon(":/icons/app_icon.svg"));
     playlist_window main_window;
+    watch_system_theme();
     main_window.show();
     // 日志末尾没有这一行说明程序是崩溃或被强制结束的。
     const int exit_code = QApplication::exec();

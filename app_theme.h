@@ -15,5 +15,7 @@ enum class app_theme
 [[nodiscard]] app_theme saved_theme();
 // 对整个程序应用主题并保存；样式表无法读取时保持原来的主题。
 void apply_app_theme(app_theme theme);
+// 仅在系统明暗变化时切换，保留用户在同一模式下的手动选择。
+void apply_system_theme(bool dark);
 
 #endif

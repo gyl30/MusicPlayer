@@ -49,6 +49,11 @@ cargo run --locked -p musicplayer-iced -- "$HOME/Music"
 六个界面分别用各自的框架实现。首次运行时打开「歌单」页，窗口大小为 540 × 740，
 最小为 340 × 400。通过右上方的调色板图标可切换亮色、暗色、XP 和 Mac 主题。
 
+系统进入夜间模式时，播放器自动切到暗色。退出夜间模式时，恢复最近使用的亮色、XP 或 Mac 主题。
+例如，白天使用 XP，夜间关闭播放器，第二天打开时会恢复 XP。
+手动选择立即生效，重启后也保留，直到系统再次切换明暗。六个界面分别记忆主题。
+Linux 通过桌面门户的 `org.freedesktop.appearance` 获取配色偏好。
+
 | 操作 | 方法 |
 | --- | --- |
 | 导入 | 点击加号选择文件或文件夹。有多个歌单时，在子菜单选择接收歌单。音乐库页直接导入曲库。文件选择器和目录扫描共用支持的扩展名，包括 Rust 版保留的 `.aac`。把文件拖到歌单名或其中的歌曲上可指定目标歌单 |
@@ -131,6 +136,7 @@ cargo build --workspace --locked
 /usr/bin/python3 tests/check_rust_ui.py --playback target/debug/musicplayer-iced
 /usr/bin/python3 tests/check_ui_layout.py --qt build-release/MusicPlayer
 /usr/bin/python3 tests/check_ui_layout.py --lyrics --ui egui --ui iced
+/usr/bin/python3 tests/check_system_theme.py
 /usr/bin/python3 tests/check_ui_drag.py
 /usr/bin/python3 tests/check_ui_interaction.py --qt build-release/MusicPlayer
 /usr/bin/python3 tests/check_ui_parity.py --qt build-release/MusicPlayer --output /tmp/musicplayer-parity
@@ -138,7 +144,10 @@ cargo build --workspace --locked
 /usr/bin/python3 tests/check_ui_wheel.py --qt build-release/MusicPlayer
 ```
 
-默认用例模拟托盘服务。`--playback` 需要可用的音频输出，使用 xdotool 操作窗口，验证双击播放、
+`check_system_theme.py` 使用隔离的桌面门户，检查夜间启动、日间恢复、手动选择和重启后的实际窗口配色。
+可用 `--ui iced` 指定单个界面。
+
+`check_rust_ui.py` 默认用例模拟托盘服务。`--playback` 需要可用的音频输出，使用 xdotool 操作窗口，验证双击播放、
 切歌、暂停、跳转、静音、模式切换和调整窗口大小，重启后核对会话和窗口尺寸。
 
 `check_audio_output.py` 在临时目录启动独立的 PulseAudio 服务，播放静音 WAV。

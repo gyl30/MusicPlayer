@@ -10,6 +10,8 @@ namespace
 {
 constexpr const char* kThemeProperty = "theme";
 constexpr const char* kThemeSetting = "appearance/theme";
+constexpr const char* kLightThemeSetting = "appearance/lightTheme";
+constexpr const char* kSystemDarkSetting = "appearance/systemDark";
 
 struct theme_entry
 {
@@ -24,6 +26,15 @@ constexpr std::array<theme_entry, 4> kThemes{{
     {app_theme::xp, "xp", ":/style/stylesheet-xp.qss"},
     {app_theme::mac, "mac", ":/style/stylesheet-mac.qss"},
 }};
+
+app_theme theme_from_name(const QString& name, app_theme fallback)
+{
+    for (const auto& entry : kThemes)
+    {
+        if (name == entry.name) return entry.theme;
+    }
+    return fallback;
+}
 }  // namespace
 
 app_theme current_theme() { return static_cast<app_theme>(qApp->property(kThemeProperty).toInt()); }
@@ -31,13 +42,9 @@ app_theme current_theme() { return static_cast<app_theme>(qApp->property(kThemeP
 app_theme saved_theme()
 {
     const QSettings settings("MusicPlayer", "MusicPlayer");
-    const QString name = settings.value(kThemeSetting).toString();
-    for (const auto& entry : kThemes)
-    {
-        if (name == entry.name) return entry.theme;
-    }
     // 旧版本只保存是否使用暗色。
-    return settings.value("appearance/dark", false).toBool() ? app_theme::dark : app_theme::light;
+    const auto fallback = settings.value("appearance/dark", false).toBool() ? app_theme::dark : app_theme::light;
+    return theme_from_name(settings.value(kThemeSetting).toString(), fallback);
 }
 
 void apply_app_theme(app_theme theme)
@@ -53,5 +60,22 @@ void apply_app_theme(app_theme theme)
     QApplication::setFont(font);
     qApp->setProperty(kThemeProperty, static_cast<int>(theme));
     qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
-    QSettings("MusicPlayer", "MusicPlayer").setValue(kThemeSetting, entry.name);
+    QSettings settings("MusicPlayer", "MusicPlayer");
+    settings.setValue(kThemeSetting, entry.name);
+    if (theme != app_theme::dark) settings.setValue(kLightThemeSetting, entry.name);
+}
+
+void apply_system_theme(bool dark)
+{
+    QSettings settings("MusicPlayer", "MusicPlayer");
+    if (settings.value(kSystemDarkSetting, false).toBool() == dark) return;
+
+    auto target = app_theme::dark;
+    if (!dark)
+    {
+        target = theme_from_name(settings.value(kLightThemeSetting).toString(), app_theme::light);
+        if (target == app_theme::dark) target = app_theme::light;
+    }
+    if (current_theme() != target) apply_app_theme(target);
+    if (current_theme() == target) settings.setValue(kSystemDarkSetting, dark);
 }

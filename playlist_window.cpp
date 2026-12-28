@@ -709,7 +709,6 @@ void playlist_window::show_theme_menu()
         return;
     }
     apply_app_theme(static_cast<app_theme>(chosen->data().toInt()));
-    arrange_title_bar();
 }
 
 void playlist_window::update_resize_handles()
@@ -832,6 +831,7 @@ void playlist_window::update_lyrics_geometry()
 void playlist_window::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::StyleChange && !window_buttons_.isEmpty()) arrange_title_bar();
     if (event->type() == QEvent::WindowStateChange && lyrics_panel_ != nullptr)
     {
         update_resize_handles();

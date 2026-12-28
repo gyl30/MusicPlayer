@@ -1,4 +1,5 @@
 mod analysis;
+pub(crate) mod appearance;
 use crate::{
     library::Library,
     playback::Output,
@@ -27,6 +28,10 @@ struct Session {
     normalization: Normalization,
     mode: Mode,
     theme: Theme,
+    #[serde(default)]
+    light_theme: Theme,
+    #[serde(default)]
+    system_dark: bool,
     grouping: Grouping,
     queue: Option<PlaylistId>,
 }
@@ -53,6 +58,8 @@ pub struct Engine {
     version: i64,
     ui: String,
     unmuted: u8,
+    light_theme: Theme,
+    system_dark: bool,
     order: Order,
     retries: usize,
     retry: Receiver<std::time::Instant>,
@@ -116,6 +123,12 @@ impl Engine {
             catalog: catalog::Catalog::default(),
             ui,
             state,
+            light_theme: match (saved.theme, saved.light_theme) {
+                (Theme::Dark, Theme::Dark) => Theme::Light,
+                (Theme::Dark, previous) => previous,
+                (light, _) => light,
+            },
+            system_dark: saved.system_dark,
             unmuted: match (saved.volume, saved.unmuted) {
                 (0, 0) => 80,
                 (0, v) | (v, _) => v.min(100),
@@ -163,6 +176,8 @@ impl Engine {
             normalization: s.normalization,
             mode: s.mode,
             theme: s.theme,
+            light_theme: self.light_theme,
+            system_dark: self.system_dark,
             grouping: if s.review {
                 self.original_grouping
             } else {
@@ -220,6 +235,7 @@ impl Engine {
     pub fn run(
         mut self,
         rx: Receiver<Command>,
+        mut theme_changes: Receiver<bool>,
         output: Arc<RwLock<Snapshot>>,
         notify: async_channel::Sender<()>,
     ) {
@@ -235,6 +251,13 @@ impl Engine {
                 recv(rx) -> msg => match msg {
                     Ok(command) => self.apply(command, &mut audio),
                     Err(_) => break,
+                },
+                recv(theme_changes) -> event => {
+                    match event {
+                        Ok(dark) => self.system_theme_changed(dark),
+                        Err(_) => theme_changes = crossbeam_channel::never(),
+                    }
+                    Ok(())
                 },
                 recv(self.analysis.events) -> msg => match msg{
                     Ok(event)=>self.analysis_event(event,&mut audio),
@@ -680,7 +703,7 @@ impl Engine {
                 self.enqueue(paths, ScanKind::Refresh)?;
             }
             WindowSize(w, h, maximized) => s.window_size = window_size((w, h, maximized)),
-            SetTheme(theme) => s.theme = theme,
+            SetTheme(theme) => self.choose_theme(theme),
             PlayIn(list, id) => {
                 ensure!(self.db.contains(list, id)?, "歌单中没有这首歌");
                 if s.playlist != Some(list) {
@@ -768,12 +791,13 @@ impl Engine {
                 }
             }
             CycleTheme => {
-                s.theme = match s.theme {
+                let next = match s.theme {
                     Theme::Light => Theme::Dark,
                     Theme::Dark => Theme::Xp,
                     Theme::Xp => Theme::Mac,
                     Theme::Mac => Theme::Light,
-                }
+                };
+                self.choose_theme(next);
             }
             Search(query) => {
                 let trimmed = query.trim();
