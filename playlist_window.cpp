@@ -44,6 +44,8 @@
 #include "quick_editor.h"
 #include "playlist_window.h"
 #include "playlist_manager.h"
+#include "folder_sync.h"
+#include <QToolTip>
 #include "playback_controller.h"
 #include "lyrics_widget.h"
 #include "song_delegate.h"
@@ -291,7 +293,6 @@ constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
 // 再矮时播放区会被压缩，歌名和进度条重叠。
 constexpr QSize kMinWindowSize{340, 400};
-const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm"};
 
 // 文件夹及其子文件夹中的音频文件，按路径自然顺序排列。
 static QStringList audio_files_in_folder(const QString& folder)
@@ -916,6 +917,12 @@ void playlist_window::setup_connections()
             &playlist_window::on_remove_songs_action);
     connect(song_tree_widget_, &QTreeWidget::customContextMenuRequested, this, &playlist_window::on_song_tree_context_menu_requested);
 
+    connect(new QShortcut(Qt::Key_F5, this), &QShortcut::activated, playlist_manager_, &playlist_manager::refresh_folders);
+    connect(playlist_manager_, &playlist_manager::refresh_finished, this, [this](const QString& message)
+    {
+        QToolTip::showText(mapToGlobal(rect().center()), message, this);
+    });
+    connect(playlist_manager_, &playlist_manager::paths_changed, this, &playlist_window::on_paths_changed);
     connect(playlist_manager_, &playlist_manager::playlist_added, this, &playlist_window::on_playlist_added);
     connect(playlist_manager_, &playlist_manager::playlist_removed, this, &playlist_window::on_playlist_removed);
     connect(playlist_manager_, &playlist_manager::playlist_renamed, this, &playlist_window::on_playlist_renamed);
@@ -1470,6 +1477,50 @@ void playlist_window::on_playlist_removed(qint64 playlist_id)
 
 void playlist_window::on_playlist_renamed(qint64 playlist_id) { on_songs_changed(playlist_id); }
 
+void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed)
+{
+    for (auto& path : library_queue_) path = renamed.value(path, path);
+    if (renamed.contains(current_playing_file_path_))
+    {
+        current_playing_file_path_ = renamed.value(current_playing_file_path_);
+        library_view_->set_playing_path(current_playing_file_path_);
+        save_playback_state();
+    }
+
+    // 只重建涉及变更的歌单，按照新路径恢复选中项和键盘焦点。
+    const QSet<QString> deleted(removed.cbegin(), removed.cend());
+    for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
+    {
+        auto* list = song_tree_widget_->topLevelItem(i);
+        bool changed = false;
+        QSet<QString> selected;
+        QString current;
+        for (int j = 0; j < list->childCount(); ++j)
+        {
+            auto* item = list->child(j);
+            auto path = item->data(0, Qt::UserRole).toString();
+            if (renamed.contains(path))
+            {
+                path = renamed.value(path);
+                item->setData(0, Qt::UserRole, path);
+                changed = true;
+            }
+            if (deleted.contains(path)) changed = true;
+            if (item->isSelected()) selected.insert(path);
+            if (item == song_tree_widget_->currentItem()) current = path;
+        }
+        if (!changed) continue;
+        on_songs_changed(list->data(0, Qt::UserRole).toLongLong());
+        for (int j = 0; j < list->childCount(); ++j)
+        {
+            auto* item = list->child(j);
+            const auto path = item->data(0, Qt::UserRole).toString();
+            if (selected.contains(path)) item->setSelected(true);
+            if (path == current) song_tree_widget_->setCurrentItem(item, 0, QItemSelectionModel::NoUpdate);
+        }
+    }
+}
+
 void playlist_window::on_songs_changed(qint64 playlist_id)
 {
     QTreeWidgetItem* item = find_item_by_id(song_tree_widget_, playlist_id);
@@ -1645,21 +1696,21 @@ void playlist_window::on_song_tree_context_menu_requested(const QPoint& pos)
     if (context_menu_item_ == nullptr)
     {
         auto* new_playlist_action = context_menu.addAction("新建歌单");
-        auto* cleanup_action = context_menu.addAction("清理失效文件");
+        auto* cleanup_action = context_menu.addAction("清理失效歌曲");
         connect(new_playlist_action, &QAction::triggered, this, &playlist_window::on_create_playlist_action);
         connect(cleanup_action, &QAction::triggered, this, &playlist_window::on_cleanup_invalid_action);
     }
     else if (context_menu_item_->parent() == nullptr)
     {
-        auto* add_songs_action = context_menu.addAction("添加文件…");
-        auto* add_folder_action = context_menu.addAction("添加文件夹…");
-        auto* sort_playlist_action = context_menu.addAction("排序歌单");
+        auto* add_songs_action = context_menu.addAction("添加文件");
+        auto* add_folder_action = context_menu.addAction("添加文件夹");
+        auto* sort_playlist_action = context_menu.addAction("按歌名排序");
         context_menu.addSeparator();
         auto* rename_action = context_menu.addAction("重命名");
         auto* delete_action = context_menu.addAction("删除歌单");
         context_menu.addSeparator();
         auto* new_playlist_action = context_menu.addAction("新建歌单");
-        auto* cleanup_action = context_menu.addAction("清理失效文件");
+        auto* cleanup_action = context_menu.addAction("清理失效歌曲");
 
         if (song_tree_widget_->topLevelItemCount() == 1)
         {
@@ -1684,9 +1735,15 @@ void playlist_window::on_song_tree_context_menu_requested(const QPoint& pos)
         }
         // 操作对象在打开菜单时确定，菜单打开期间切歌不影响它。
         const song_selection songs = selected_songs();
+        const qint64 source_id = context_menu_item_->parent()->data(0, Qt::UserRole).toLongLong();
+        const auto path = context_menu_item_->data(0, Qt::UserRole).toString();
+        context_menu.addAction("播放", this, [this, source_id, path]
+        {
+            auto* song = find_song_child_by_path(find_item_by_id(song_tree_widget_, source_id), path);
+            if (song) on_tree_item_double_clicked(song, 0);
+        });
         QMenu* copy_menu = context_menu.addMenu("添加到歌单");
         QMenu* move_menu = context_menu.addMenu("移动到歌单");
-        const qint64 source_id = context_menu_item_->parent()->data(0, Qt::UserRole).toLongLong();
         for (const auto& playlist : playlist_manager_->get_all_playlists())
         {
             if (playlist.id == source_id)
@@ -1701,6 +1758,10 @@ void playlist_window::on_song_tree_context_menu_requested(const QPoint& pos)
         }
         copy_menu->setEnabled(!copy_menu->isEmpty());
         move_menu->setEnabled(!move_menu->isEmpty());
+        context_menu.addAction("更新歌曲信息", this, [this, songs]
+        {
+            if (!playlist_manager_->rescan_songs(songs.paths)) warn_save_failed(this, "歌曲信息未能更新");
+        });
         context_menu.addSeparator();
         auto* remove_songs_action = context_menu.addAction("从歌单移除");
         connect(remove_songs_action, &QAction::triggered, this, [this, songs] { remove_songs(songs); });
@@ -1780,7 +1841,7 @@ void playlist_window::on_delete_playlist_action()
 
 void playlist_window::show_add_menu(QPushButton* add_button)
 {
-    const QList<std::pair<import_source, QString>> sources{{import_source::files, "添加文件…"}, {import_source::folder, "添加文件夹…"}};
+    const QList<std::pair<import_source, QString>> sources{{import_source::files, "添加文件"}, {import_source::folder, "添加文件夹"}};
     QTreeWidgetItem* current = nullptr;
     if (!library_page_active())
     {
@@ -1873,6 +1934,7 @@ QStringList playlist_window::choose_folder_audio_files()
     {
         return {};
     }
+    playlist_manager_->watch_folder(folder);
     const QStringList files = audio_files_in_folder(folder);
     if (files.isEmpty())
     {
@@ -1915,7 +1977,7 @@ void playlist_window::build_library_queue(const QString& file_path)
     }
     else if (!library_queue_.contains(file_path))
     {
-        // 正在播放的歌曲已从音乐库删除，下一首从头开始。
+        // 正在播放的歌曲已从音乐库移除，下一首从头开始。
         library_queue_.prepend(file_path);
     }
     library_queue_index_ = static_cast<int>(library_queue_.indexOf(file_path));
@@ -1959,7 +2021,7 @@ bool playlist_window::step_library_queue(int step)
             }
             index = index < 0 ? count - 1 : 0;
         }
-        // 建立队列后从音乐库删除的歌曲不再播放。
+        // 建立队列后从音乐库移除的歌曲不再播放。
         if (available.contains(library_queue_.at(index)))
         {
             play_library_entry(index);
@@ -2205,6 +2267,7 @@ void playlist_window::handle_file_drop(const QList<QUrl>& urls, const QPoint& po
         const QFileInfo info(url.toLocalFile());
         if (info.isDir())
         {
+            playlist_manager_->watch_folder(info.absoluteFilePath());
             files.append(audio_files_in_folder(info.absoluteFilePath()));
         }
         else if (info.isFile() && QDir::match(kAudioFilePatterns, info.fileName()))
@@ -2257,7 +2320,7 @@ void playlist_window::on_cleanup_invalid_action()
     }
 
     const QString message = QString("将从所有歌单移除 %1 条失效记录。\n此操作只修改程序中的歌单，不会删除磁盘上的文件。是否继续？").arg(removed);
-    if (!confirm_action(this, "清理失效文件", message, "移除"))
+    if (!confirm_action(this, "清理失效歌曲", message, "移除"))
     {
         return;
     }

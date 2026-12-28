@@ -144,8 +144,12 @@ nav { padding-top: 2px }
 #lyrics button.active { color: var(--muted); background: var(--playing) }
 #lyrics button.active strong { font-weight: inherit; color: var(--playing-text) }
 #lyrics p { position: relative; top: 2px }
-#status, #menu, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
+#status, #menu, #track-tip, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
 #status { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 95%; padding: 6px 12px; pointer-events: none }
+#track-tip {
+  position: fixed; z-index: 2; pointer-events: none; padding: 6px 10px; border-radius: 5px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-width: min(440px, 95vw); max-height: 80vh; overflow: hidden;
+}
 #menu { position: fixed; padding: 4px; border-color: var(--border); border-radius: 0; box-shadow: none; max-height: 95vh; max-width: 90vw; overflow: auto; z-index: 3 }
 #menu button { display: block; text-align: left; width: 100%; min-width: 120px; padding: 0 20px; border-radius: 6px }
 #menu hr { margin: 0 2px; border: none; border-top: 1px solid var(--line) }

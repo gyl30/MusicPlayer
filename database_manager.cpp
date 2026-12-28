@@ -10,6 +10,7 @@
 #include <QSet>
 #include "log.h"
 #include "database_manager.h"
+#include "folder_sync.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
 constexpr int kTagTextVersion = 2;
@@ -156,7 +157,8 @@ static bool create_tables()
         return false;
     }
 
-    return true;
+    return query.exec("CREATE TABLE IF NOT EXISTS FolderState (id INTEGER PRIMARY KEY, snapshot BLOB NOT NULL)") &&
+           query.exec("INSERT OR IGNORE INTO FolderState VALUES (1, X'7B7D')");
 }
 
 namespace
@@ -865,4 +867,56 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     q.prepare("DELETE FROM Songs WHERE song_id=?");
     q.addBindValue(source);
     return q.exec() && q.numRowsAffected() == 1 && transaction.commit();
+}
+
+bool database_manager::folder_inputs(QSet<QString>& paths, QByteArray& snapshot)
+{
+    QSqlQuery query(db_);
+    if (!query.exec("SELECT snapshot FROM FolderState WHERE id=1") || !query.next()) return false;
+    snapshot = query.value(0).toByteArray();
+    if (!query.exec("SELECT file_path FROM Songs")) return false;
+    while (query.next()) paths.insert(query.value(0).toString());
+    return read_completed(query, "读取同步路径");
+}
+
+bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after)
+{
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    QSqlQuery query(db_);
+    query.prepare("UPDATE FolderState SET snapshot=? WHERE id=1 AND snapshot=?");
+    query.addBindValue(after);
+    query.addBindValue(before);
+    if (!query.exec() || query.numRowsAffected() != 1) return false;
+
+    // 直接更新路径，保留歌曲 ID、歌单顺序、评分和播放次数。
+    query.prepare("UPDATE Songs SET file_path=?, file_name=?, duration_ms=NULL WHERE file_path=?");
+    for (auto it = changes.renamed.cbegin(); it != changes.renamed.cend(); ++it)
+    {
+        if (!changes.confirmed_missing(it.key()) || !QFileInfo(it.value()).isFile()) return false;
+        query.bindValue(0, it.value());
+        query.bindValue(1, QFileInfo(it.value()).fileName());
+        query.bindValue(2, it.key());
+        if (!query.exec()) return false;
+    }
+    query.prepare("DELETE FROM Songs WHERE file_path=?");
+    for (const auto& path : changes.removed)
+    {
+        if (!changes.confirmed_missing(path)) return false;
+        query.bindValue(0, path);
+        if (!query.exec()) return false;
+    }
+    for (const auto& path : changes.added)
+        if (!QFileInfo(path).isFile() || get_or_create_song_id(path) < 0) return false;
+
+    for (const auto& path : changes.modified)
+    {
+        query.prepare("UPDATE Songs SET duration_ms=NULL WHERE file_path=?");
+        query.addBindValue(path);
+        if (!query.exec()) return false;
+        query.prepare("DELETE FROM Measurements WHERE song_id=(SELECT song_id FROM Songs WHERE file_path=?)");
+        query.addBindValue(path);
+        if (!query.exec()) return false;
+    }
+    return transaction.commit();
 }

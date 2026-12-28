@@ -345,7 +345,8 @@ def check_cleanup(ui, window, screen, db, paths):
         return db.execute("SELECT (SELECT count(*) FROM tracks), count(*) FROM entries").fetchone()
 
     wait_for(lambda: counts() == (2, 2), "清理用曲目未导入")
-    paths[1].unlink()
+    # 临时改为非音频后缀。已确认删除的文件会自动同步，不再进入手动清理流程。
+    paths[1].rename(paths[1].with_suffix(".away"))
     for cancel in (True, False):
         xdo("mousemove", 240, 390)
         time.sleep(.2)

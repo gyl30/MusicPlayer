@@ -626,7 +626,8 @@ fn failed_playback_is_bounded_and_stop_cancels_retry() {
     let player = Player::open(tmp.path(), "errors").unwrap();
     player.send(Import(vec![wav.clone()]));
     let id = until(&player, |s| s.tracks.len() == 1).tracks[0].id;
-    fs::remove_file(wav).unwrap();
+    // 临时改为非音频扩展名，保留失效条目供重试。永久删除由目录同步用例覆盖。
+    fs::rename(&wav, wav.with_extension("away")).unwrap();
     player.send(Play(id));
     until(&player, |s| s.status.contains("无法播放"));
     player.send(Stop);
@@ -873,4 +874,77 @@ fn restoring_removed_playlist_song_uses_library_queue() {
     player.send(Next);
     let next = until(&player, |s| s.playback == Playback::Playing);
     assert_eq!(next.current.unwrap().id, state.tracks[2].id);
+}
+
+#[test]
+fn folders_watch_renames_and_keep_manual_removals() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("专辑");
+    fs::create_dir(&root).unwrap();
+    let old = root.join("之前.wav");
+    let new = root.join("之后.wav");
+    let added = root.join("新增.WAV");
+    silence(&old);
+    silence(&root.join("未导入.wav"));
+    let player = Player::open(dir.path(), "folder-test").unwrap();
+    player.send(Import(vec![old.clone()]));
+    let state = until(&player, |s| !s.scanning && s.tracks.len() == 1);
+    let id = state.tracks[0].id;
+    let list = state.playlist;
+    player.send(Open(None));
+    player.send(RefreshFolders);
+    until(&player, |s| {
+        s.status.contains("已刷新音乐库") && s.tracks.len() == 1
+    });
+    fs::rename(&old, &new).unwrap();
+    silence(&added);
+    let state = until(&player, |s| {
+        s.tracks.len() == 2
+            && s.tracks
+                .iter()
+                .any(|t| t.id == id && Path::new(&t.path) == new)
+    });
+    let extra = state.tracks.iter().find(|t| t.id != id).unwrap().id;
+    player.send(Remove(None, vec![extra]));
+    until(&player, |s| s.tracks.len() == 1);
+    player.send(Open(list));
+    until(&player, |s| {
+        s.playlist == list && s.tracks.len() == 1 && s.tracks[0].id == id
+    });
+    drop(player);
+    fs::rename(&new, &old).unwrap();
+    let player = Player::open(dir.path(), "folder-test").unwrap();
+    until(&player, |s| {
+        s.tracks.len() == 1 && s.tracks[0].id == id && Path::new(&s.tracks[0].path) == old
+    });
+    player.send(Open(None));
+    until(&player, |s| s.playlist.is_none() && s.tracks.len() == 1);
+    fs::remove_file(&old).unwrap();
+    until(&player, |s| s.tracks.is_empty());
+    player.send(Open(list));
+    until(&player, |s| s.playlist == list && s.tracks.is_empty());
+    assert!(added.is_file());
+}
+
+#[test]
+fn folders_detect_subdirectories_and_preserve_offline_drives() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("音乐");
+    fs::create_dir(&root).unwrap();
+    let player = Player::open(dir.path(), "folder-test").unwrap();
+    player.send(ImportTo(None, vec![root.clone()]));
+    player.send(RefreshFolders);
+    until(&player, |s| s.status.contains("已刷新音乐库"));
+    let album = root.join("album");
+    fs::create_dir(&album).unwrap();
+    silence(&album.join("track.wav"));
+    until(&player, |s| s.tracks.len() == 1);
+    drop(player);
+    fs::rename(root, dir.path().join("offline")).unwrap();
+    let player = Player::open(dir.path(), "folder-test").unwrap();
+    player.send(RefreshFolders);
+    let state = until(&player, |s| s.status.contains("已刷新音乐库"));
+    assert_eq!(state.tracks.len(), 1);
+    assert!(state.status.contains("1 首暂不可用"));
+    assert!(state.tracks[0].unavailable);
 }

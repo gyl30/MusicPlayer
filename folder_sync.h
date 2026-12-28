@@ -1,0 +1,66 @@
+#ifndef FOLDER_SYNC_H
+#define FOLDER_SYNC_H
+
+#include <QFileSystemWatcher>
+#include <QFutureWatcher>
+#include <QMap>
+#include <QSet>
+#include <QTimer>
+
+inline const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm", "*.aac"};
+
+// 记录目录里实际见过的文件，包括用户主动从音乐库移除的文件。
+// 只有磁盘上新出现的路径才自动导入。
+struct folder_state
+{
+    bool recursive = false;
+    QString identity;
+    QMap<QString, QString> files;
+};
+using folder_snapshot = QMap<QString, folder_state>;
+
+struct folder_changes
+{
+    folder_snapshot folders;
+    QMap<QString, QString> renamed;
+    QStringList added;
+    QStringList removed;
+    QStringList modified;
+    QSet<QString> unavailable;
+    bool confirmed_missing(const QString& path) const;
+    bool changed() const { return !renamed.isEmpty() || !removed.isEmpty() || !added.isEmpty() || !modified.isEmpty(); }
+};
+
+folder_changes compare_folders(folder_snapshot previous, const QSet<QString>& songs, const QSet<QString>& roots);
+
+class database_manager;
+class folder_sync : public QObject
+{
+    Q_OBJECT
+public:
+    explicit folder_sync(database_manager* db, QObject* parent);
+    void start();
+    void request(bool manual = false);
+    void include(const QString& folder);
+
+signals:
+    void synchronized(const folder_changes& changes, bool manual);
+    void failed();
+
+private:
+    void scan();
+    void finish();
+    database_manager* db_;
+    QFileSystemWatcher watcher_;
+    QFutureWatcher<QPair<folder_changes, QByteArray>> worker_;
+    QTimer delay_;
+    QTimer fallback_;
+    QSet<QString> roots_;
+    QSet<QString> unavailable_;
+    QByteArray previous_;
+    bool busy_ = false;
+    bool again_ = false;
+    bool manual_ = false;
+    bool pending_manual_ = false;
+};
+#endif

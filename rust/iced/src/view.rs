@@ -358,7 +358,10 @@ impl App {
                 let song_menu = context
                     && matches!(
                         entries.first(),
-                        Some((_, Message::Choose(Choice::Submenu(_))))
+                        Some((
+                            _,
+                            Message::Choose(Choice::Send(player_core::Command::PlayIn(..)))
+                        ))
                     )
                     && self.state.playlist.is_some();
                 let rows = entries

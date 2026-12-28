@@ -465,7 +465,9 @@ fn install_input(
             return glib::Propagation::Proceed;
         }
         let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
-        if ctrl && key == Key::f {
+        if key == Key::F5 {
+            player.send(Command::RefreshFolders);
+        } else if ctrl && key == Key::f {
             if window.width() < 700 {
                 lyrics_toggle.set_active(false);
             }

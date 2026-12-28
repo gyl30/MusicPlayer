@@ -223,7 +223,7 @@ impl App {
     }
 
     fn add_menu(&mut self, ui: &mut Ui, s: &Snapshot) {
-        for (name, folder) in [("添加文件…", false), ("添加文件夹…", true)] {
+        for (name, folder) in [("添加文件", false), ("添加文件夹", true)] {
             if s.playlist.is_some() && s.playlists.len() > 1 {
                 ui.menu_button(name, |ui| {
                     for p in s.playlists.iter() {
@@ -249,32 +249,29 @@ impl App {
 
     fn context_menu(&mut self, hit: &egui::Response, s: &Snapshot, index: Option<usize>) {
         if hit.secondary_clicked() {
-            let row = index.and_then(|i| self.library.rows.get(i));
-            let list = row.and_then(|r| r.list);
             let mut entries = self.library.menu(s, Menu::Context(index));
-            if !s.review
-                && let Some(play) = row.and_then(|r| r.play())
+            if let Some(row) = index.and_then(|i| self.library.rows.get(i))
+                && let (Some(from), Some(_)) = (row.list, row.id())
             {
-                entries.push((String::new(), Choice::Separator));
-                entries.push(("播放".into(), Choice::Send(play)));
-                let ids = self.library.selection();
-                entries.push((
-                    "重新读取所选歌曲信息".into(),
-                    Choice::Send(Command::Rescan(ids.clone())),
-                ));
-                if let Some(from) = list {
-                    entries.push((
-                        "移到当前歌单末尾".into(),
+                let pos = entries
+                    .iter()
+                    .position(|(_, c)| matches!(c, Choice::Separator))
+                    .unwrap_or(entries.len());
+                entries.insert(
+                    pos,
+                    (
+                        "移到歌单末尾".into(),
                         Choice::Send(Command::MoveTo {
                             from,
                             to: from,
-                            ids,
+                            ids: self.library.selection(),
                             before: None,
                         }),
-                    ));
-                }
+                    ),
+                );
             }
             if s.playlist.is_none() && !s.review {
+                entries.push((String::new(), Choice::Separator));
                 entries.push(("新建歌单".into(), Choice::Edit(None)));
             }
             self.context = entries;

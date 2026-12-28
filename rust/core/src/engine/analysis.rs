@@ -3,6 +3,23 @@ use crate::analysis::{Event, gain};
 use std::sync::Arc;
 
 impl Engine {
+    pub(super) fn invalidate_analysis(&mut self) -> Result<()> {
+        let restart_review = self.want_review && self.state.analysis_progress.is_some();
+        if self.state.review {
+            self.review(false)?;
+        }
+        self.analysis.stop();
+        self.analysis.groups.clear();
+        self.state.duplicate_groups = 0;
+        self.state.analysis_progress = None;
+        if (restart_review || self.state.normalization != Normalization::Off)
+            && !self.db.paths()?.is_empty()
+        {
+            self.analyze(restart_review)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn analyze(&mut self, review: bool) -> Result<()> {
         let mut tracks = self.db.tracks(None, Grouping::None)?;
         ensure!(!tracks.is_empty(), "音乐库里还没有歌曲");

@@ -253,6 +253,10 @@ impl View {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        if key == "f5" {
+            self.player.send(Command::RefreshFolders);
+            return;
+        }
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         let list_visible = !self.lyrics || window.viewport_size().width >= px(700.);
         if !self.menu.is_empty() {

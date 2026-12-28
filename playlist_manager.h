@@ -6,6 +6,7 @@
 #include "playlist_data.h"
 
 class library_analysis;
+class folder_sync;
 class database_manager;
 class song_scanner;
 
@@ -47,6 +48,9 @@ class playlist_manager : public QObject
     bool delete_songs_from_library(const QStringList& file_paths);
     // 在后台重新读取音乐库中所有歌曲的时长和标签，找不到的文件保留原有信息。
     bool rescan_library();
+    bool rescan_songs(QStringList paths);
+    void refresh_folders();
+    void watch_folder(const QString& folder);
 
    signals:
     void playlist_added(const Playlist& new_playlist);
@@ -56,12 +60,15 @@ class playlist_manager : public QObject
     // 后台扫描写入了时长和标签的歌曲，以文件路径为键。
     void songs_scanned(const QMap<QString, scanned_song>& results);
     void library_changed();
+    void paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed);
+    void refresh_finished(const QString& message);
 
    private:
     // 没有旧文件或已导入时返回 true。
     bool perform_migration();
     library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;
+    folder_sync* folders_ = nullptr;
     song_scanner* scanner_ = nullptr;
 };
 

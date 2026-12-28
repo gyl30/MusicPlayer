@@ -9,6 +9,7 @@
 #include "analysis/library_analysis.h"
 #include "database_manager.h"
 #include "song_scanner.h"
+#include "folder_sync.h"
 #include "song_text.h"
 
 playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
@@ -19,6 +20,23 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
     {
         for (const auto id : playlists) emit songs_changed_in_playlist(id);
         emit library_changed();
+    });
+    folders_ = new folder_sync(db_manager_, this);
+    connect(folders_, &folder_sync::failed, this, [this] { emit refresh_finished("音乐库刷新失败，请稍后重试"); });
+    connect(folders_, &folder_sync::synchronized, this, [this](const folder_changes& changes, bool manual)
+    {
+        if (!changes.renamed.isEmpty() || !changes.removed.isEmpty())
+            emit paths_changed(changes.renamed, changes.removed);
+        if (changes.changed() || manual) scanner_->enqueue(db_manager_->pending_scan_paths());
+        emit library_changed();
+        if (changes.changed()) analysis_->invalidate();
+        if (manual)
+        {
+            auto message = QString("已刷新音乐库，新增 %1 首，移除 %2 首，重命名 %3 首")
+                               .arg(changes.added.size()).arg(changes.removed.size()).arg(changes.renamed.size());
+            if (!changes.unavailable.isEmpty()) message += QString("，另有 %1 首暂不可用").arg(changes.unavailable.size());
+            emit refresh_finished(message);
+        }
     });
     scanner_ = new song_scanner(this);
     connect(scanner_, &song_scanner::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
@@ -43,6 +61,7 @@ library_load_result playlist_manager::initialize_and_load()
         return library_load_result::database_unreadable;
     }
     const bool migrated = perform_migration();
+    folders_->start();
     bool readable = false;
     if (migrated && get_all_playlists(&readable).isEmpty() && readable)
     {
@@ -183,6 +202,7 @@ bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
         return false;
     }
     scanner_->enqueue(db_manager_->pending_scan_paths());
+    folders_->request();
     emit songs_changed_in_playlist(playlist_id);
     return true;
 }
@@ -251,6 +271,7 @@ bool playlist_manager::save_playlists(const QMap<qint64, Playlist>& playlists)
         return false;
     }
     scanner_->enqueue(db_manager_->pending_scan_paths());
+    folders_->request();
     for (qint64 id : changed_ids)
     {
         emit songs_changed_in_playlist(id);
@@ -268,6 +289,7 @@ bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
         return false;
     }
     scanner_->enqueue(db_manager_->pending_scan_paths());
+    folders_->request();
     emit library_changed();
     return true;
 }
@@ -277,11 +299,15 @@ bool playlist_manager::rescan_library()
     bool readable = false;
     QStringList paths;
     for (const auto& entry : get_library_songs(&readable))
-    {
-        if (QFileInfo(entry.song.file_path).isFile()) paths.append(entry.song.file_path);
-    }
+        paths.append(entry.song.file_path);
+    return readable && rescan_songs(paths);
+}
+
+bool playlist_manager::rescan_songs(QStringList paths)
+{
+    paths.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
     LOG_INFO("重新读取 {} 首歌曲的信息", paths.count());
-    if (!readable || !db_manager_->reset_scan_results(paths))
+    if (!db_manager_->reset_scan_results(paths))
     {
         return false;
     }
@@ -304,3 +330,7 @@ bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
     emit library_changed();
     return true;
 }
+
+void playlist_manager::refresh_folders() { folders_->request(true); }
+
+void playlist_manager::watch_folder(const QString& folder) { folders_->include(folder); }

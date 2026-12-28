@@ -267,10 +267,13 @@ impl View {
     }
 
     fn show_menu(&mut self, ui: &PlayerWindow, entries: Entries) {
-        let compact = matches!(entries.first(), Some((_, Choice::Submenu(_))))
-            && entries
-                .iter()
-                .any(|(_, choice)| matches!(choice, Choice::Separator));
+        let compact = matches!(
+            entries.first(),
+            Some((
+                _,
+                Choice::Send(player_core::Command::PlayIn(..) | player_core::Command::Play(_))
+            ))
+        );
         let confirmation = player_desktop::library::is_confirmation(&entries);
         let mut height = 0;
         let labels = entries
@@ -370,6 +373,7 @@ impl View {
         Some(match action {
             Action::Previous => Command::Previous,
             Action::Next => Command::Next,
+            Action::RefreshFolders => Command::RefreshFolders,
             Action::Toggle => Command::Toggle,
             Action::Stop => Command::Stop,
             Action::Mode => Command::CycleMode,

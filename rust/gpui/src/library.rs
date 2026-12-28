@@ -77,11 +77,13 @@ impl View {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let submenu = !self.parent_menu.is_empty();
-        let song_menu = matches!(self.menu.first(), Some((_, Choice::Submenu(_))))
-            && self
-                .menu
-                .iter()
-                .any(|(_, choice)| matches!(choice, Choice::Separator));
+        let song_menu = matches!(
+            self.menu.first(),
+            Some((
+                _,
+                Choice::Send(player_core::Command::PlayIn(..) | player_core::Command::Play(_))
+            ))
+        );
         let disabled = rgb(match p.theme {
             player_core::Theme::Dark => 0x8a9aae,
             player_core::Theme::Light => 0x8895a7,
@@ -112,7 +114,7 @@ impl View {
         let width = if confirmation {
             px(410.).min(size.width - px(12.))
         } else if song_menu {
-            px(130.)
+            px(176.)
         } else {
             px(208.)
         };

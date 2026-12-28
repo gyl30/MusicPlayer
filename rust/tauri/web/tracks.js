@@ -111,6 +111,7 @@ function updateHint(height) {
 
 function renderList() {
   if (!state) return;
+  hideTrackTip();
   const height = rowHeight();
   updateHint(height);
   updateScrollbar(height);
@@ -155,7 +156,6 @@ function renderList() {
         if (track.unavailable) hint.push("文件不存在或无法访问");
       }
       el.dataset.hint = hint.join("\n");
-      if (menu.hidden && !state.review) el.title = el.dataset.hint;
       const fields = element("div");
       fields.className = "fields";
       fields.append(element("span", track.title));
@@ -312,7 +312,7 @@ list.ondblclick = event => {
 };
 
 function imports(listId) {
-  return ["添加文件…", "添加文件夹…"].map((label, i) => {
+  return ["添加文件", "添加文件夹"].map((label, i) => {
     const pick = playlist => () => invoke("pick", { folder: i === 1, playlist }).catch(showError);
     if (listId === undefined && state.playlist !== null && state.playlists.length > 1) {
       return [label, state.playlists.map(p => [(p.id === state.playlist ? "✓  " : "") + p.name, pick(p.id)])];
@@ -326,42 +326,48 @@ function remove(from = source, selection = ids()) {
     `从歌单移除 ${selection.length} 首歌曲？`;
   ask(question, null, () => send({ Remove: [from, selection] }));
 }
-function audioTools() {
+function libraryTools(selection = []) {
   const items = [["响度均衡", options({ Off: "关闭", Track: "单曲均衡", Album: "专辑均衡" }, state.normalization, "Normalize")]];
+  if (!state.review) {
+    const maintenance = [];
+    if (selection.length) maintenance.push(["更新所选歌曲信息", () => send({ Rescan: selection })]);
+    maintenance.push(["更新全部歌曲信息", () => send("RescanLibrary")],
+      ["清理失效歌曲", () => send({ PreviewCleanup: "Library" })]);
+    items.push(null, ["刷新音乐库 (F5)", () => send("RefreshFolders")], ["音乐库维护", maintenance]);
+  }
   if (state.analysis_progress) {
     items.push(["取消分析 " + state.analysis_progress.join("/"), () => send("CancelAnalysis")]);
   } else if (state.review) {
-    items.push(["返回完整音乐库", () => send({ Review: false })]);
+    items.push(["返回音乐库", () => send({ Review: false })]);
   } else {
-    if (state.duplicate_groups) items.push([`查看重复 · ${state.duplicate_groups} 组`, () => send({ Review: true })]);
-    items.push(["智能去重…", () => send("Analyze")]);
+    if (state.duplicate_groups) items.push([`查看重复歌曲 · ${state.duplicate_groups} 组`, () => send({ Review: true })]);
+    items.push(["智能去重", () => send("Analyze")]);
   }
   return items;
 }
 function reviewMenu(t) {
-  if (!t) return audioTools();
-  const items = [["试听此版本", () => send({ Play: t.id })],
+  if (!t) return libraryTools();
+  const items = [["试听此版", () => send({ Play: t.id })],
     ["音质信息", t.artist.split(" · ").map(field => [field, null])]];
   for (const other of tracks.filter(u => u.id !== t.id && u.album === t.album)) {
     const version = other.title.split(" ")[0];
-    items.push([`保留此版，合并版本 ${version}…`, () =>
+    items.push([`保留此版，合并版本 ${version}`, () =>
       ask(`保留 ${t.title.split(" ")[0]}，合并版本 ${version} 的歌单引用？原文件均保留。`, null,
         () => send({ Merge: {keep: t.id, remove: other.id} }))]);
   }
-  return [...items, null, ...audioTools()];
+  return [...items, null, ...libraryTools()];
 }
 function contextMenu(row) {
   if (state.review) return reviewMenu(row?.track);
   const entries = [];
+  const selection = row?.track ? ids() : [];
   if (row?.track) {
     const targets = state.playlists.filter(p => p.id !== row.list);
-    const selection = ids();
+    entries.push(["播放", () => activate(row)]);
     entries.push(["添加到歌单", targets.map(p => [p.name, () => send({ AddTo: [p.id, selection] })])]);
     if (row.list !== null) entries.push(["移动到歌单", targets.map(p => [p.name, () => send({ MoveTo: { from: row.list, to: p.id, ids: selection, before: null } })])]);
-    if (row.list !== null) entries.push(null);
-    entries.push([row.list === null ? "从音乐库删除" : "从歌单移除", () => remove(row.list, selection)]);
     if (row.list !== null) {
-      entries.push(["重新读取歌曲信息", () => send({ Rescan: selection })]);
+      entries.push(["更新歌曲信息", () => send({ Rescan: selection })]);
       if (!state.query) {
         const songs = tree.find(b => b.id === row.list).tracks;
         const first = songs.findIndex(t => selected.has(t.id));
@@ -371,32 +377,52 @@ function contextMenu(row) {
             () => send({ MoveTo: { from: row.list, to: row.list, ids: selection, before: rest[index]?.id ?? null } })]);
         }
       }
+      entries.push(null, ["从歌单移除", () => remove(row.list, selection)]);
       return entries;
     }
-    entries.push(null);
+    entries.push(["从音乐库移除", () => remove(null, selection)], null);
   } else if (row?.list != null) {
-    entries.push(...imports(row.list), ["排序歌单", () => send({ Sort: row.list })], null,
+    entries.push(...imports(row.list), ["按歌名排序", () => send({ Sort: row.list })], null,
       ["重命名", () => ask("重命名歌单", row.name, name => send({ Rename: [row.list, name] }))],
       [state.playlists.length <= 1 ? "删除歌单（至少保留一个）" : "删除歌单", state.playlists.length <= 1 ? null : () => ask("删除歌单“" + row.name + "”？此操作无法撤销，音乐文件会保留。", null, () => send({ Delete: row.list }))], null);
   }
-  if (state.playlist !== null) entries.push(["新建歌单", () => ask("新建歌单", "新建歌单", name => send({ Create: name }))]);
-  else entries.push(["分组方式", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
-    ["重新读取歌曲信息", () => send("RescanLibrary")]);
-  const scope = state.playlist === null ? "Library" : "Playlists";
-  entries.push(["清理失效文件", () => send({ PreviewCleanup: scope })]);
-  if (state.playlist === null) entries.push(...audioTools());
+  if (state.playlist !== null) {
+    entries.push(["新建歌单", () => ask("新建歌单", "新建歌单", name => send({ Create: name }))],
+      ["清理失效歌曲", () => send({ PreviewCleanup: "Playlists" })]);
+  } else {
+    entries.push(["分组方式", options({ None: "不分组", Artist: "按歌手", Album: "按专辑" }, state.grouping, "Group")],
+      ...libraryTools(selection));
+  }
   return entries;
 }
-// 原生提示会浮在自绘菜单上。关闭后等下次进入该行时再显示。
+// WebKit 原生提示可能在右键菜单弹出后仍然显示，改用可即时关闭的列表提示。
+const trackTip = $("track-tip");
+let tipTimer;
+function hideTrackTip() {
+  clearTimeout(tipTimer);
+  trackTip.hidden = true;
+}
 list.addEventListener("mouseover", event => {
   const row = event.target.closest("[data-hint]");
-  if (!row || !menu.hidden || row.title) return;
-  setTimeout(() => {
-    if (menu.hidden && row.isConnected && row.matches(":hover")) row.title = row.dataset.hint;
+  if (!row || !menu.hidden || row.contains(event.relatedTarget)) return;
+  hideTrackTip();
+  tipTimer = setTimeout(() => {
+    if (!menu.hidden || !row.isConnected || !row.matches(":hover") || drag) return;
+    trackTip.textContent = row.dataset.hint;
+    trackTip.hidden = false;
+    trackTip.style.left = Math.min(event.clientX + 10, innerWidth - trackTip.offsetWidth - 5) + "px";
+    const below = row.getBoundingClientRect().bottom + 4;
+    trackTip.style.top = Math.min(below, innerHeight - trackTip.offsetHeight - 5) + "px";
   }, 500);
 });
+list.addEventListener("mouseout", event => {
+  const row = event.target.closest("[data-hint]");
+  if (row && !row.contains(event.relatedTarget)) hideTrackTip();
+});
+list.addEventListener("pointerdown", hideTrackTip);
+window.addEventListener("blur", hideTrackTip);
 list.oncontextmenu = event => {
-  for (const row of list.querySelectorAll("[title]")) row.removeAttribute("title");
+  hideTrackTip();
   event.preventDefault();
   const el = event.target.closest("[data-index]");
   const row = el && rows[el.dataset.index];
@@ -449,6 +475,12 @@ $("add").onclick = () => dropdown($("add"), imports());
 $("hint").querySelector("button").onclick = () => state.query ? searchOpen(false) : $("add").click();
 
 document.onkeydown = event => {
+  hideTrackTip();
+  if (event.key === "F5") {
+    event.preventDefault();
+    if (state && !event.repeat && !$("prompt").open) send("RefreshFolders");
+    return;
+  }
   document.body.classList.remove("pointer");
   if (!state || event.isComposing || $("prompt").open) return;
   const ctrl = event.ctrlKey || event.metaKey;

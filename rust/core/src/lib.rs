@@ -3,6 +3,7 @@ mod av;
 mod catalog;
 mod cover;
 mod engine;
+mod folders;
 mod library;
 mod lyrics;
 mod media;

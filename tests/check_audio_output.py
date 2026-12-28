@@ -78,7 +78,7 @@ def check_analysis(ui, window, screen, env, files):
         xdo("mousemove", 125, 428, "click", 3)
         time.sleep(.4)
         if ui in ("qt", "egui"):
-            click(170, 564)
+            click(170, 570)
         else:
             xdo("key", "--delay", 140, "End", "Return")
         time.sleep(1)

@@ -144,14 +144,7 @@ pub fn menu(anchor: &gtk::Widget, player: &Player, library: &Library, menu: Menu
     let items = gtk::Box::new(gtk::Orientation::Vertical, 1);
     items.add_css_class("menu");
     let state = player.snapshot();
-    let mut entries = library.menu(&state, menu);
-    if matches!(menu, Menu::Context(Some(i)) if library.rows.get(i).is_some_and(|r| r.list.is_some() && r.id().is_some()))
-    {
-        entries.push((
-            "重新读取歌曲信息".into(),
-            Choice::Send(Command::Rescan(library.selection())),
-        ));
-    }
+    let entries = library.menu(&state, menu);
     let pages = gtk::Stack::new();
     pages.set_vhomogeneous(false);
     pages.add_named(&items, Some("main"));

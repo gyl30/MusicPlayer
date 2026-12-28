@@ -15,7 +15,7 @@ export struct Song {
 }
 export enum ListStep { up, down, home, end, page-up, page-down }
 export enum Action {
-    previous, toggle, next, stop, mute, mode, play, seek-line, open, expand,
+    previous, toggle, next, stop, mute, mode, play, seek-line, open, expand, refresh-folders,
     back, forward, select-all, remove, choose, menu-back, submit, submit-search, select, context, import-menu, theme-menu, mode-menu
 }
 
@@ -168,6 +168,7 @@ export component PlayerWindow inherits Window {
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(event) => {
+            if event.text == Key.F5 { root.act(refresh-folders, 0); return accept; }
             if event.text == Key.Escape {
                 if root.options.length > 0 {root.act(menu-back,0);}
                 else if root.editing || root.searching { root.close-edit(); }
@@ -514,7 +515,7 @@ export component PlayerWindow inherits Window {
     if root.options.length > 0: Rectangle {
         TouchArea {pointer-event(e) => {if e.kind == PointerEventKind.down {root.options = [];}}}
         Rectangle {
-            width: root.confirmation ? min(410px, root.width - 10px) : root.compact-menu ? 130px : 208px;
+            width: root.confirmation ? min(410px, root.width - 10px) : root.compact-menu ? 176px : 208px;
             height: min(root.height - 10px, root.menu-height * 1px + 10px + self.header);
             property <length> header: root.in-submenu || root.confirmation ? 32px : 0px;
             x: clamp(root.menu-x,5px,root.width - self.width - 5px);

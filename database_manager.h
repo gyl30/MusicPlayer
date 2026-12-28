@@ -4,11 +4,13 @@
 #include <QObject>
 #include <QString>
 #include <QList>
+#include <QSet>
 #include <QMap>
 #include <QSqlDatabase>
 #include "playlist_data.h"
 #include "analysis/measurement.h"
 
+struct folder_changes;
 class database_manager : public QObject
 {
     Q_OBJECT
@@ -18,6 +20,8 @@ class database_manager : public QObject
     ~database_manager() override;
 
     bool initialize();
+    bool folder_inputs(QSet<QString>& paths, QByteArray& snapshot);
+    bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after);
 
     Playlist create_playlist(const QString& name);
     bool delete_playlist(qint64 playlist_id);

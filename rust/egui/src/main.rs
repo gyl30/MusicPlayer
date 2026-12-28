@@ -303,6 +303,10 @@ impl App {
 
     fn handle_input(&mut self, ctx: &egui::Context, s: &Snapshot) {
         // 快速组合键可能在一帧内按下并释放，用按键事件携带的修饰键判断。
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            self.player.send(Command::RefreshFolders);
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
             self.open_search(ctx);
         }

@@ -60,6 +60,7 @@ pub struct Engine {
     analysis_failed: usize,
     original_grouping: Grouping,
     scanner: Scanner,
+    folders: folders::Monitor,
     pending: usize,
     imported: usize,
     duplicates: usize,
@@ -124,6 +125,7 @@ impl Engine {
             analysis_failed: 0,
             original_grouping: Grouping::None,
             scanner: Scanner::spawn()?,
+            folders: folders::Monitor::new()?,
             pending: 0,
             imported: 0,
             duplicates: 0,
@@ -220,6 +222,7 @@ impl Engine {
         self.load_artwork();
         let progress = tick(Duration::from_millis(100));
         let maintenance = tick(Duration::from_secs(1));
+        let fallback = tick(Duration::from_secs(30));
         let saves = tick(Duration::from_secs(5));
         loop {
             let result = select! {
@@ -230,6 +233,16 @@ impl Engine {
                 recv(self.analysis.events) -> msg => match msg{
                     Ok(event)=>self.analysis_event(event,&mut audio),
                     Err(_)=>{self.analysis.stop();self.state.analysis_progress=None;Err(anyhow::anyhow!("分析线程已停止"))}
+                },
+                recv(self.folders.changed) -> _ => {self.folders.schedule(false);Ok(())},
+                recv(fallback) -> _ => {self.folders.schedule(false);Ok(())},
+                recv(self.folders.due) -> _ => self.scan_folders(),
+                recv(self.folders.results) -> msg => {
+                    self.folders.busy=false;
+                    match msg {
+                        Ok(result) => result.and_then(|changes|self.sync_folders(changes,&mut audio)),
+                        Err(_) => break,
+                    }
                 },
                 recv(self.scanner.batches) -> batch => match batch {
                     Ok(batch) => self.receive(batch),
@@ -273,6 +286,47 @@ impl Engine {
         }
     }
 
+    fn scan_folders(&mut self) -> Result<()> {
+        self.folders.due = crossbeam_channel::never();
+        if self.folders.busy || self.state.scanning {
+            self.folders.due = crossbeam_channel::after(Duration::from_millis(350));
+            return Ok(());
+        }
+        self.folders.scan(self.db.folder_state()?, self.db.paths()?)
+    }
+
+    fn sync_folders(&mut self, changes: folders::Changes, audio: &mut Output) -> Result<()> {
+        if !self.db.apply_folders(&changes)? {
+            self.folders.schedule(changes.manual);
+            return Ok(());
+        }
+        let changed = changes.changed();
+        if changed || changes.manual || self.folders.unavailable != changes.unavailable {
+            if changed {
+                self.invalidate_analysis()?;
+            }
+            self.folders.unavailable = changes.unavailable;
+            self.reload(audio)?;
+            let paths = self.db.pending_paths()?;
+            if !paths.is_empty() {
+                self.enqueue(paths, ScanKind::Recover)?;
+            }
+        }
+        if changes.manual {
+            let mut message = format!(
+                "已刷新音乐库，新增 {} 首，移除 {} 首，重命名 {} 首",
+                changes.added.len(),
+                changes.removed.len(),
+                changes.renamed.len()
+            );
+            if !self.folders.unavailable.is_empty() {
+                message += &format!("，另有 {} 首暂不可用", self.folders.unavailable.len());
+            }
+            self.set_status(message);
+        }
+        Ok(())
+    }
+
     fn maintain(&mut self, audio: &mut Output) -> Result<()> {
         let version = self.db.version()?;
         if self.version != version {
@@ -285,7 +339,7 @@ impl Engine {
     fn sync_current(&mut self, audio: &mut Output) -> Result<()> {
         if let Some(current) = &self.state.current {
             if let Some(track) = self.db.get(current.id)? {
-                let album_changed = track.album != current.album;
+                let album_changed = track.album != current.album || track.path != current.path;
                 self.state.current = Some(track);
                 if album_changed {
                     self.load_artwork();
@@ -483,6 +537,13 @@ impl Engine {
         } else {
             Vec::new()
         };
+        if matches!(kind, ScanKind::Import(_)) {
+            for root in paths.iter().filter(|p| p.is_dir()) {
+                if let Ok(dir) = root.canonicalize() {
+                    self.folders.roots.insert(dir);
+                }
+            }
+        }
         self.scanner.enqueue(Request { paths, retry, kind })?;
         if kind == ScanKind::Recover {
             return Ok(());
@@ -520,6 +581,9 @@ impl Engine {
         }
         if batch.finished {
             self.pending -= 1;
+            if matches!(batch.kind, ScanKind::Import(_)) {
+                self.folders.due = crossbeam_channel::after(Duration::ZERO);
+            }
         }
         self.state.scanning = self.pending > 0;
         self.failed += batch.failed;
@@ -600,6 +664,7 @@ impl Engine {
                 }
                 self.enqueue(paths, ScanKind::Import(self.state.playlist))?;
             }
+            RefreshFolders => self.folders.schedule(true),
             RescanLibrary => self.enqueue(self.db.paths()?, ScanKind::Refresh)?,
             Rescan(ids) => {
                 let mut paths = Vec::new();

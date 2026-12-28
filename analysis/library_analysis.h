@@ -20,6 +20,7 @@ public:
     void start(bool review);
     void cancel();
     void schedule();
+    void invalidate();
     void set_mode(normalization mode);
     normalization mode() const { return mode_; }
     float gain(const QString& path) const;

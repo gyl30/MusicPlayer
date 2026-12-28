@@ -28,6 +28,16 @@ library_analysis::library_analysis(database_manager* db, QObject* parent) : QObj
 
 library_analysis::~library_analysis() { cancel(); }
 
+void library_analysis::invalidate()
+{
+    const bool restart_review = review_;
+    cancel();
+    groups_.clear();
+    emit updated();
+    if (restart_review) start(true);
+    else schedule();
+}
+
 void library_analysis::schedule()
 {
     if (mode_ != normalization::off && !review_) debounce_.start(350);

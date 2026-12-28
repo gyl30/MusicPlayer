@@ -372,12 +372,14 @@ void music_library_view::show_context_menu(const QPoint& position)
     if (reviewing_)
     {
         if (item && item->parent()) add_review_actions(menu, item);
-        add_analysis_actions(menu);
+        add_library_tools(menu);
         menu.exec(viewport()->mapToGlobal(position));
         return;
     }
     if (item != nullptr)
     {
+        const auto path = item->data(0, Qt::UserRole).toString();
+        menu.addAction("播放", this, [this, path] { emit play_requested(path); });
         QMenu* add_menu = menu.addMenu("添加到歌单");
         for (const auto& playlist : manager_->get_all_playlists())
         {
@@ -385,7 +387,7 @@ void music_library_view::show_context_menu(const QPoint& position)
             add_menu->addAction(playlist.name, this, [this, id] { add_selected_to_playlist(id); });
         }
         add_menu->setEnabled(!add_menu->isEmpty());
-        menu.addAction("从音乐库删除", this, &music_library_view::on_delete_action);
+        menu.addAction("从音乐库移除", this, &music_library_view::on_delete_action);
         menu.addSeparator();
     }
     QMenu* grouping_menu = menu.addMenu("分组方式");
@@ -395,12 +397,7 @@ void music_library_view::show_context_menu(const QPoint& position)
         action->setCheckable(true);
         action->setChecked(grouping_ == mode);
     }
-    menu.addAction("重新读取歌曲信息", this, [this]
-    {
-        if (!manager_->rescan_library()) warn_save_failed(this, "歌曲信息未能重新读取");
-    });
-    menu.addAction("清理失效文件", this, &music_library_view::on_cleanup_invalid_action);
-    add_analysis_actions(menu);
+    add_library_tools(menu, item ? selected_paths() : QStringList{});
     menu.exec(viewport()->mapToGlobal(position));
 }
 
@@ -440,8 +437,8 @@ void music_library_view::on_delete_action()
     {
         return;
     }
-    if (!confirm_action(this, "从音乐库删除",
-            QString("从音乐库删除所选的 %1 首歌曲？\n这些歌曲也会从所有歌单中移除，音乐文件本身不会被删除。").arg(paths.size()), "删除"))
+    if (!confirm_action(this, "从音乐库移除",
+            QString("从音乐库移除所选的 %1 首歌曲？\n这些歌曲也会从所有歌单中移除，磁盘文件会保留。").arg(paths.size()), "移除"))
     {
         return;
     }
@@ -467,10 +464,10 @@ void music_library_view::on_cleanup_invalid_action()
     }
     if (missing.isEmpty())
     {
-        QMessageBox::information(this, "清理失效文件", "音乐库中没有失效的文件。");
+        QMessageBox::information(this, "清理失效歌曲", "音乐库中没有失效的文件。");
         return;
     }
-    if (!confirm_action(this, "清理失效文件",
+    if (!confirm_action(this, "清理失效歌曲",
             QString("音乐库中有 %1 个文件已不存在或无法访问，是否从音乐库和所有歌单中移除？").arg(missing.size()), "移除"))
     {
         return;
@@ -491,7 +488,7 @@ void music_library_view::set_review(bool on)
     refresh_when_visible();
 }
 
-void music_library_view::add_analysis_actions(QMenu& menu)
+void music_library_view::add_library_tools(QMenu& menu, const QStringList& selected)
 {
     auto* analysis = manager_->analysis();
     auto* modes = menu.addMenu("响度均衡");
@@ -502,19 +499,37 @@ void music_library_view::add_analysis_actions(QMenu& menu)
         action->setCheckable(true);
         action->setChecked(analysis->mode() == mode);
     }
+    if (!reviewing_)
+    {
+        menu.addSeparator();
+        menu.addAction("刷新音乐库", manager_, &playlist_manager::refresh_folders)->setShortcut(Qt::Key_F5);
+        auto* maintenance = menu.addMenu("音乐库维护");
+        if (!selected.isEmpty())
+        {
+            maintenance->addAction("更新所选歌曲信息", this, [this, selected]
+            {
+                if (!manager_->rescan_songs(selected)) warn_save_failed(this, "歌曲信息未能更新");
+            });
+        }
+        maintenance->addAction("更新全部歌曲信息", this, [this]
+        {
+            if (!manager_->rescan_library()) warn_save_failed(this, "歌曲信息未能更新");
+        });
+        maintenance->addAction("清理失效歌曲", this, &music_library_view::on_cleanup_invalid_action);
+    }
     if (analysis->busy())
     {
         menu.addAction("取消分析 " + analysis->progress(), analysis, &library_analysis::cancel);
     }
     else if (reviewing_)
     {
-        menu.addAction("返回完整音乐库", this, [this] { set_review(false); });
+        menu.addAction("返回音乐库", this, [this] { set_review(false); });
     }
     else
     {
         if (!analysis->groups().isEmpty())
-            menu.addAction(QString("查看重复 · %1 组").arg(analysis->groups().size()), this, [this] { set_review(true); });
-        menu.addAction("智能去重…", analysis, [analysis] { analysis->start(true); });
+            menu.addAction(QString("查看重复歌曲 · %1 组").arg(analysis->groups().size()), this, [this] { set_review(true); });
+        menu.addAction("智能去重", analysis, [analysis] { analysis->start(true); });
     }
 }
 
@@ -522,7 +537,7 @@ void music_library_view::add_review_actions(QMenu& menu, QTreeWidgetItem* item)
 {
     const auto keep = item->data(0, Qt::UserRole).toString();
     auto* analysis = manager_->analysis();
-    menu.addAction("试听此版本", this, [this, keep] { emit play_requested(keep); });
+    menu.addAction("试听此版", this, [this, keep] { emit play_requested(keep); });
     auto* details = menu.addMenu("音质信息");
     const auto info = analysis->cache().value(keep);
     details->addAction(QString("响度 %1 LUFS · 范围 %2 LU").arg(info.loudness).arg(info.range))->setEnabled(false);
@@ -535,7 +550,7 @@ void music_library_view::add_review_actions(QMenu& menu, QTreeWidgetItem* item)
     {
         if (parent->child(i) == item) continue;
         const auto remove = parent->child(i)->data(0, Qt::UserRole).toString();
-        menu.addAction(QString("保留此版，合并版本 %1…").arg(i+1), this, [this, analysis, keep, remove]
+        menu.addAction(QString("保留此版，合并版本 %1").arg(i+1), this, [this, analysis, keep, remove]
         {
             const auto text = QString("保留 %1\n合并 %2 的歌单引用？原文件均保留。").arg(keep, remove);
             if (!confirm_action(this, "合并重复歌曲", text, "合并")) return;

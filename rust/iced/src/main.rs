@@ -198,7 +198,8 @@ impl App {
                 Some(Message::Modifiers(mods))
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if status == event::Status::Ignored || key == Key::Named(Named::Escape) =>
+                if status == event::Status::Ignored
+                    || matches!(key, Key::Named(Named::Escape | Named::F5)) =>
             {
                 Some(Message::Key(key, modifiers))
             }
@@ -300,6 +301,7 @@ impl App {
             }
             Key::Named(Named::Home) => self.navigate_list(ListKey::Home, mods.shift()),
             Key::Named(Named::End) => self.navigate_list(ListKey::End, mods.shift()),
+            Key::Named(Named::F5) => self.send(Command::RefreshFolders),
             Key::Named(Named::Space) => self.send(Command::Toggle),
             Key::Named(Named::ArrowLeft) if mods.command() => self.send(Command::Previous),
             Key::Named(Named::ArrowRight) if mods.command() => self.send(Command::Next),
@@ -570,14 +572,7 @@ impl App {
                 } else {
                     self.cursor
                 };
-                let mut entries = self.library.menu(&self.state, menu);
-                if !self.state.review
-                    && let Menu::Context(Some(i)) = menu
-                    && let Some(cmd) = self.library.rows.get(i).and_then(|row| row.play())
-                {
-                    entries.push((String::new(), Choice::Separator));
-                    entries.push(("播放".to_owned(), Choice::Send(cmd)));
-                }
+                let entries = self.library.menu(&self.state, menu);
                 self.popup = Popup::Menu {
                     kind: menu,
                     anchor: pos,

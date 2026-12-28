@@ -1,5 +1,6 @@
 mod analysis;
 mod cleanup;
+mod folders;
 pub(crate) use cleanup::CleanupPlan;
 
 use crate::{Grouping, Playlist, PlaylistId, Track, TrackId, Transfer};
@@ -104,6 +105,8 @@ impl Library {
                 track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
                 bytes INTEGER NOT NULL, modified INTEGER NOT NULL, info TEXT NOT NULL, fp BLOB NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS folder_state(id INTEGER PRIMARY KEY,snapshot TEXT NOT NULL);
+            INSERT OR IGNORE INTO folder_state VALUES(1,'{}');
             CREATE TABLE IF NOT EXISTS sessions(ui TEXT PRIMARY KEY, state TEXT NOT NULL);
             INSERT INTO lists(name) SELECT '默认列表' WHERE NOT EXISTS (SELECT 1 FROM lists);
         ")?;

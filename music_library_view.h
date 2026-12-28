@@ -57,7 +57,7 @@ class music_library_view : public QTreeWidget
     void update_row_layout();
     void show_context_menu(const QPoint& position);
     void set_review(bool on);
-    void add_analysis_actions(QMenu& menu);
+    void add_library_tools(QMenu& menu, const QStringList& selected = {});
     void add_review_actions(QMenu& menu, QTreeWidgetItem* item);
     [[nodiscard]] QStringList selected_paths() const;
 

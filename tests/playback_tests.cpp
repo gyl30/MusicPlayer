@@ -793,6 +793,89 @@ private slots:
         timer.start(10);
     }
 
+    void folder_refresh()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto before = dir.filePath("原名.wav");
+        const auto after = dir.filePath("新名.wav");
+        const auto other = dir.filePath("同目录.wav");
+        const auto added = dir.filePath("新增.WAV");
+        QVERIFY(QFile::copy(tone_, before));
+        QVERIFY(QFile::copy(tone_, other));
+        qint64 list;
+        {
+            playlist_window window;
+            window.show();
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            auto* manager = window.findChild<playlist_manager*>();
+            list = manager->get_all_playlists().first().id;
+            QVERIFY(manager->add_songs_to_playlist(list, {before}));
+            manager->increment_play_count(before);
+            QSignalSpy refreshed(manager, &playlist_manager::refresh_finished);
+            QTest::keyClick(&window, Qt::Key_F5);
+            QTRY_COMPARE(refreshed.size(), 1);
+            QCOMPARE(manager->get_library_songs().size(), 1);
+            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* branch = tree->topLevelItem(0);
+            tree->setCurrentItem(branch->child(0));
+            QVERIFY(branch->child(0)->isSelected());
+            QVERIFY(QFile::rename(before, after));
+            QVERIFY(QFile::copy(tone_, added));
+            QTRY_COMPARE_WITH_TIMEOUT(manager->get_library_songs().size(), 2, 4000);
+            const auto songs = manager->get_playlist_by_id(list).songs;
+            QCOMPARE(songs.size(), 1);
+            QCOMPARE(songs.first().file_path, after);
+            QCOMPARE(tree->currentItem(), branch->child(0));
+            QVERIFY(tree->currentItem()->isSelected());
+            QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(), after);
+            QSqlQuery counts("SELECT file_path FROM Songs WHERE play_count=1");
+            QVERIFY(counts.next());
+            QCOMPARE(counts.value(0).toString(), after);
+            counts.finish();
+            QVERIFY(manager->delete_songs_from_library({added}));
+            manager->refresh_folders();
+            QTRY_COMPARE(refreshed.size(), 2);
+            QCOMPARE(manager->get_library_songs().size(), 1);
+        }
+        QVERIFY(QFile::rename(after, before));
+        {
+            playlist_manager manager;
+            QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+            QSignalSpy renamed(&manager, &playlist_manager::paths_changed);
+            QTRY_COMPARE_WITH_TIMEOUT(renamed.size(), 1, 4000);
+            QCOMPARE(manager.get_playlist_by_id(list).songs.first().file_path, before);
+            QVERIFY(QFile::remove(before));
+            QTRY_VERIFY_WITH_TIMEOUT(manager.get_library_songs().isEmpty(), 4000);
+            QVERIFY(manager.get_playlist_by_id(list).songs.isEmpty());
+            QVERIFY(QFileInfo::exists(added));
+        }
+    }
+
+    void folder_offline()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto root = dir.filePath("专辑");
+        const auto offline = dir.filePath("离线");
+        QVERIFY(QDir().mkpath(root));
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        manager.watch_folder(root);
+        QSignalSpy refreshed(&manager, &playlist_manager::refresh_finished);
+        manager.refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 1);
+        QVERIFY(QDir().mkpath(root + "/Disc1"));
+        QVERIFY(QFile::copy(tone_, root + "/Disc1/歌曲.wav"));
+        QTRY_COMPARE_WITH_TIMEOUT(manager.get_library_songs().size(), 1, 4000);
+        QVERIFY(QDir().rename(root, offline));
+        manager.refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 2);
+        QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
+        QCOMPARE(manager.get_library_songs().size(), 1);
+    }
+
     void library_store()
     {
         playlist_manager manager;
@@ -900,7 +983,7 @@ private slots:
         QTest::keyClick(window.findChild<QLineEdit*>("songSearchEdit"), Qt::Key_Escape);
         QCOMPARE(row_paths().size(), 3);
 
-        // 从音乐库删除会同时移出所有歌单。
+        // 从音乐库移除会同时移出所有歌单。
         select(missing);
         view->setFocus();
         QTimer confirm;
@@ -1451,13 +1534,18 @@ private slots:
         QCOMPARE(requested, QList<QPushButton*>({button}));
 
         // 在提示上点右键，仍打开列表的菜单。
-        QStringList entries;
+        QStringList entries, maintenance;
         QTimer inspect_menu;
         connect(&inspect_menu, &QTimer::timeout, &view, [&]
         {
             auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
             if (menu == nullptr) return;
-            for (auto* action : menu->actions()) entries.append(action->text());
+            for (auto* action : menu->actions())
+            {
+                entries.append(action->text());
+                if (action->text() == "音乐库维护")
+                    for (auto* child : action->menu()->actions()) maintenance.append(child->text());
+            }
             menu->close();
         });
         inspect_menu.start(10);
@@ -1465,7 +1553,8 @@ private slots:
         QContextMenuEvent menu_event(QContextMenuEvent::Mouse, position, hint->mapToGlobal(position));
         QApplication::sendEvent(hint, &menu_event);
         inspect_menu.stop();
-        QCOMPARE(entries, QStringList({"分组方式", "重新读取歌曲信息", "清理失效文件", "响度均衡", "智能去重…"}));
+        QCOMPARE(entries, QStringList({"分组方式", "响度均衡", "", "刷新音乐库", "音乐库维护", "智能去重"}));
+        QCOMPARE(maintenance, QStringList({"更新全部歌曲信息", "清理失效歌曲"}));
 
         QVERIFY(manager.add_songs_to_library({tone_}));
         QVERIFY(!hint->isVisible());
@@ -1516,9 +1605,9 @@ private slots:
         QCOMPARE(manager.get_library_songs().size(), 1);
 
         view.selectAll();
-        QCOMPARE(answer("on_delete_action", QMessageBox::Cancel), QString("删除"));
+        QCOMPARE(answer("on_delete_action", QMessageBox::Cancel), QString("移除"));
         QCOMPARE(manager.get_library_songs().size(), 1);
-        QCOMPARE(answer("on_delete_action", QMessageBox::Yes), QString("删除"));
+        QCOMPARE(answer("on_delete_action", QMessageBox::Yes), QString("移除"));
         QVERIFY(manager.get_library_songs().isEmpty());
     }
 
@@ -2988,7 +3077,7 @@ private slots:
         QVERIFY(add_button->toolTip().isEmpty());
         QVERIFY(!add_button->icon().isNull());
         QVERIFY(!add_button->accessibleName().isEmpty());
-        QCOMPARE(click_add_button(window, {"添加文件…"}, tone_), QList<QStringList>({{"添加文件…", "添加文件夹…"}}));
+        QCOMPARE(click_add_button(window, {"添加文件"}, tone_), QList<QStringList>({{"添加文件", "添加文件夹"}}));
         auto* manager = window.findChild<playlist_manager*>();
         QCOMPARE(manager->get_playlist_by_id(manager->get_all_playlists().first().id).songs.size(), 1);
     }
@@ -3001,8 +3090,8 @@ private slots:
         QVERIFY(manager->create_new_playlist("目标"));
         const qint64 first_id = manager->get_all_playlists().first().id;
         const qint64 target_id = manager->get_all_playlists().last().id;
-        const auto menus = click_add_button(window, {"添加文件…", "目标"}, tone_);
-        QCOMPARE(menus, QList<QStringList>({{"添加文件…", "添加文件夹…"}, {"默认列表", "目标"}}));
+        const auto menus = click_add_button(window, {"添加文件", "目标"}, tone_);
+        QCOMPARE(menus, QList<QStringList>({{"添加文件", "添加文件夹"}, {"默认列表", "目标"}}));
         QCOMPARE(manager->get_playlist_by_id(target_id).songs.size(), 1);
         QCOMPARE(manager->get_playlist_by_id(first_id).songs.size(), 0);
     }
@@ -3030,7 +3119,7 @@ private slots:
         window.show();
         auto* manager = window.findChild<playlist_manager*>();
         const qint64 id = manager->get_all_playlists().first().id;
-        click_add_button(window, {"添加文件夹…"}, root.absolutePath());
+        click_add_button(window, {"添加文件夹"}, root.absolutePath());
         QStringList added;
         for (const auto& song : manager->get_playlist_by_id(id).songs) added.append(song.file_path);
         // 递归包含子文件夹，按自然顺序排列，忽略非音频文件。
@@ -3040,7 +3129,7 @@ private slots:
         QVERIFY(QDir().mkpath(library_only + "/sub"));
         QVERIFY(QFile::copy(tone_, library_only + "/sub/c.wav"));
         window.findChild<QPushButton*>("libraryTabButton")->click();
-        click_add_button(window, {"添加文件夹…"}, library_only);
+        click_add_button(window, {"添加文件夹"}, library_only);
         bool imported = false;
         for (const auto& entry : manager->get_library_songs()) imported = imported || entry.song.file_path == library_only + "/sub/c.wav";
         QVERIFY(imported);
@@ -5966,7 +6055,7 @@ private slots:
             }
             QCOMPARE(round.size(), 3);
 
-            // 从音乐库删除的歌曲不再出现在队列中。
+            // 从音乐库移除的歌曲不再出现在队列中。
             player->set_playback_mode(playback_mode::ListLoop);
             emit library->play_requested(paths.at(0));
             QVERIFY(manager->delete_songs_from_library({paths.at(1)}));

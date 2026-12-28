@@ -602,7 +602,21 @@ pub fn is_confirmation(entries: &Entries) -> bool {
     )
 }
 
-fn audio_tools(state: &Snapshot) -> Entries {
+fn maintenance(selected: Vec<TrackId>) -> Choice {
+    use Choice::Send;
+    let mut items = Vec::new();
+    if !selected.is_empty() {
+        items.push(("更新所选歌曲信息".into(), Send(Command::Rescan(selected))));
+    }
+    items.push(("更新全部歌曲信息".into(), Send(Command::RescanLibrary)));
+    items.push((
+        "清理失效歌曲".into(),
+        Send(Command::PreviewCleanup(player_core::CleanupScope::Library)),
+    ));
+    Choice::Submenu(items)
+}
+
+fn library_tools(state: &Snapshot, selected: Vec<TrackId>) -> Entries {
     use Choice::{Send, Submenu};
     use player_core::Normalization::*;
     let modes = [("关闭", Off), ("单曲均衡", Track), ("专辑均衡", Album)]
@@ -617,21 +631,26 @@ fn audio_tools(state: &Snapshot) -> Entries {
         })
         .collect();
     let mut entries = vec![("响度均衡".into(), Submenu(modes))];
+    if !state.review {
+        entries.push((String::new(), Choice::Separator));
+        entries.push(("刷新音乐库 (F5)".into(), Send(Command::RefreshFolders)));
+        entries.push(("音乐库维护".into(), maintenance(selected)));
+    }
     if let Some((done, total)) = state.analysis_progress {
         entries.push((
             format!("取消分析 {done}/{total}"),
             Send(Command::CancelAnalysis),
         ));
     } else if state.review {
-        entries.push(("返回完整音乐库".into(), Send(Command::Review(false))));
+        entries.push(("返回音乐库".into(), Send(Command::Review(false))));
     } else {
         if state.duplicate_groups > 0 {
             entries.push((
-                format!("查看重复 · {} 组", state.duplicate_groups),
+                format!("查看重复歌曲 · {} 组", state.duplicate_groups),
                 Send(Command::Review(true)),
             ));
         }
-        entries.push(("智能去重…".into(), Send(Command::Analyze)));
+        entries.push(("智能去重".into(), Send(Command::Analyze)));
     }
     entries
 }
@@ -640,7 +659,7 @@ fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
     use Choice::*;
     let mut entries = vec![];
     if let Some(t) = state.tracks.iter().find(|t| Some(t.id) == selected) {
-        entries.push(("试听此版本".into(), Send(Command::Play(t.id))));
+        entries.push(("试听此版".into(), Send(Command::Play(t.id))));
         let details = t
             .artist
             .split(" · ")
@@ -654,7 +673,7 @@ fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
         {
             let version = other.title.split(' ').next().unwrap_or_default();
             entries.push((
-                format!("保留此版，合并版本 {version}…"),
+                format!("保留此版，合并版本 {version}"),
                 Confirm(
                     format!(
                         "保留 {}，合并版本 {version} 的歌单引用？原文件均保留。",
@@ -669,7 +688,7 @@ fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
         }
         entries.push((String::new(), Separator));
     }
-    entries.extend(audio_tools(state));
+    entries.extend(library_tools(state, Vec::new()));
     entries
 }
 
@@ -698,8 +717,8 @@ impl Library {
                 )
             };
             vec![
-                ("添加文件…".into(), action(Files)),
-                ("添加文件夹…".into(), action(Folder)),
+                ("添加文件".into(), action(Files)),
+                ("添加文件夹".into(), action(Folder)),
             ]
         };
         let row = match menu {
@@ -732,9 +751,12 @@ impl Library {
             return review_menu(state, row.and_then(Row::id));
         }
         let mut entries = Vec::new();
+        let mut selected = Vec::new();
         if let Some(r) = row
             && let Some(track) = r.id()
+            && let Some(play) = r.play()
         {
+            entries.push(("播放".into(), Send(play)));
             let ids = if r.list == self.source && self.selected.contains(&track) {
                 self.selection()
             } else {
@@ -765,12 +787,15 @@ impl Library {
                     })
                     .collect();
                 entries.push(("移动到歌单".into(), Submenu(moves)));
+                entries.push(("更新歌曲信息".into(), Send(Command::Rescan(ids.clone()))));
                 entries.push((String::new(), Separator));
+            } else {
+                selected = ids.clone();
             }
             let remove = if r.list.is_some() {
                 "从歌单移除"
             } else {
-                "从音乐库删除"
+                "从音乐库移除"
             };
             entries.push((
                 remove.into(),
@@ -785,7 +810,7 @@ impl Library {
             entries.push((String::new(), Separator));
         } else if let Some(id) = row.and_then(|r| r.list) {
             entries = files(Some(id));
-            entries.push(("排序歌单".into(), Send(Command::Sort(id))));
+            entries.push(("按歌名排序".into(), Send(Command::Sort(id))));
             entries.push((String::new(), Separator));
             entries.push(("重命名".into(), Edit(Some(id))));
             if state.playlists.len() > 1 {
@@ -806,6 +831,12 @@ impl Library {
         }
         if state.playlist.is_some() {
             entries.push(("新建歌单".into(), Edit(None)));
+            entries.push((
+                "清理失效歌曲".into(),
+                Send(Command::PreviewCleanup(
+                    player_core::CleanupScope::Playlists,
+                )),
+            ));
         } else {
             let grouping = [
                 ("不分组", Grouping::None),
@@ -821,18 +852,7 @@ impl Library {
             })
             .collect();
             entries.push(("分组方式".into(), Submenu(grouping)));
-            entries.push(("重新读取歌曲信息".into(), Send(Command::RescanLibrary)));
-        }
-        entries.push((
-            "清理失效文件".into(),
-            Send(Command::PreviewCleanup(if state.playlist.is_some() {
-                player_core::CleanupScope::Playlists
-            } else {
-                player_core::CleanupScope::Library
-            })),
-        ));
-        if state.playlist.is_none() {
-            entries.extend(audio_tools(state));
+            entries.extend(library_tools(state, selected));
         }
         entries
     }
@@ -1211,6 +1231,53 @@ mod tests {
     }
 
     #[test]
+    fn library_menu_distinguishes_refresh_selection_and_maintenance() {
+        let mut s = snapshot();
+        s.playlist = None;
+        s.tracks = s.tree[0].tracks.clone();
+        let mut lib = Library::default();
+        lib.sync(None, &s);
+        let empty = lib.menu(&s, Menu::Context(None));
+        assert_eq!(
+            empty
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "分组方式",
+                "响度均衡",
+                "",
+                "刷新音乐库 (F5)",
+                "音乐库维护",
+                "智能去重"
+            ]
+        );
+        assert!(matches!(&empty[3].1, Choice::Send(Command::RefreshFolders)));
+        assert!(matches!(&empty[4].1, Choice::Submenu(tools) if tools.len() == 2));
+        assert!(matches!(&empty[5].1, Choice::Send(Command::Analyze)));
+        let i = lib.rows.iter().position(|row| row.id().is_some()).unwrap();
+        let menu = lib.menu(&s, Menu::Context(Some(i)));
+        assert!(matches!(&menu[0].1, Choice::Send(Command::Play(_))));
+        assert!(matches!(
+            &menu[2].1,
+            Choice::Confirm(_, Command::Remove(None, _))
+        ));
+        let (_, Choice::Submenu(tools)) =
+            menu.iter().find(|(name, _)| name == "音乐库维护").unwrap()
+        else {
+            panic!("缺少音乐库维护菜单");
+        };
+        assert!(
+            matches!(&tools[0].1, Choice::Send(Command::Rescan(ids)) if ids == &[lib.rows[i].id().unwrap()])
+        );
+        assert!(matches!(&tools[1].1, Choice::Send(Command::RescanLibrary)));
+        assert!(matches!(
+            &tools[2].1,
+            Choice::Send(Command::PreviewCleanup(player_core::CleanupScope::Library))
+        ));
+    }
+
+    #[test]
     fn import_menu_only_asks_for_a_destination_when_needed() {
         let mut state = snapshot();
         let mut lib = Library::default();
@@ -1259,21 +1326,28 @@ mod tests {
         let menu = lib.menu(&filtered, Menu::Context(Some(1)));
         assert_eq!(
             menu.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
-            ["添加到歌单", "移动到歌单", "", "从歌单移除"]
+            [
+                "播放",
+                "添加到歌单",
+                "移动到歌单",
+                "更新歌曲信息",
+                "",
+                "从歌单移除"
+            ]
         );
-        assert!(matches!(&menu[0].1, Choice::Submenu(entries)
-            if matches!(&entries[0].1, Choice::Send(Command::AddTo(2, ids)) if ids == &[1])));
         assert!(matches!(&menu[1].1, Choice::Submenu(entries)
+            if matches!(&entries[0].1, Choice::Send(Command::AddTo(2, ids)) if ids == &[1])));
+        assert!(matches!(&menu[2].1, Choice::Submenu(entries)
             if matches!(&entries[0].1, Choice::Send(Command::MoveTo { from: 1, to: 2, ids, .. }) if ids == &[1])));
         assert!(
-            matches!(&menu[3].1, Choice::Confirm(_, Command::Remove(Some(1), ids)) if ids == &[1])
+            matches!(&menu[5].1, Choice::Confirm(_, Command::Remove(Some(1), ids)) if ids == &[1])
         );
         let mut single = filtered.clone();
         Arc::make_mut(&mut single.playlists).truncate(1);
         let menu = lib.menu(&single, Menu::Context(Some(1)));
         assert_eq!(
             menu.iter().map(|(_, c)| c.enabled()).collect::<Vec<_>>(),
-            [false, false, false, true]
+            [true, false, false, true, false, true]
         );
         lib.sync(Some(&filtered), &state);
         assert_eq!(lib.selection(), [1, 2, 3]);

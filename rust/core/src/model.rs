@@ -211,6 +211,7 @@ pub enum Command {
     ConfirmCleanup(u64),
     Rescan(Vec<TrackId>),
     RescanLibrary,
+    RefreshFolders,
     Normalize(Normalization),
     Analyze,
     CancelAnalysis,
