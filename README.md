@@ -87,6 +87,14 @@ cmake --build build-release --parallel 2
 ctest --test-dir build-release --output-on-failure
 ```
 
+Linux 上还可以在隔离的 Xvfb 和 i3 会话中验证拖动标题栏、四边和四角后的鼠标指针。
+该用例通过 XFixes 比较实际指针图像，需要 i3、Xvfb、xauth、xdotool、dbus-run-session、
+python3-xlib 和 python3-pil。
+
+```sh
+/usr/bin/python3 tests/check_resize_cursor.py build-release/MusicPlayer
+```
+
 Ubuntu 22.04 自带 FFmpeg 4.4 不满足当前 API 要求。自备更新版依赖时，
 在首次配置前明确设置其 `PKG_CONFIG_PATH`；换依赖安装时使用新的构建目录，
 避免复用旧头文件和库的查找缓存。不要将本机自定义静态 FFmpeg 构建直接视为可发行依赖。

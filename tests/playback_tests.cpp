@@ -2812,6 +2812,20 @@ private slots:
         }
         QCOMPARE(handles.first()->geometry().topLeft(), QPoint(0, 0));
         QCOMPARE(handles.last()->geometry().bottomRight(), frame->rect().bottomRight());
+
+        // 最大化和全屏时，边缘不再拦截鼠标或显示缩放指针。
+        const auto edge = QPoint(frame->width() - 2, frame->height() / 2);
+        QCOMPARE(frame->childAt(edge)->cursor().shape(), Qt::SizeHorCursor);
+        window.showMaximized();
+        QTRY_VERIFY(window.isMaximized());
+        for (auto* handle : handles) QVERIFY(!handle->isVisible());
+        window.showFullScreen();
+        QTRY_VERIFY(window.isFullScreen());
+        for (auto* handle : handles) QVERIFY(!handle->isVisible());
+        window.showNormal();
+        QTRY_VERIFY(!window.isFullScreen() && !window.isMaximized());
+        for (auto* handle : handles) QVERIFY(handle->isVisible());
+        QTRY_COMPARE(frame->childAt(frame->width() - 2, frame->height() / 2)->cursor().shape(), Qt::SizeHorCursor);
     }
 
     void responsive_layout()

@@ -64,17 +64,7 @@ public:
         setCursor(cursor);
     }
 
-protected:
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        if (event->button() == Qt::LeftButton && window() != nullptr && window()->windowHandle() != nullptr
-            && window()->windowHandle()->startSystemResize(edges_))
-        {
-            event->accept();
-            return;
-        }
-        QWidget::mousePressEvent(event);
-    }
+    Qt::Edges edges() const { return edges_; }
 
 private:
     Qt::Edges edges_;
@@ -425,6 +415,12 @@ void playlist_window::closeEvent(QCloseEvent* event)
     }
 }
 
+void playlist_window::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    if (auto* handle = windowHandle()) handle->installEventFilter(this);
+}
+
 bool playlist_window::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == centralWidget() && event->type() == QEvent::Resize)
@@ -436,13 +432,17 @@ bool playlist_window::eventFilter(QObject* watched, QEvent* event)
     {
         place_lyrics_panel();
     }
-    if (watched != nullptr && watched->objectName() == QStringLiteral("appTitleBar") && event->type() == QEvent::MouseButtonPress)
+    // 系统接管拖动后可能不再向 Qt 发送松键事件。在 QWidget 隐式抓取鼠标前处理，
+    // 否则拖动结束后鼠标样式会一直停留在按下时的控件上。
+    if (event->type() == QEvent::MouseButtonPress && watched == windowHandle() && !QApplication::activePopupWidget())
     {
-        auto* mouse_event = static_cast<QMouseEvent*>(event);
-        if (mouse_event->button() == Qt::LeftButton && windowHandle() != nullptr)
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() == Qt::LeftButton)
         {
-            windowHandle()->startSystemMove();
-            return true;
+            auto* target = childAt(mouse->position().toPoint());
+            if (auto* handle = dynamic_cast<window_resize_handle*>(target))
+                return windowHandle()->startSystemResize(handle->edges());
+            if (target == title_layout_->parentWidget()) return windowHandle()->startSystemMove();
         }
     }
     if (watched != nullptr && watched->objectName() == QStringLiteral("appTitleBar") && event->type() == QEvent::MouseButtonDblClick &&
@@ -728,6 +728,10 @@ void playlist_window::update_resize_handles()
         return;
     }
 
+    const bool enabled = !isMaximized() && !isFullScreen();
+    for (auto* handle : resize_handles_) handle->setVisible(enabled);
+    if (!enabled) return;
+
     constexpr int border = 8;
     const int width = centralWidget()->width();
     const int height = centralWidget()->height();
@@ -839,6 +843,7 @@ void playlist_window::changeEvent(QEvent* event)
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange && lyrics_panel_ != nullptr)
     {
+        update_resize_handles();
         // 还原后窗口才有正常几何，此时再补做加宽或收回。
         QTimer::singleShot(0, this, &playlist_window::update_lyrics_geometry);
     }
