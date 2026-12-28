@@ -39,6 +39,7 @@ class audio_player : public QObject
     void pause_feeding(qint64 session_id) const;
     void resume_feeding(qint64 session_id) const;
     void set_volume(int volume_percent);
+    void set_normalization_gain(float factor);
 
    private:
     void fill_audio_buffer(Uint8* stream, int len);
@@ -72,6 +73,8 @@ class audio_player : public QObject
     qint64 buffer_high_water_mark_ = 0;
     std::atomic<bool> low_water_mark_triggered_{false};
 
+    float normalization_gain_ = 1;
+    int volume_percent_ = 100;
     std::atomic<float> gain_{1.0F};
 
     // 欠载只在回调线程计数，由播放器线程写日志，避免在音频回调里做 IO。

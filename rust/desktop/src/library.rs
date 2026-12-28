@@ -592,9 +592,85 @@ pub fn is_confirmation(entries: &Entries) -> bool {
         entries.as_slice(),
         [(
             _,
-            Choice::Send(Command::ConfirmCleanup(_) | Command::Remove(..) | Command::Delete(_))
+            Choice::Send(
+                Command::ConfirmCleanup(_)
+                    | Command::Remove(..)
+                    | Command::Delete(_)
+                    | Command::Merge { .. }
+            )
         )]
     )
+}
+
+fn audio_tools(state: &Snapshot) -> Entries {
+    use Choice::{Send, Submenu};
+    use player_core::Normalization::*;
+    let modes = [("关闭", Off), ("单曲均衡", Track), ("专辑均衡", Album)]
+        .into_iter()
+        .map(|(name, mode)| {
+            let mark = if state.normalization == mode {
+                "✓"
+            } else {
+                "　"
+            };
+            (format!("{mark}  {name}"), Send(Command::Normalize(mode)))
+        })
+        .collect();
+    let mut entries = vec![("响度均衡".into(), Submenu(modes))];
+    if let Some((done, total)) = state.analysis_progress {
+        entries.push((
+            format!("取消分析 {done}/{total}"),
+            Send(Command::CancelAnalysis),
+        ));
+    } else if state.review {
+        entries.push(("返回完整音乐库".into(), Send(Command::Review(false))));
+    } else {
+        if state.duplicate_groups > 0 {
+            entries.push((
+                format!("查看重复 · {} 组", state.duplicate_groups),
+                Send(Command::Review(true)),
+            ));
+        }
+        entries.push(("智能去重…".into(), Send(Command::Analyze)));
+    }
+    entries
+}
+
+fn review_menu(state: &Snapshot, selected: Option<TrackId>) -> Entries {
+    use Choice::*;
+    let mut entries = vec![];
+    if let Some(t) = state.tracks.iter().find(|t| Some(t.id) == selected) {
+        entries.push(("试听此版本".into(), Send(Command::Play(t.id))));
+        let details = t
+            .artist
+            .split(" · ")
+            .map(|field| (field.into(), Disabled))
+            .collect();
+        entries.push(("音质信息".into(), Submenu(details)));
+        for other in state
+            .tracks
+            .iter()
+            .filter(|u| u.id != t.id && u.album == t.album)
+        {
+            let version = other.title.split(' ').next().unwrap_or_default();
+            entries.push((
+                format!("保留此版，合并版本 {version}…"),
+                Confirm(
+                    format!(
+                        "保留 {}，合并版本 {version} 的歌单引用？原文件均保留。",
+                        t.title.split(' ').next().unwrap_or_default()
+                    ),
+                    Command::Merge {
+                        keep: t.id,
+                        remove: other.id,
+                    },
+                ),
+            ));
+        }
+        entries.push((String::new(), Separator));
+    }
+    entries.extend(audio_tools(state));
+    entries
 }
 
 impl Library {
@@ -652,6 +728,9 @@ impl Library {
             Menu::Import => return files(state.playlist),
             Menu::Context(i) => i.and_then(|i| self.rows.get(i)),
         };
+        if state.review {
+            return review_menu(state, row.and_then(Row::id));
+        }
         let mut entries = Vec::new();
         if let Some(r) = row
             && let Some(track) = r.id()
@@ -752,6 +831,9 @@ impl Library {
                 player_core::CleanupScope::Library
             })),
         ));
+        if state.playlist.is_none() {
+            entries.extend(audio_tools(state));
+        }
         entries
     }
 

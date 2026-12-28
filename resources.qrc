@@ -1,5 +1,6 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource prefix="/">
+    <file>analysis/ffmpeg.args</file>
     <file alias="icons/minimize.svg">icons/minimize.svg</file>
     <file alias="icons/close.svg">icons/close.svg</file>
     <file alias="icons/app_icon.svg">icons/app_icon.svg</file>

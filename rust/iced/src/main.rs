@@ -571,7 +571,8 @@ impl App {
                     self.cursor
                 };
                 let mut entries = self.library.menu(&self.state, menu);
-                if let Menu::Context(Some(i)) = menu
+                if !self.state.review
+                    && let Menu::Context(Some(i)) = menu
                     && let Some(cmd) = self.library.rows.get(i).and_then(|row| row.play())
                 {
                     entries.push((String::new(), Choice::Separator));

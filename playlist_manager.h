@@ -5,6 +5,7 @@
 #include <QMap>
 #include "playlist_data.h"
 
+class library_analysis;
 class database_manager;
 class song_scanner;
 
@@ -25,6 +26,7 @@ class playlist_manager : public QObject
     ~playlist_manager() override;
 
     library_load_result initialize_and_load();
+    library_analysis* analysis() const { return analysis_; }
 
     // 读取失败时 ok 为 false，用于区分“没有歌单”。
     [[nodiscard]] QList<Playlist> get_all_playlists(bool* ok = nullptr) const;
@@ -58,6 +60,7 @@ class playlist_manager : public QObject
    private:
     // 没有旧文件或已导入时返回 true。
     bool perform_migration();
+    library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;
     song_scanner* scanner_ = nullptr;
 };

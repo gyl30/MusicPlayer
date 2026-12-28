@@ -36,6 +36,7 @@ class playback_controller : public QObject
     void stop();
     void pause_resume();
     void set_volume(int volume_percent);
+    void set_normalization_gain(float factor);
 
    signals:
     void track_info_ready(qint64 duration_ms);
@@ -90,6 +91,7 @@ class playback_controller : public QObject
     // 解码中途的错误（说明和细节），等缓冲的声音播完后再报告。
     std::optional<std::pair<QString, QString>> pending_error_;
     int cached_volume_ = 80;
+    float normalization_gain_ = 1;
 };
 
 #endif

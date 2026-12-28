@@ -252,7 +252,9 @@ impl App {
             let row = index.and_then(|i| self.library.rows.get(i));
             let list = row.and_then(|r| r.list);
             let mut entries = self.library.menu(s, Menu::Context(index));
-            if let Some(play) = row.and_then(|r| r.play()) {
+            if !s.review
+                && let Some(play) = row.and_then(|r| r.play())
+            {
                 entries.push((String::new(), Choice::Separator));
                 entries.push(("播放".into(), Choice::Send(play)));
                 let ids = self.library.selection();
@@ -272,7 +274,7 @@ impl App {
                     ));
                 }
             }
-            if s.playlist.is_none() {
+            if s.playlist.is_none() && !s.review {
                 entries.push(("新建歌单".into(), Choice::Edit(None)));
             }
             self.context = entries;

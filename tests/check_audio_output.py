@@ -3,6 +3,8 @@
 import argparse
 from contextlib import closing
 import json
+import math
+import struct
 from pathlib import Path
 import socket
 import sqlite3
@@ -11,15 +13,101 @@ import sys
 import time
 
 from Xlib import display
-from check_ui_interaction import samples
+from check_ui_interaction import confirm_remove, import_qt, samples
 from check_ui_layout import click, wait_for
 from fuzz_ui import MENU
 from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
 
 
-def check(binary):
+def analysis_samples(root, binary, qt):
+    folder = root / "audio"
+    folder.mkdir()
+    files = [folder / f"sample-{i}.wav" for i in range(3)]
+    for path, level in zip(files, (.6, 2)):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=600:duration=18", "-af", f"volume={level}",
+                        "-ac", "2", str(path)], check=True)
+    files[2].write_bytes(files[1].read_bytes())
+    if qt:
+        config = root / "config/MusicPlayer/MusicPlayer.conf"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("[playback]\nnormalization=1\n")
+    else:
+        (root / "rust").mkdir(exist_ok=True)
+        with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+            db.execute("CREATE TABLE sessions(ui TEXT PRIMARY KEY,state TEXT NOT NULL)")
+            session = dict(normalization="Track", volume=80, mode="ListLoop", theme="Light",
+                           position_ms=0, playlist=1, grouping="None")
+            db.execute("INSERT INTO sessions VALUES(?,?)", (binary.stem, json.dumps(session)))
+            db.commit()
+    return files
+
+
+def check_analysis(ui, window, screen, env, files):
+    def output(row):
+        click(145, row, 2)
+        time.sleep(1.45)
+        recorder = subprocess.Popen(["parec", "--format=s16le", "--channels=1", "--rate=44100",
+                                     "--device=musicplayer_test.monitor", "--latency-msec=75"],
+                                    stdout=subprocess.PIPE, env=env)
+        try:
+            audio = recorder.stdout.read(44100)
+            assert len(audio) == 44100
+            rms = math.sqrt(sum(x*x for x, in struct.iter_unpack("<h", audio)) / 22050)
+            assert rms > 300, "均衡测试未捕获有效输出"
+            return 20 * math.log10(rms / 32768)
+        finally:
+            recorder.terminate()
+            recorder.wait(timeout=3)
+
+    qt = ui == "qt"
+    if qt:
+        import_qt(window)
+    click(45, 246)
     root = profile_root()
-    files = samples(root)[1:3]
+    path = root / ("share/MusicPlayer/music_library.db" if qt else "rust/library.sqlite3")
+    with closing(sqlite3.connect(path)) as db:
+        def count(table):
+            return db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+        wait_for(lambda: count("measurements") == 3, "未完成后台分析", timeout=12)
+        time.sleep(.5)
+        gap = abs(output(290) - output(330))
+        assert gap < .25, f"均衡后两首相差 {gap} dB"
+        xdo("key", "space")
+        xdo("mousemove", 125, 428, "click", 3)
+        time.sleep(.4)
+        if ui in ("qt", "egui"):
+            click(170, 564)
+        else:
+            xdo("key", "--delay", 140, "End", "Return")
+        time.sleep(1)
+        xdo("mousemove", 125, 331, "click", 3)
+        time.sleep(.4)
+        if ui == "tauri":
+            xdo("key", "--delay", 140, "Home", "Down", "Down", "Return")
+        else:
+            click(210, 411)
+        time.sleep(.5)
+        table = "Songs" if qt else "tracks"
+        assert count(table) == 3, "确认前不应修改曲库"
+        if qt:
+            click(390, 365)
+        elif ui == "iced":
+            click(152, 375)
+        else:
+            confirm_remove(ui, window, screen)
+        wait_for(lambda: count(table) == 2, "未合并重复版本")
+        assert count("PlaylistSongs" if qt else "entries") == 2
+        assert count("measurements") == 2
+        assert all(f.exists() for f in files)
+        assert files[1].read_bytes() == files[2].read_bytes()
+        print(ui, f"均衡后相差 {gap:.3f} dB，已合并引用并保留文件")
+
+
+def check(binary, analysis_ui=None):
+    root = profile_root()
+    files = analysis_samples(root, binary, analysis_ui == "qt") if analysis_ui else samples(root)[1:3]
     data = root / "rust"
     native = root / "native"
     control = root / "control"
@@ -53,10 +141,15 @@ def check(binary):
     player = None
     try:
         wait_for(lambda: control.exists() and native.exists(), "私有音频服务未启动")
-        player = subprocess.Popen([binary, *files], env=env)
+        player = subprocess.Popen([binary] if analysis_ui == "qt" else [binary, *files], env=env)
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
         time.sleep(1)
+        if analysis_ui:
+            check_analysis(analysis_ui, window, screen, env, files)
+            close_player(screen, window)
+            assert player.wait(timeout=8) == 0
+            return
         click(22, 290)
         click(120, 330, 2)
         wait_for(streams, "第一首未打开音频输出")
@@ -103,13 +196,19 @@ def check(binary):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
-        check(Path(sys.argv[2]))
+        check(Path(sys.argv[2]), *sys.argv[3:])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         targets = [name for name in MENU if name != "qt"]
         parser.add_argument("--ui", choices=targets, action="append")
+        parser.add_argument("--analysis", action="store_true", help="验证均衡、分析缓存和智能去重")
+        parser.add_argument("--qt", type=Path, help="同时验证 Qt 版的音频分析")
         parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
         args = parser.parse_args()
-        for ui in args.ui or targets:
+        if args.qt:
+            if not args.analysis:
+                parser.error("--qt 需与 --analysis 一起使用")
+            run_isolated(__file__, args.qt.resolve(strict=True), "qt", timeout=45)
+        for ui in args.ui or ([] if args.qt else targets):
             path = args.bin_dir / f"musicplayer-{ui}"
-            run_isolated(__file__, path.resolve(strict=True), timeout=35)
+            run_isolated(__file__, path.resolve(strict=True), *([ui] if args.analysis else []), timeout=45)

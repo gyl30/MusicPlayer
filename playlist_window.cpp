@@ -49,6 +49,7 @@
 #include "song_delegate.h"
 #include "song_text.h"
 #include "music_library_view.h"
+#include "analysis/library_analysis.h"
 #include "list_empty_hint.h"
 #include "confirm_dialog.h"
 
@@ -347,6 +348,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     }
     populate_playlists_on_startup();
     restore_playback_state();
+    controller_->set_normalization_gain(playlist_manager_->analysis()->gain(current_playing_file_path_));
     if (!load_error_.isEmpty())
     {
         // 等主窗口显示后再提示，不阻塞启动。
@@ -488,6 +490,10 @@ void playlist_window::setup_ui()
     app_logo->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* title_label = new QLabel("MusicPlayer", title_bar);
     title_label->setObjectName("appTitleText");
+    connect(playlist_manager_->analysis(), &library_analysis::progress_changed, title_label, [title_label](const QString& text)
+    {
+        title_label->setText(text.isEmpty() ? QStringLiteral("MusicPlayer") : text);
+    });
     title_label->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto* minimize_button = new QPushButton(themed_icon(":/icons/minimize.svg", icon_place::title_bar), "", title_bar);
     minimize_button->setObjectName("windowMinButton");
@@ -950,6 +956,16 @@ void playlist_window::setup_connections()
         update_empty_hint();
     });
 
+    auto* analysis = playlist_manager_->analysis();
+    connect(analysis, &library_analysis::updated, this, [this, analysis]
+    {
+        controller_->set_normalization_gain(analysis->gain(current_playing_file_path_));
+    });
+    connect(analysis, &library_analysis::merged, this, [this](const QString& removed)
+    {
+        if (current_playing_file_path_ == removed) on_stop_requested();
+        else if (library_queue_.removeAll(removed)) library_queue_index_ = static_cast<int>(library_queue_.indexOf(current_playing_file_path_));
+    });
     connect(controller_, &playback_controller::playback_started, this, &playlist_window::on_playback_started);
     connect(controller_, &playback_controller::playback_finished, this, &playlist_window::handle_playback_finished);
     connect(controller_, &playback_controller::playback_error, this, &playlist_window::handle_playback_error_strategy);
@@ -1122,7 +1138,7 @@ void playlist_window::on_play_requested()
 
 void playlist_window::on_playback_started(const QString& file_path, const QString& file_name)
 {
-    (void)file_path;
+    controller_->set_normalization_gain(playlist_manager_->analysis()->gain(file_path));
     (void)file_name;
 
     if (pending_restore_seek_ms_ <= 0)

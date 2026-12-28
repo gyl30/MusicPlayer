@@ -154,7 +154,8 @@ function renderList() {
         hint.push(track.playlist_names ? "所在歌单：" + track.playlist_names : "未加入歌单");
         if (track.unavailable) hint.push("文件不存在或无法访问");
       }
-      el.title = hint.join("\n");
+      el.dataset.hint = hint.join("\n");
+      if (menu.hidden && !state.review) el.title = el.dataset.hint;
       const fields = element("div");
       fields.className = "fields";
       fields.append(element("span", track.title));
@@ -325,7 +326,32 @@ function remove(from = source, selection = ids()) {
     `从歌单移除 ${selection.length} 首歌曲？`;
   ask(question, null, () => send({ Remove: [from, selection] }));
 }
+function audioTools() {
+  const items = [["响度均衡", options({ Off: "关闭", Track: "单曲均衡", Album: "专辑均衡" }, state.normalization, "Normalize")]];
+  if (state.analysis_progress) {
+    items.push(["取消分析 " + state.analysis_progress.join("/"), () => send("CancelAnalysis")]);
+  } else if (state.review) {
+    items.push(["返回完整音乐库", () => send({ Review: false })]);
+  } else {
+    if (state.duplicate_groups) items.push([`查看重复 · ${state.duplicate_groups} 组`, () => send({ Review: true })]);
+    items.push(["智能去重…", () => send("Analyze")]);
+  }
+  return items;
+}
+function reviewMenu(t) {
+  if (!t) return audioTools();
+  const items = [["试听此版本", () => send({ Play: t.id })],
+    ["音质信息", t.artist.split(" · ").map(field => [field, null])]];
+  for (const other of tracks.filter(u => u.id !== t.id && u.album === t.album)) {
+    const version = other.title.split(" ")[0];
+    items.push([`保留此版，合并版本 ${version}…`, () =>
+      ask(`保留 ${t.title.split(" ")[0]}，合并版本 ${version} 的歌单引用？原文件均保留。`, null,
+        () => send({ Merge: {keep: t.id, remove: other.id} }))]);
+  }
+  return [...items, null, ...audioTools()];
+}
 function contextMenu(row) {
+  if (state.review) return reviewMenu(row?.track);
   const entries = [];
   if (row?.track) {
     const targets = state.playlists.filter(p => p.id !== row.list);
@@ -358,9 +384,19 @@ function contextMenu(row) {
     ["重新读取歌曲信息", () => send("RescanLibrary")]);
   const scope = state.playlist === null ? "Library" : "Playlists";
   entries.push(["清理失效文件", () => send({ PreviewCleanup: scope })]);
+  if (state.playlist === null) entries.push(...audioTools());
   return entries;
 }
+// 原生提示会浮在自绘菜单上。关闭后等下次进入该行时再显示。
+list.addEventListener("mouseover", event => {
+  const row = event.target.closest("[data-hint]");
+  if (!row || !menu.hidden || row.title) return;
+  setTimeout(() => {
+    if (menu.hidden && row.isConnected && row.matches(":hover")) row.title = row.dataset.hint;
+  }, 500);
+});
 list.oncontextmenu = event => {
+  for (const row of list.querySelectorAll("[title]")) row.removeAttribute("title");
   event.preventDefault();
   const el = event.target.closest("[data-index]");
   const row = el && rows[el.dataset.index];

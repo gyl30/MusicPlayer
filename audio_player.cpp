@@ -76,12 +76,19 @@ void audio_player::clear_queue()
     approx_buffered_bytes_.store(0);
 }
 
+void audio_player::set_normalization_gain(float factor)
+{
+    normalization_gain_ = factor;
+    set_volume(volume_percent_);
+}
+
 void audio_player::set_volume(int volume_percent)
 {
     int clamped_percent = qBound(0, volume_percent, 100);
     float gain = std::pow(static_cast<float>(clamped_percent) / 100.0F, 3.0F);
 
-    gain_.store(gain);
+    volume_percent_ = clamped_percent;
+    gain_.store(gain * normalization_gain_);
     LOG_DEBUG("设置音量 percent {} gain {}", volume_percent, gain);
 }
 

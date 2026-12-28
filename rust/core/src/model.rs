@@ -23,6 +23,14 @@ pub enum Mode {
     Sequential,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Normalization {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Grouping {
     #[default]
     None,
@@ -131,6 +139,10 @@ pub struct Snapshot {
     pub cover: Option<Arc<Vec<u8>>>,
     pub status: String,
     pub scanning: bool,
+    pub normalization: Normalization,
+    pub analysis_progress: Option<(usize, usize)>,
+    pub duplicate_groups: usize,
+    pub review: bool,
 }
 
 impl Snapshot {
@@ -199,6 +211,14 @@ pub enum Command {
     ConfirmCleanup(u64),
     Rescan(Vec<TrackId>),
     RescanLibrary,
+    Normalize(Normalization),
+    Analyze,
+    CancelAnalysis,
+    Review(bool),
+    Merge {
+        keep: TrackId,
+        remove: TrackId,
+    },
 }
 
 pub fn clock(ms: u64) -> String {

@@ -112,6 +112,7 @@ struct TrackOutput {
 
 #[derive(Default)]
 pub struct Output {
+    gain: Option<f32>,
     sink: Option<TrackOutput>,
     device: Option<Device>,
 }
@@ -132,7 +133,7 @@ impl Output {
             self.device = Some(Device::open()?);
         }
         let player = rodio::Player::connect_new(self.device.as_ref().unwrap().stream.mixer());
-        player.set_volume(volume as f32 / 100.);
+        player.set_volume(self.gain.unwrap_or(1.) * volume as f32 / 100.);
         let position = Arc::new(Mutex::new(Position::Current(position)));
         let clock = position.clone();
         // 设备断开后可能再无音频回调，控制线程不能同步等待 Player::try_seek。
@@ -174,9 +175,15 @@ impl Output {
         }
     }
 
+    pub fn set_gain(&mut self, gain: f32, volume: u8) {
+        self.gain = Some(gain);
+        self.volume(volume)
+    }
+
     pub fn volume(&self, volume: u8) {
         if let Some(sink) = &self.sink {
-            sink.player.set_volume(volume as f32 / 100.);
+            sink.player
+                .set_volume(self.gain.unwrap_or(1.) * volume as f32 / 100.);
         }
     }
 

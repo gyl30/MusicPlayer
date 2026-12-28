@@ -1,3 +1,4 @@
+mod analysis;
 mod av;
 mod catalog;
 mod cover;

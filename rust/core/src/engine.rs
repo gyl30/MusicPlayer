@@ -1,3 +1,4 @@
+mod analysis;
 use crate::{
     library::Library,
     playback::Output,
@@ -20,6 +21,8 @@ struct Session {
     current: Option<TrackId>,
     position_ms: u64,
     volume: u8,
+    #[serde(default)]
+    normalization: Normalization,
     mode: Mode,
     theme: Theme,
     grouping: Grouping,
@@ -52,6 +55,10 @@ pub struct Engine {
     retries: usize,
     retry: Receiver<std::time::Instant>,
     dismiss: Receiver<std::time::Instant>,
+    analysis: crate::analysis::Job,
+    want_review: bool,
+    analysis_failed: usize,
+    original_grouping: Grouping,
     scanner: Scanner,
     pending: usize,
     imported: usize,
@@ -88,6 +95,7 @@ impl Engine {
             duration_ms,
             position_ms: saved.position_ms.min(duration_ms),
             volume: saved.volume.min(100),
+            normalization: saved.normalization,
             mode: saved.mode,
             theme: saved.theme,
             ..Snapshot::default()
@@ -111,6 +119,10 @@ impl Engine {
             retries: 0,
             retry: crossbeam_channel::never(),
             dismiss: crossbeam_channel::never(),
+            analysis: Default::default(),
+            want_review: false,
+            analysis_failed: 0,
+            original_grouping: Grouping::None,
             scanner: Scanner::spawn()?,
             pending: 0,
             imported: 0,
@@ -125,6 +137,9 @@ impl Engine {
         if !pending.is_empty() {
             engine.enqueue(pending, ScanKind::Recover)?;
         }
+        if engine.state.normalization != Normalization::Off && !engine.db.paths()?.is_empty() {
+            engine.analyze(false)?;
+        }
         Ok(engine)
     }
 
@@ -137,9 +152,14 @@ impl Engine {
             current: s.current.as_ref().map(|t| t.id),
             position_ms: s.position_ms,
             volume: s.volume,
+            normalization: s.normalization,
             mode: s.mode,
             theme: s.theme,
-            grouping: s.grouping,
+            grouping: if s.review {
+                self.original_grouping
+            } else {
+                s.grouping
+            },
             // 移出歌单后本轮仍沿用原来的相邻曲目，重启则从音乐库恢复。
             queue: match (s.playing_list, &s.current) {
                 (Some(list), Some(track)) if !self.db.contains(list, track.id)? => None,
@@ -207,6 +227,10 @@ impl Engine {
                     Ok(command) => self.apply(command, &mut audio),
                     Err(_) => break,
                 },
+                recv(self.analysis.events) -> msg => match msg{
+                    Ok(event)=>self.analysis_event(event,&mut audio),
+                    Err(_)=>{self.analysis.stop();self.state.analysis_progress=None;Err(anyhow::anyhow!("分析线程已停止"))}
+                },
                 recv(self.scanner.batches) -> batch => match batch {
                     Ok(batch) => self.receive(batch),
                     Err(_) => {
@@ -231,7 +255,17 @@ impl Engine {
                 self.set_status(format!("{e:#}"));
             }
             lyrics.update(&mut self.state);
-            *output.write().unwrap() = self.state.clone();
+            let mut snapshot = self.state.clone();
+            if snapshot.status.is_empty()
+                && let Some((done, total)) = snapshot.analysis_progress
+            {
+                snapshot.status = if done == total && self.want_review {
+                    "正在比对音频指纹…".into()
+                } else {
+                    format!("正在分析响度与指纹 {done}/{total}")
+                };
+            }
+            *output.write().unwrap() = snapshot;
             let _ = notify.try_send(());
         }
         if let Err(e) = self.save() {
@@ -304,6 +338,7 @@ impl Engine {
         self.state.current = Some(track.clone());
         self.state.duration_ms = track.duration_ms;
         self.load_artwork();
+        self.update_gain(audio);
         let duration = match audio.start(Path::new(&track.path), self.state.volume, ms) {
             Ok(duration) => duration,
             Err(err) => return self.failed(audio, err),
@@ -425,6 +460,9 @@ impl Engine {
     }
 
     fn open(&mut self, playlist: Option<PlaylistId>, audio: &mut Output) -> Result<()> {
+        if self.state.review {
+            self.review(false)?;
+        }
         let s = &mut self.state;
         ensure!(
             playlist.is_none_or(|id| s.playlists.iter().any(|p| p.id == id)),
@@ -515,6 +553,13 @@ impl Engine {
                 format!("已处理 {} 首，失败 {} 首", self.imported, self.failed)
             },
         );
+        if batch.finished
+            && self.pending == 0
+            && self.state.normalization != Normalization::Off
+            && !self.db.paths()?.is_empty()
+        {
+            self.analyze(self.want_review && self.state.analysis_progress.is_some())?;
+        }
         Ok(())
     }
 
@@ -522,6 +567,31 @@ impl Engine {
         use Command::*;
         let s = &mut self.state;
         match command {
+            Normalize(mode) => {
+                s.normalization = mode;
+                if mode == Normalization::Off && !self.want_review && s.analysis_progress.is_some()
+                {
+                    self.analysis.stop();
+                    s.analysis_progress = None;
+                }
+                if mode != Normalization::Off
+                    && s.analysis_progress.is_none()
+                    && s.duplicate_groups == 0
+                    && !self.db.paths()?.is_empty()
+                {
+                    self.analyze(false)?;
+                }
+                self.update_gain(audio);
+                self.save()?;
+            }
+            Analyze => self.analyze(true)?,
+            CancelAnalysis => {
+                self.analysis.stop();
+                s.analysis_progress = None;
+                self.set_status("分析已取消，已完成的结果已缓存".into());
+            }
+            Review(on) => self.review(on)?,
+            Merge { keep, remove } => self.merge(keep, remove, audio)?,
             Import(paths) => self.enqueue(paths, ScanKind::Import(self.state.playlist))?,
             ImportTo(playlist, paths) => {
                 if playlist != s.playlist {
@@ -687,6 +757,7 @@ impl Engine {
                 self.refresh_tracks_and_order()?;
             }
             Remove(list, ids) => {
+                ensure!(!s.review, "请通过右键菜单选择保留的版本");
                 self.db.remove(list, &ids)?;
                 self.sync_current(audio)?;
                 self.refresh_tracks_and_order()?;

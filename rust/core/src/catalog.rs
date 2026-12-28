@@ -7,6 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 
 #[derive(Default)]
 pub struct Catalog {
+    pub review: Option<TrackList>,
     lists: Arc<Vec<Branch>>,
     search: HashMap<Option<PlaylistId>, SearchIndex>,
     library: Option<(Grouping, TrackList)>,
@@ -34,7 +35,7 @@ impl Catalog {
         self.library = None;
     }
 
-    fn library(&mut self, db: &Library, grouping: Grouping) -> Result<&TrackList> {
+    pub(crate) fn library(&mut self, db: &Library, grouping: Grouping) -> Result<&TrackList> {
         if self
             .library
             .as_ref()
@@ -129,6 +130,19 @@ impl Catalog {
                     .collect(),
             )
         };
+        if s.playlist.is_none()
+            && let Some(review) = &self.review
+        {
+            s.tracks = review
+                .chunk_by(|a, b| a.album == b.album)
+                .filter(|g| {
+                    query.is_empty() || g.iter().any(|t| search_key(&t.path).contains(&query))
+                })
+                .flatten()
+                .cloned()
+                .collect();
+            return Ok(());
+        }
         s.tracks = match library {
             Some(lib) if query.is_empty() => lib,
             Some(lib) => filter(None, &lib),

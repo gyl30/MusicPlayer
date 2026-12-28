@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QTreeWidget>
 
+class QMenu;
 class list_empty_hint;
 class playlist_manager;
 class song_delegate;
@@ -55,6 +56,9 @@ class music_library_view : public QTreeWidget
     // 按当前分组方式设置缩进和组内显示的内容。
     void update_row_layout();
     void show_context_menu(const QPoint& position);
+    void set_review(bool on);
+    void add_analysis_actions(QMenu& menu);
+    void add_review_actions(QMenu& menu, QTreeWidgetItem* item);
     [[nodiscard]] QStringList selected_paths() const;
 
     playlist_manager* manager_ = nullptr;
@@ -62,6 +66,8 @@ class music_library_view : public QTreeWidget
     list_empty_hint* empty_hint_ = nullptr;
     QString playing_path_;
     grouping grouping_ = grouping::none;
+    grouping saved_grouping_ = grouping::none;
+    bool reviewing_ = false;
     // 用户折叠的分组名称，刷新后保持折叠。
     QSet<QString> collapsed_groups_;
     QString filter_;

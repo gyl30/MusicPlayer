@@ -13,6 +13,8 @@
 #include "list_empty_hint.h"
 #include "music_library_view.h"
 #include "playlist_manager.h"
+#include "analysis/library_analysis.h"
+#include <QToolTip>
 #include "song_delegate.h"
 #include "song_text.h"
 
@@ -79,6 +81,16 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     connect(manager_, &playlist_manager::playlist_renamed, this, &music_library_view::refresh_when_visible);
     connect(manager_, &playlist_manager::songs_scanned, this, &music_library_view::refresh_when_visible);
 
+    auto* analysis = manager_->analysis();
+    connect(analysis, &library_analysis::updated, this, [this, analysis]
+    {
+        if (reviewing_ && analysis->groups().isEmpty()) set_review(false);
+    });
+    connect(analysis, &library_analysis::finished, this, [this, analysis](bool review, const QString& message)
+    {
+        if (review && isVisible()) set_review(!analysis->groups().isEmpty());
+        if (isVisible()) QToolTip::showText(mapToGlobal(rect().center()), message, this);
+    });
     const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
     update_row_layout();
@@ -151,7 +163,8 @@ void music_library_view::refresh_when_visible()
 void music_library_view::refresh()
 {
     bool readable = false;
-    const QList<LibrarySong> entries = manager_->get_library_songs(&readable);
+    auto entries = manager_->get_library_songs(&readable);
+    if (reviewing_) entries = manager_->analysis()->review_rows(entries);
     // 读取失败时保留原有显示，下次显示时重试。
     dirty_ = !readable;
     read_failed_ = !readable;
@@ -282,6 +295,8 @@ void music_library_view::set_filter(const QString& keyword)
             top->child(j)->setHidden(!visible);
             any_visible = any_visible || visible;
         }
+        if (reviewing_ && any_visible)
+            for (int j = 0; j < top->childCount(); ++j) top->child(j)->setHidden(false);
         top->setHidden(!any_visible);
     }
     update_empty_hint();
@@ -354,6 +369,13 @@ void music_library_view::show_context_menu(const QPoint& position)
     }
 
     QMenu menu(this);
+    if (reviewing_)
+    {
+        if (item && item->parent()) add_review_actions(menu, item);
+        add_analysis_actions(menu);
+        menu.exec(viewport()->mapToGlobal(position));
+        return;
+    }
     if (item != nullptr)
     {
         QMenu* add_menu = menu.addMenu("添加到歌单");
@@ -378,6 +400,7 @@ void music_library_view::show_context_menu(const QPoint& position)
         if (!manager_->rescan_library()) warn_save_failed(this, "歌曲信息未能重新读取");
     });
     menu.addAction("清理失效文件", this, &music_library_view::on_cleanup_invalid_action);
+    add_analysis_actions(menu);
     menu.exec(viewport()->mapToGlobal(position));
 }
 
@@ -411,6 +434,7 @@ void music_library_view::add_selected_to_playlist(qint64 playlist_id)
 
 void music_library_view::on_delete_action()
 {
+    if (reviewing_) return;
     const QStringList paths = selected_paths();
     if (paths.isEmpty())
     {
@@ -455,4 +479,69 @@ void music_library_view::on_cleanup_invalid_action()
     {
         warn_save_failed(this, "音乐库修改未能保存");
     }
+}
+
+void music_library_view::set_review(bool on)
+{
+    if (on == reviewing_) return;
+    if (on) saved_grouping_ = grouping_;
+    reviewing_ = on;
+    grouping_ = on ? grouping::album : saved_grouping_;
+    update_row_layout();
+    refresh_when_visible();
+}
+
+void music_library_view::add_analysis_actions(QMenu& menu)
+{
+    auto* analysis = manager_->analysis();
+    auto* modes = menu.addMenu("响度均衡");
+    for (const auto& [mode, name] : {std::pair{normalization::off, "关闭"}, std::pair{normalization::track, "单曲均衡"},
+                                    std::pair{normalization::album, "专辑均衡"}})
+    {
+        auto* action = modes->addAction(name, analysis, [analysis, choice = mode] { analysis->set_mode(choice); });
+        action->setCheckable(true);
+        action->setChecked(analysis->mode() == mode);
+    }
+    if (analysis->busy())
+    {
+        menu.addAction("取消分析 " + analysis->progress(), analysis, &library_analysis::cancel);
+    }
+    else if (reviewing_)
+    {
+        menu.addAction("返回完整音乐库", this, [this] { set_review(false); });
+    }
+    else
+    {
+        if (!analysis->groups().isEmpty())
+            menu.addAction(QString("查看重复 · %1 组").arg(analysis->groups().size()), this, [this] { set_review(true); });
+        menu.addAction("智能去重…", analysis, [analysis] { analysis->start(true); });
+    }
+}
+
+void music_library_view::add_review_actions(QMenu& menu, QTreeWidgetItem* item)
+{
+    const auto keep = item->data(0, Qt::UserRole).toString();
+    auto* analysis = manager_->analysis();
+    menu.addAction("试听此版本", this, [this, keep] { emit play_requested(keep); });
+    auto* details = menu.addMenu("音质信息");
+    const auto info = analysis->cache().value(keep);
+    details->addAction(QString("响度 %1 LUFS · 范围 %2 LU").arg(info.loudness).arg(info.range))->setEnabled(false);
+    details->addAction(QString("峰值 %1 dBFS · 高频 %2 dBFS").arg(info.peak).arg(info.high))->setEnabled(false);
+    if (info.bitrate) details->addAction(QString("%1 kbps").arg(info.bitrate))->setEnabled(false);
+    if (info.peak > 0) details->addAction("峰值超限")->setEnabled(false);
+    if (info.errors) details->addAction("解码有提示，请检查首尾")->setEnabled(false);
+    const auto* parent = item->parent();
+    for (int i = 0; i < parent->childCount(); ++i)
+    {
+        if (parent->child(i) == item) continue;
+        const auto remove = parent->child(i)->data(0, Qt::UserRole).toString();
+        menu.addAction(QString("保留此版，合并版本 %1…").arg(i+1), this, [this, analysis, keep, remove]
+        {
+            const auto text = QString("保留 %1\n合并 %2 的歌单引用？原文件均保留。").arg(keep, remove);
+            if (!confirm_action(this, "合并重复歌曲", text, "合并")) return;
+            if (!analysis->merge(keep, remove))
+                QMessageBox::warning(this, "合并失败", "文件或曲库已变化，或数据库不可写。请重新分析后再试。");
+        });
+    }
+    menu.addSeparator();
 }

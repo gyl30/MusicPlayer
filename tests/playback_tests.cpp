@@ -47,6 +47,7 @@
 #include "playback_controller.h"
 #include "playlist_manager.h"
 #include "database_manager.h"
+#include "analysis/library_analysis.h"
 #include "playlist_window.h"
 #include "song_scanner.h"
 #include "scoped_exit.h"
@@ -482,6 +483,86 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_.path());
         tone_ = temp_.filePath("tone.wav");
         encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12", tone_});
+    }
+
+    void recording_analysis()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        auto* analysis = manager.analysis();
+        const auto first = manager.get_all_playlists().first().id;
+        QVERIFY(manager.create_new_playlist("测试"));
+        const auto second = manager.get_all_playlists().last().id;
+        const QString copy = temp_.filePath("副本.wav");
+        QVERIFY(QFile::copy(tone_, copy));
+        QVERIFY(manager.add_songs_to_playlist(first, {copy, tone_}));
+        QVERIFY(manager.add_songs_to_playlist(second, {copy}));
+        manager.increment_play_count(copy);
+        manager.increment_play_count(tone_);
+        QSignalSpy finished(analysis, &library_analysis::finished);
+        analysis->start(true);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        QCOMPARE(analysis->cache().size(), 2);
+        QCOMPARE(analysis->groups().size(), 1);
+        QCOMPARE(analysis->groups().first().size(), 2);
+        const auto& cache = analysis->cache();
+        QCOMPARE(cache.value(tone_).hash, cache.value(copy).hash);
+        QVERIFY(cache.value(copy).loudness < -18);
+        QCOMPARE(analysis->gain(copy), 1.F);
+        analysis->set_mode(normalization::track);
+        QVERIFY(analysis->gain(copy) > 1.F);
+        analysis->set_mode(normalization::off);
+        QCOMPARE(analysis->gain(copy), 1.F);
+        QVERIFY(!analysis->merge(copy, copy));
+        QVERIFY(analysis->merge(tone_, copy));
+        for (const auto list : {first, second})
+        {
+            const auto songs = manager.get_playlist_by_id(list).songs;
+            QCOMPARE(songs.size(), 1);
+            QCOMPARE(songs.first().file_path, tone_);
+        }
+        QSqlQuery q("SELECT play_count, (SELECT COUNT(*) FROM Measurements) FROM Songs");
+        QVERIFY(q.next());
+        QCOMPARE(q.value(0).toInt(), 2);
+        QCOMPARE(q.value(1).toInt(), 1);
+        QVERIFY(QFileInfo::exists(copy));
+        QVERIFY(QFileInfo::exists(tone_));
+    }
+
+    void recording_gain_and_matching()
+    {
+        recording_info a;
+        a.bytes = QFileInfo(tone_).size();
+        a.modified = QFileInfo(tone_).lastModified().toMSecsSinceEpoch();
+        a.loudness = -10;
+        a.peak = 0;
+        a.hash = "first";
+        recording_info b = a;
+        b.loudness = -30;
+        b.peak = -2;
+        b.hash = "second";
+        const QString copy = temp_.filePath("same-album.wav");
+        QVERIFY(QFile::copy(tone_, copy));
+        b.modified = QFileInfo(copy).lastModified().toMSecsSinceEpoch();
+        for (quint32 i = 0; i < 1024; ++i)
+        {
+            const quint32 x = i * 2654435761U;
+            const quint32 y = x ^ 3U;
+            a.fingerprint.append(reinterpret_cast<const char*>(&x), 4);
+            b.fingerprint.append(reinterpret_cast<const char*>(&y), 4);
+        }
+        b.fingerprint.prepend(QByteArray(44, 0));
+        recording_cache cache{{tone_, a}, {copy, b}};
+        QCOMPARE(match_recordings(cache).size(), 1);
+        cache[copy].fingerprint.replace(300, 1400, QByteArray(1400, 0));
+        QVERIFY(match_recordings(cache).isEmpty());
+        QList<Song> songs{{tone_, {}, 1000, {}, {}, "专辑"}, {copy, {}, 1000, {}, {}, "专辑"}};
+        QVERIFY(qAbs(playback_gain(normalization::track, copy, songs, cache) - 1.12202F) < 0.0001F);
+        const auto gain = playback_gain(normalization::album, copy, songs, cache);
+        QVERIFY(gain < 1.F);
+        QCOMPARE(gain, playback_gain(normalization::album, tone_, songs, cache));
+        cache[copy].bytes += 1;
+        QCOMPARE(playback_gain(normalization::track, copy, songs, cache), 1.F);
     }
 
     void database_connection_lifecycle()
@@ -1384,7 +1465,7 @@ private slots:
         QContextMenuEvent menu_event(QContextMenuEvent::Mouse, position, hint->mapToGlobal(position));
         QApplication::sendEvent(hint, &menu_event);
         inspect_menu.stop();
-        QCOMPARE(entries, QStringList({"分组方式", "重新读取歌曲信息", "清理失效文件"}));
+        QCOMPARE(entries, QStringList({"分组方式", "重新读取歌曲信息", "清理失效文件", "响度均衡", "智能去重…"}));
 
         QVERIFY(manager.add_songs_to_library({tone_}));
         QVERIFY(!hint->isVisible());

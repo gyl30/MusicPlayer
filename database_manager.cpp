@@ -117,6 +117,14 @@ static bool create_tables()
         LOG_ERROR("创建 Songs 表失败 {}", query.lastError().text().toStdString());
         return false;
     }
+    if (!query.exec(R"(
+        CREATE TABLE IF NOT EXISTS Measurements (
+            song_id INTEGER PRIMARY KEY REFERENCES Songs(song_id) ON DELETE CASCADE,
+            bytes INTEGER NOT NULL, modified INTEGER NOT NULL, loudness REAL NOT NULL, peak REAL NOT NULL,
+            span REAL NOT NULL, high REAL NOT NULL, bitrate INTEGER NOT NULL, errors INTEGER NOT NULL,
+            digest BLOB NOT NULL, fp BLOB NOT NULL
+        )
+    )")) return false;
     if (!ensure_songs_duration_column())
     {
         return false;
@@ -786,4 +794,75 @@ void database_manager::increment_play_count(const QString& file_path)
     {
         LOG_WARN("更新播放次数失败 {} {}", file_path.toStdString(), query.lastError().text().toStdString());
     }
+}
+
+bool database_manager::load_measurements(recording_cache& cache)
+{
+    QSqlQuery q(db_);
+    if (!q.exec("SELECT file_path, bytes, modified, loudness, peak, span, high, bitrate, errors, digest, fp "
+                "FROM Measurements JOIN Songs USING(song_id) WHERE length(fp)<=4194304 AND length(digest)=64")) return false;
+    while (q.next())
+    {
+        recording_info info{q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toDouble(),
+                            q.value(4).toDouble(), q.value(5).toDouble(), q.value(6).toDouble(), q.value(7).toInt(),
+                            q.value(8).toBool(), q.value(9).toByteArray(), q.value(10).toByteArray()};
+        cache.insert(q.value(0).toString(), info);
+    }
+    return read_completed(q, "分析结果");
+}
+
+bool database_manager::store_measurement(const QString& path, const recording_info& m)
+{
+    QSqlQuery q(db_);
+    q.prepare("INSERT OR REPLACE INTO Measurements SELECT song_id,?,?,?,?,?,?,?,?,?,? FROM Songs WHERE file_path=?");
+    q.addBindValue(m.bytes);
+    q.addBindValue(m.modified);
+    q.addBindValue(m.loudness);
+    q.addBindValue(m.peak);
+    q.addBindValue(m.range);
+    q.addBindValue(m.high);
+    q.addBindValue(m.bitrate);
+    q.addBindValue(m.errors);
+    q.addBindValue(m.hash);
+    q.addBindValue(m.fingerprint.isNull() ? QByteArray("") : m.fingerprint);
+    q.addBindValue(path);
+    return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool database_manager::merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected)
+{
+    if (keep == remove) return false;
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active()) return false;
+    QSqlQuery q(db_);
+    auto lookup = [&](const QString& path) -> qint64
+    {
+        q.prepare("SELECT song_id FROM Songs WHERE file_path=?");
+        q.addBindValue(path);
+        return q.exec() && q.next() ? q.value(0).toLongLong() : -1;
+    };
+    const qint64 target = lookup(keep), source = lookup(remove);
+    if (target < 0 || source < 0) return false;
+    q.prepare("SELECT playlist_id FROM PlaylistSongs WHERE song_id=?");
+    q.addBindValue(source);
+    if (!q.exec()) return false;
+    while (q.next()) affected << q.value(0).toLongLong();
+    if (!read_completed(q, "受影响的歌单")) return false;
+
+    // 两个版本都在歌单里时，保留较早的位置。
+    q.prepare("INSERT INTO PlaylistSongs(playlist_id,song_id,position) "
+              "SELECT playlist_id,?,position FROM PlaylistSongs WHERE song_id=? "
+              "ON CONFLICT(playlist_id,song_id) DO UPDATE SET position=min(PlaylistSongs.position,excluded.position)");
+    q.addBindValue(target);
+    q.addBindValue(source);
+    if (!q.exec()) return false;
+    q.prepare("UPDATE Songs SET play_count=play_count+(SELECT play_count FROM Songs WHERE song_id=?),"
+              "rating=coalesce(rating,(SELECT rating FROM Songs WHERE song_id=?)) WHERE song_id=?");
+    q.addBindValue(source);
+    q.addBindValue(source);
+    q.addBindValue(target);
+    if (!q.exec()) return false;
+    q.prepare("DELETE FROM Songs WHERE song_id=?");
+    q.addBindValue(source);
+    return q.exec() && q.numRowsAffected() == 1 && transaction.commit();
 }

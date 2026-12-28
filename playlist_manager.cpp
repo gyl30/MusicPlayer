@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include "log.h"
 #include "playlist_manager.h"
+#include "analysis/library_analysis.h"
 #include "database_manager.h"
 #include "song_scanner.h"
 #include "song_text.h"
@@ -13,6 +14,12 @@
 playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
 {
     db_manager_ = new database_manager(this);
+    analysis_ = new library_analysis(db_manager_, this);
+    connect(analysis_, &library_analysis::merged, this, [this](const QString&, const QList<qint64>& playlists)
+    {
+        for (const auto id : playlists) emit songs_changed_in_playlist(id);
+        emit library_changed();
+    });
     scanner_ = new song_scanner(this);
     connect(scanner_, &song_scanner::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
     {
@@ -20,12 +27,13 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
         if (db_manager_->update_scan_results(results, updated) && !updated.isEmpty())
         {
             emit songs_scanned(updated);
+            analysis_->schedule();
         }
         scanner_->acknowledge(results.keys());
     }, Qt::QueuedConnection);
 }
 
-playlist_manager::~playlist_manager() { scanner_->shutdown(); }
+playlist_manager::~playlist_manager() { analysis_->cancel(); scanner_->shutdown(); }
 
 library_load_result playlist_manager::initialize_and_load()
 {
@@ -42,6 +50,7 @@ library_load_result playlist_manager::initialize_and_load()
         create_new_playlist("默认列表");
     }
     scanner_->enqueue(db_manager_->pending_scan_paths());
+    if (analysis_->mode() != normalization::off) analysis_->start(false);
     return migrated ? library_load_result::loaded : library_load_result::migration_failed;
 }
 

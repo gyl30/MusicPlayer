@@ -1,3 +1,4 @@
+mod analysis;
 mod cleanup;
 pub(crate) use cleanup::CleanupPlan;
 
@@ -99,6 +100,10 @@ impl Library {
             );
             CREATE INDEX IF NOT EXISTS ordered_entries ON entries(list, position);
             CREATE INDEX IF NOT EXISTS by_track ON entries(track);
+            CREATE TABLE IF NOT EXISTS measurements(
+                track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                bytes INTEGER NOT NULL, modified INTEGER NOT NULL, info TEXT NOT NULL, fp BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sessions(ui TEXT PRIMARY KEY, state TEXT NOT NULL);
             INSERT INTO lists(name) SELECT '默认列表' WHERE NOT EXISTS (SELECT 1 FROM lists);
         ")?;

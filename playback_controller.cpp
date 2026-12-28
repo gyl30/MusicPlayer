@@ -161,6 +161,14 @@ void playback_controller::seek(qint64 position_ms)
     QMetaObject::invokeMethod(decoder_, "seek", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_), Q_ARG(qint64, position_ms));
 }
 
+void playback_controller::set_normalization_gain(float factor)
+{
+    if (factor == normalization_gain_) return;
+    normalization_gain_ = factor;
+    if (player_ != nullptr)
+        QMetaObject::invokeMethod(player_, "set_normalization_gain", Qt::QueuedConnection, Q_ARG(float, factor));
+}
+
 void playback_controller::set_volume(int volume_percent)
 {
     cached_volume_ = volume_percent;
@@ -186,6 +194,7 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
 
     player_thread_ = new QThread(this);
     player_ = new audio_player();
+    player_->set_normalization_gain(normalization_gain_);
     player_->set_volume(cached_volume_);
 
     player_->moveToThread(player_thread_);

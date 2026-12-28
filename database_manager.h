@@ -7,6 +7,7 @@
 #include <QMap>
 #include <QSqlDatabase>
 #include "playlist_data.h"
+#include "analysis/measurement.h"
 
 class database_manager : public QObject
 {
@@ -43,6 +44,9 @@ class database_manager : public QObject
     // updated 返回实际写入的歌曲及其扫描结果。
     bool update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated);
 
+    bool load_measurements(recording_cache& cache);
+    bool store_measurement(const QString& path, const recording_info& info);
+    bool merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected);
     void increment_play_count(const QString& file_path);
 
    private:

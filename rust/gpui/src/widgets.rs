@@ -160,6 +160,7 @@ impl Render for Tooltip {
             Self::Song(view, palette, index) => {
                 let Some(text) = view
                     .upgrade()
+                    .filter(|v| v.read(cx).menu.is_empty())
                     .and_then(|v| v.read(cx).library.rows.get(*index)?.tooltip())
                 else {
                     return div();

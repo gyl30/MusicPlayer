@@ -154,3 +154,18 @@ python3 -m venv /tmp/musicplayer-proof
 
 复测旧版时在独立目录展开基线，复制同一个 `rust/core/tests/response.rs`，使用基线的
 Cargo.lock 构建。窗口对照脚本接收可执行文件路径，基线和新版本应使用同一构建配置。
+
+## 响度均衡和重复录音
+
+在 Linux 上安装支持 Chromaprint 的 FFmpeg、PulseAudio、parec 及已有 X11 测试依赖。
+在仓库根目录构建 Qt Release 和 Rust debug 目标后运行以下测试。
+
+```sh
+python3 -B tests/check_audio_output.py --analysis --qt build-release/MusicPlayer
+python3 -B tests/check_audio_output.py --analysis
+```
+
+每个进程使用独立数据目录、虚拟显示器和私有空音频设备。测试向播放器导入两条幅度相差
+约 10.46 dB 的测试音及一份重复文件，确认后台分析完成，在输出端采样核对两次回放
+相差小于 0.25 dB。随后从音乐库右键菜单进入去重，确认前后分别检查曲库行数、
+歌单引用、缓存和源文件。原有不带 `--analysis` 的断流测试仍独立运行。
