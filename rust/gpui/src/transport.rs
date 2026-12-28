@@ -51,6 +51,18 @@ impl View {
             let active = self.state.line == Some(i);
             let ms = self.state.lyrics[i].ms;
             let font = layout.font(active);
+            let text = line.text(active).to_owned();
+            let highlight = active
+                .then(|| {
+                    (
+                        0..line.sung_end(&self.state.lyrics[i], self.state.sung),
+                        HighlightStyle {
+                            color: Some(p.lyric_text),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .filter(|(range, _)| !range.is_empty());
             row()
                 .id(("lyric", i))
                 .absolute()
@@ -68,16 +80,14 @@ impl View {
                     d.hover(move |d| d.bg(p.row_hover))
                 })
                 .when(active, |d| {
-                    d.bg(p.lyric_background)
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(p.lyric_text)
+                    d.bg(p.lyric_background).font_weight(FontWeight::BOLD)
                 })
                 .child(
                     div()
                         .w_full()
                         .text_center()
                         .whitespace_nowrap()
-                        .child(line.text(active).to_owned()),
+                        .child(StyledText::new(text).with_highlights(highlight)),
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.lyric_scroll.reset(Some(i));

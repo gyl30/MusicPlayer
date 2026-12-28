@@ -141,7 +141,8 @@ nav { padding-top: 2px }
 #lyrics button::before, #lyrics button span { grid-area: 1/1; white-space: pre-line }
 #lyrics button::before, #lyrics button.active { font-size: var(--active-size); font-weight: bold }
 #lyrics button::before { content: attr(data-text); visibility: hidden }
-#lyrics button.active { color: var(--playing-text); background: var(--playing) }
+#lyrics button.active { color: var(--muted); background: var(--playing) }
+#lyrics button.active strong { font-weight: inherit; color: var(--playing-text) }
 #lyrics p { position: relative; top: 2px }
 #status, #menu, dialog { background: var(--paper); color: var(--ink); border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #0002 }
 #status { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 95%; padding: 6px 12px; pointer-events: none }

@@ -187,17 +187,29 @@ function range(input, value) {
   input.style.setProperty("--fill", input.value / input.max * 100 + "%");
 }
 const lyrics = $("lyrics");
-let holdLyrics;
+let holdLyrics, lyricFrame;
 function centerLine(smooth = false) {
   if (lyrics.hidden || holdLyrics) return;
   const line = lyrics.querySelector(".active") || lyrics.firstElementChild;
-  if (line) lyrics.scrollTo({
-    top: line.offsetTop - (lyrics.clientHeight - line.offsetHeight) / 2,
-    behavior: smooth ? "smooth" : "instant"
-  });
+  cancelAnimationFrame(lyricFrame);
+  if (!line) return;
+  const target = line.offsetTop - (lyrics.clientHeight - line.offsetHeight) / 2;
+  if (!smooth) {
+    lyrics.scrollTop = target;
+    return;
+  }
+  const from = lyrics.scrollTop;
+  const start = performance.now();
+  function step(now) {
+    const t = Math.max(0, Math.min(1, (now - start) / 380));
+    lyrics.scrollTop = from + (target - from) * t * t * (3 - 2 * t);
+    if (t < 1) lyricFrame = requestAnimationFrame(step);
+  }
+  lyricFrame = requestAnimationFrame(step);
 }
 
 function resumeLyrics() {
+  cancelAnimationFrame(lyricFrame);
   clearTimeout(holdLyrics?.timer);
   holdLyrics = null;
 }
@@ -318,10 +330,20 @@ function render(frame) {
   }
   updateLyricsButton();
   if (frame.lyrics_changed || previous?.line !== state.line) {
-    lyrics.querySelector(".active")?.classList.remove("active");
+    const old = lyrics.querySelector(".active");
+    if (old) {
+      old.classList.remove("active");
+      old.firstElementChild.textContent = old.dataset.text;
+    }
     lyrics.children[state.line]?.classList.add("active");
     if (frame.lyrics_changed) layoutLyrics();
     else centerLine(true);
+  }
+  if (state.line != null && (frame.lyrics_changed || previous?.line !== state.line || previous?.sung !== state.sung)) {
+    const text = lyrics.children[state.line].dataset.text;
+    lyrics.children[state.line].firstElementChild.replaceChildren(
+      element("strong", text.slice(0, frame.sung_utf16)), text.slice(frame.sung_utf16)
+    );
   }
 }
 

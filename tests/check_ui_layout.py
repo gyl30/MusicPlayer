@@ -93,7 +93,7 @@ def sample_song():
     with wave.open(str(path), "wb") as song:
         song.setparams((1, 2, 8000, 0, "NONE", ""))
         song.writeframes(bytes(16_000 * 30))
-    path.with_suffix(".lrc").write_text("[00:00.00]当前行文字示例\n[00:15.00]下一行文字示例\n", encoding="utf-8")
+    path.with_suffix(".lrc").write_text("[00:00.00]当前<00:04.00>行文<00:08.00>字示<00:12.00>例\n[00:15.00]下一行文字示例\n", encoding="utf-8")
     return path
 
 
@@ -120,14 +120,23 @@ def check_lyrics(ui, window, theme, song):
         "Mac": ((20, 80, 168), (207, 227, 250)),
     }[theme]
 
-    def readable():
+    def highlighted():
         image = capture(window)
         if image.width < 890:
             return False
         colors = image.crop((560, 300, 865, 445)).getdata()
-        return sum(c == background for c in colors) > 9000 and sum(c == foreground for c in colors) > 120
+        if sum(c == background for c in colors) < 9000:
+            return 0
+        return sum(c == foreground for c in colors)
 
-    wait_for(readable, f"{theme} 当前歌词的文字或背景色与 Qt 不一致")
+    wait_for(lambda: highlighted() > 50, f"{theme} 当前歌词的文字或背景色与 Qt 不一致")
+    time.sleep(.45)
+    first = highlighted()
+    for _ in range(2):
+        xdo("key", "Right")
+        wait_for(lambda: highlighted() > first + 120, "快进后未逐字高亮")
+        xdo("key", "Left")
+        wait_for(lambda: highlighted() == first, "回退后未还原逐字高亮")
     return theme, 0, 80
 
 

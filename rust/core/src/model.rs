@@ -75,6 +75,12 @@ pub struct Playlist {
 pub struct Line {
     pub ms: u64,
     pub text: String,
+    /// 行内时间点，距行首的毫秒数及对应的 UTF-8 字节位置。
+    #[serde(skip)]
+    pub cues: Arc<[(u64, usize)]>,
+    /// 正 offset 使行首早于零的部分。
+    #[serde(skip)]
+    pub clipped_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +125,8 @@ pub struct Snapshot {
     pub theme: Theme,
     pub lyrics: Arc<Vec<Line>>,
     pub line: Option<usize>,
+    /// 已唱部分的 UTF-8 结束位置，始终落在字素边界。
+    pub sung: usize,
     #[serde(skip)]
     pub cover: Option<Arc<Vec<u8>>>,
     pub status: String,

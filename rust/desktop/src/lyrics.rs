@@ -118,6 +118,22 @@ impl Row {
         &self.caption(active).text
     }
 
+    /// 排版时会把行末空格替换成换行，原文的字节下标不能直接用于换行后的字符串。
+    pub fn sung_end(&self, line: &Line, sung: usize) -> usize {
+        let text = self.text(true);
+        if !text.contains('\n') {
+            return sung;
+        }
+        let count = line.text[..sung]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count();
+        text.char_indices()
+            .filter(|(_, c)| !c.is_whitespace())
+            .nth(count)
+            .map_or(text.len(), |(at, _)| at)
+    }
+
     pub fn line_height(&self, active: bool) -> f32 {
         self.caption(active).line_height
     }
@@ -283,7 +299,7 @@ pub struct Scroll {
     pub layout: Layout,
     offset: f32,
     resume: Option<Instant>,
-    last_frame: Option<Instant>,
+    motion: Option<Motion>,
 }
 
 impl Scroll {
@@ -307,11 +323,12 @@ impl Scroll {
     pub fn reset(&mut self, line: Option<usize>) {
         self.offset = self.layout.target(line);
         self.resume = None;
-        self.last_frame = None;
+        self.motion = None;
     }
 
     pub fn wheel(&mut self, delta: f32, now: Instant) {
         self.offset = (self.offset + delta).clamp(0., self.layout.max_offset());
+        self.motion = None;
         self.resume = Some(now + HOLD);
     }
 
@@ -326,14 +343,33 @@ impl Scroll {
             self.reset(line);
             return false;
         }
-        let elapsed = self
-            .resume
-            .take()
-            .or(self.last_frame)
-            .map_or(0.016, |t| now.saturating_duration_since(t).as_secs_f32());
-        self.offset += distance * (1. - 0.9_f32.powf(elapsed / 0.016));
-        self.last_frame = Some(now);
+        let start = self.resume.take().unwrap_or(now);
+        self.offset = Motion::step(&mut self.motion, self.offset, target, start, now);
         true
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Motion {
+    from: f32,
+    to: f32,
+    start: Instant,
+}
+
+impl Motion {
+    pub fn step(
+        motion: &mut Option<Self>,
+        from: f32,
+        to: f32,
+        start: Instant,
+        now: Instant,
+    ) -> f32 {
+        if motion.as_ref().is_none_or(|m| m.to != to) {
+            *motion = Some(Self { from, to, start });
+        }
+        let m = motion.as_ref().unwrap();
+        let t = (now.saturating_duration_since(m.start).as_secs_f32() / 0.38).min(1.);
+        m.from + (to - m.from) * t * t * (3. - 2. * t)
     }
 }
 
@@ -378,6 +414,8 @@ mod tests {
                     .map(|(i, text)| Line {
                         ms: i as u64 * 1000,
                         text: (*text).into(),
+                        cues: Arc::default(),
+                        clipped_ms: 0,
                     })
                     .collect(),
             ),
@@ -453,6 +491,18 @@ mod tests {
             assert!(scroll.reflow(&state, width, height));
             assert_eq!(scroll.offset(), scroll.layout.max_offset());
         }
+    }
+
+    #[test]
+    fn scroll_reverses_from_current_position_and_settles() {
+        let mut motion = None;
+        let start = Instant::now();
+        let mid = start + Duration::from_millis(190);
+        let end = mid + Duration::from_millis(380);
+        let halfway = Motion::step(&mut motion, 0., 100., start, mid);
+        assert_eq!(halfway, 50.);
+        assert_eq!(Motion::step(&mut motion, halfway, 0., mid, mid), halfway);
+        assert_eq!(Motion::step(&mut motion, halfway, 0., mid, end), 0.);
     }
 
     #[test]

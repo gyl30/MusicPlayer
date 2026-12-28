@@ -196,6 +196,7 @@ impl Engine {
         notify: async_channel::Sender<()>,
     ) {
         let mut audio = Output::default();
+        let mut lyrics = lyrics::Follow::default();
         self.load_artwork();
         let progress = tick(Duration::from_millis(100));
         let maintenance = tick(Duration::from_secs(1));
@@ -229,11 +230,7 @@ impl Engine {
             if let Err(e) = result {
                 self.set_status(format!("{e:#}"));
             }
-            self.state.line = self
-                .state
-                .lyrics
-                .partition_point(|l| l.ms <= self.state.position_ms.saturating_add(250))
-                .checked_sub(1);
+            lyrics.update(&mut self.state);
             *output.write().unwrap() = self.state.clone();
             let _ = notify.try_send(());
         }

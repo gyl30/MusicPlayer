@@ -570,6 +570,31 @@ private slots:
                                 .arg(grouped_wrong.join(','))));
     }
 
+    void lyrics_character_timing()
+    {
+        const auto repeated = lyrics_parser::parse("[00:01][00:05]<00:01.20>甲[00:01.60]乙<00:02.00>\n[offset:+100]");
+        QCOMPARE(repeated.size(), 2);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto points = lyrics_parser::highlights(repeated[i], 7000);
+            QCOMPARE(points.size(), 2);
+            QCOMPARE(points[0].ms, 1100 + i * 4000);
+            QCOMPARE(points[1].ms, 1500 + i * 4000);
+            QCOMPARE(points[1].offset, 2);
+        }
+        const auto early = lyrics_parser::parse("[offset:+500]\n[00:00]甲<00:01>乙");
+        const auto clipped = lyrics_parser::highlights(early.first(), 2000);
+        QCOMPARE(clipped.size(), 2);
+        QCOMPARE(clipped[0].ms, 0);
+        QCOMPARE(clipped[1].ms, 500);
+
+        const auto plain = lyrics_parser::highlights({0, QStringLiteral("e\u0301 👩‍💻 字")}, 900);
+        QCOMPARE(plain.size(), 3);
+        QCOMPARE(plain[0].offset, 2);
+        QCOMPARE(plain[1].offset, 8);
+        QCOMPARE(plain[2].ms, 600);
+    }
+
     void lyrics_inline_time_tags()
     {
         const auto parse = [](const QString& text)

@@ -5,7 +5,7 @@ export struct MenuItem {label: string, enabled: bool, submenu: bool, separator: 
 export struct LyricButton {label: string, icon: string, hint: string}
 
 export struct LyricRow {
-    normal: string, active: string, normal-height: float, active-height: float,
+    normal: string, normal-height: float,
     top: float, size: float, target: float
 }
 
@@ -53,6 +53,8 @@ export component PlayerWindow inherits Window {
     in property <bool> show-album;
     in property <bool> grouped;
     in property <[LyricRow]> lines;
+    in property <string> sung;
+    in property <string> pending;
     in property <bool> has-lyrics;
     in property <float> normal-font;
     in property <float> active-font;
@@ -141,12 +143,23 @@ export component PlayerWindow inherits Window {
         running: false;
         triggered => { self.running = false; }
     }
+    private property <length> scroll-from;
+    private property <length> scroll-to;
+    private property <float> scroll-phase;
     private property <length> lyric-delta: root.lyric-target - lyrics-list.content-y;
     Timer {
         interval: 16ms;
         running: root.lyrics && !hold.running && root.lyric-delta != 0px;
         triggered => {
-            lyrics-list.content-y += abs(root.lyric-delta) > 0.5px ? root.lyric-delta * 0.1 : root.lyric-delta;
+            if root.scroll-to != root.lyric-target || root.scroll-phase >= 1 {
+                root.scroll-from = lyrics-list.content-y;
+                root.scroll-to = root.lyric-target;
+                root.scroll-phase = 0;
+            }
+            root.scroll-phase = min(1, root.scroll-phase + 16 / 380);
+            lyrics-list.content-y = root.scroll-phase == 1 ? root.scroll-to :
+                root.scroll-from + (root.scroll-to - root.scroll-from) *
+                root.scroll-phase * root.scroll-phase * (3 - 2 * root.scroll-phase);
         }
     }
     changed editing => { if root.editing {root.searching = false; input.focus(); input.select-all();} }
@@ -454,10 +467,6 @@ export component PlayerWindow inherits Window {
             visible: false; font-size: root.normal-font * 1px;
             property <length> spacing: max(1px, self.font-metrics.ascent - self.font-metrics.descent);
         }
-        active-metrics := Text {
-            visible: false; font-size: root.active-font * 1px; font-weight: 700;
-            property <length> spacing: max(1px, self.font-metrics.ascent - self.font-metrics.descent);
-        }
         lyrics-list := ScrollView {
             vertical-scrollbar-policy: always-off;
             x: 0px; y: root.beside ? 14px : 0px;
@@ -465,6 +474,7 @@ export component PlayerWindow inherits Window {
             height: max(0px, parent.height - (root.beside ? 24px : 0px));
             content-height: self.height + (root.lines.length > 0 ? root.lines[root.lines.length - 1].target * 1px : 0px);
             scrolled => {
+                root.scroll-phase = 1;
                 if hold.running { hold.restart(); } else { hold.running = true; }
             }
             for lyric[i] in root.lines: Rectangle {
@@ -472,15 +482,19 @@ export component PlayerWindow inherits Window {
                 x: Colors.classic ? 0px : 10px; width: lyrics-list.width - 2 * self.x;
                 background: i == root.line ? root.lyric-background : tap.has-hover ? Colors.row-hover : transparent;
                 border-radius: Colors.classic ? 0px : 8px;
-                Text {
-                    text: i == root.line ? lyric.active : lyric.normal;
+                if i != root.line: Text {
+                    text: lyric.normal; color: Colors.muted;
                     width: parent.width; height: parent.height;
                     horizontal-alignment: center; vertical-alignment: center;
-                    color: i == root.line ? root.lyric-text : Colors.muted;
-                    font-weight: i == root.line ? 700 : 400;
-                    font-size: (i == root.line ? root.active-font : root.normal-font) * 1px;
-                    line-height-factor: i == root.line ? lyric.active-height * 1px / active-metrics.spacing
-                        : lyric.normal-height * 1px / normal-metrics.spacing;
+                    font-size: root.normal-font * 1px;
+                    line-height-factor: lyric.normal-height * 1px / normal-metrics.spacing;
+                }
+                if i == root.line: StyledText {
+                    text: @markdown("**<font color='\{root.lyric-text}'>\{root.sung}</font>\{root.pending}**");
+                    width: parent.width; height: parent.height;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    default-color: Colors.muted;
+                    default-font-size: root.active-font * 1px;
                 }
                 tap := TouchArea {mouse-cursor: pointer; clicked => {keys.focus(); hold.running = false; root.act(seek-line,i);}}
             }

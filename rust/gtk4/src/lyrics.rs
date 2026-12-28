@@ -1,7 +1,7 @@
 use super::gtk;
 use gtk::{gdk, glib, pango, prelude::*};
 use player_core::{Command, Player, Snapshot};
-use player_desktop::lyrics::HOLD;
+use player_desktop::lyrics::{HOLD, Motion};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Instant};
 
 // GDK X11 缓存上次请求的尺寸，用户手动缩窗后再请求相同尺寸会被忽略。
@@ -38,6 +38,7 @@ fn follow(
     });
     panel.add_controller(wheel);
     let lyrics = lyrics.clone();
+    let motion = std::cell::RefCell::new(None);
     panel.add_tick_callback(move |panel, _| {
         let adjustment = panel.vadjustment();
         let height = adjustment.page_size();
@@ -55,18 +56,26 @@ fn follow(
         if lyrics.margin_top() != top || lyrics.margin_bottom() != bottom {
             lyrics.set_margin_top(top);
             lyrics.set_margin_bottom(bottom);
-        } else if !hold.get().is_some_and(|until| Instant::now() < until)
-            && let Some(row) = lyrics.row_at_index(current.get().unwrap_or_default() as i32)
-        {
+        } else if hold.get().is_some_and(|until| Instant::now() < until) {
+            motion.replace(None);
+        } else if let Some(row) = lyrics.row_at_index(current.get().unwrap_or_default() as i32) {
             let rect = row.allocation();
             let center = f64::from(top + rect.y()) + f64::from(rect.height()) / 2.;
-            let distance = center - height / 2. - adjustment.value();
-            let delta = if distance.abs() <= 0.5 {
-                distance
+            let now = Instant::now();
+            let target = center - height / 2.;
+            if (target - adjustment.value()).abs() > 0.5 {
+                let value = Motion::step(
+                    &mut motion.borrow_mut(),
+                    adjustment.value() as f32,
+                    target as f32,
+                    now,
+                    now,
+                );
+                adjustment.set_value(f64::from(value));
             } else {
-                distance * 0.1
-            };
-            adjustment.set_value(adjustment.value() + delta);
+                motion.replace(None);
+                adjustment.set_value(target);
+            }
         }
         glib::ControlFlow::Continue
     });
@@ -211,10 +220,28 @@ pub fn mount(
                 .and_then(|n| lyrics.row_at_index(n as i32))
             {
                 old.remove_css_class("active");
+                if let Some(label) = caption(&old) {
+                    label.set_attributes(None);
+                }
             }
             if let Some(row) = state.line.and_then(|n| lyrics.row_at_index(n as i32)) {
                 row.add_css_class("active");
             }
+        }
+        if (changed
+            || last
+                .is_none_or(|s| (s.line, s.sung, s.theme) != (state.line, state.sung, state.theme)))
+            && let Some(i) = state.line
+            && let Some(row) = lyrics.row_at_index(i as i32)
+            && let Some(label) = caption(&row)
+        {
+            let muted = player_desktop::theme::Palette::new(state.theme, |rgb| rgb).muted;
+            let channel = |shift| ((muted >> shift) as u16 & 255) * 257;
+            let mut pending = pango::AttrColor::new_foreground(channel(16), channel(8), channel(0));
+            pending.set_start_index(state.sung as u32);
+            let attrs = pango::AttrList::new();
+            attrs.insert(pending);
+            label.set_attributes(Some(&attrs));
         }
         if window.width() >= 700 {
             expansion.growth.round() as i32
@@ -222,4 +249,8 @@ pub fn mount(
             0
         }
     }
+}
+
+fn caption(row: &gtk::ListBoxRow) -> Option<gtk::Label> {
+    row.child()?.last_child()?.downcast().ok()
 }

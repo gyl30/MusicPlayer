@@ -46,8 +46,9 @@ def check_caption(image, center, height, lines):
     if not ys or abs((ys[0] + ys[-1]) / 2 - center) > 2 or abs(ys[-1] - ys[0] + 1 - height) > 3:
         raise AssertionError(f"{image.size} 歌词应居中于 {center}、高 {height}，实测 {ys[:1]} 到 {ys[-1:]}")
     left = image.width - 325 if side else 38
+    # 逐字着色后，已唱的蓝字和待唱的灰字都属于当前行。
     ink = [y for y in range(ys[0], ys[-1] + 1)
-           if any(r < 90 and b - r > 90 for r, _, b in
+           if any(r < 145 and g < 165 for r, g, _ in
                   image.crop((left, y, image.width - 35, y + 1)).getdata())]
     count = int(bool(ink)) + sum(b - a > 3 for a, b in zip(ink, ink[1:]))
     if count != lines:

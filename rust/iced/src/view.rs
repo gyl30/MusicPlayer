@@ -503,13 +503,30 @@ impl App {
             .push(space().height(layout.leading(height).max(0.)));
         for (i, line) in layout.rows.iter().enumerate() {
             let active = self.state.line == Some(i);
-            let label = text(line.text(active))
-                .size(layout.font(active))
-                .line_height(iced::Pixels(line.line_height(active)))
+            let label: Element<'_, Message> = if active {
+                let (sung, rest) = line
+                    .text(true)
+                    .split_at(line.sung_end(&self.state.lyrics[i], self.state.sung));
+                iced::widget::rich_text([
+                    iced::widget::span::<(), _>(sung).color(k.lyric_text),
+                    iced::widget::span(rest).color(k.muted),
+                ])
+                .size(layout.font(true))
+                .line_height(iced::Pixels(line.line_height(true)))
                 .align_x(Center)
-                .font(k.caption_font(active))
-                .color(if active { k.lyric_text } else { k.muted })
-                .wrapping(text::Wrapping::None);
+                .font(k.caption_font(true))
+                .wrapping(text::Wrapping::None)
+                .into()
+            } else {
+                text(line.text(false))
+                    .size(layout.font(false))
+                    .line_height(iced::Pixels(line.line_height(false)))
+                    .align_x(Center)
+                    .font(k.caption_font(false))
+                    .color(k.muted)
+                    .wrapping(text::Wrapping::None)
+                    .into()
+            };
             lines = lines.push(
                 button(container(label).center_x(Fill).center_y(line.height))
                     .padding(0)

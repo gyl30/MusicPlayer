@@ -7399,6 +7399,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny-skia 0.12.0",
+ "unicode-segmentation",
  "walkdir",
 ]
 

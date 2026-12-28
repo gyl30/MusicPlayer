@@ -2,8 +2,10 @@
 #define LYRICS_WIDGET_H
 
 #include <QWidget>
+#include <QTextLayout>
 #include <QList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QFont>
 #include <QColor>
 #include <QRectF>
@@ -79,6 +81,7 @@ class lyrics_widget : public QWidget
    private:
     void update_fonts();
     void update_layout();
+    void draw_active(QPainter& painter, const QRectF& rect);
     [[nodiscard]] int get_line_at_time(qint64 time_ms) const;
     [[nodiscard]] int line_at(const QPointF& position) const;
 
@@ -87,6 +90,13 @@ class lyrics_widget : public QWidget
     QList<QRectF> line_rects_;
 
     int current_index_ = -1;
+    int next_index_ = 0;
+    qint64 lead_ms_ = 0;
+    QTextLayout active_layout_;
+    QList<LyricCue> highlights_;
+    qsizetype sung_ = 0;
+    QElapsedTimer scroll_clock_;
+    double scroll_from_ = 0;
 
     double current_scroll_y_ = 0.0;
     double target_scroll_y_ = 0.0;

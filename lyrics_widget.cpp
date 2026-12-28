@@ -1,4 +1,6 @@
-#include <cmath>
+#include <algorithm>
+#include <limits>
+#include "lyrics_parser.h"
 #include <QPainter>
 #include <QTextOption>
 #include <QFontMetrics>
@@ -12,7 +14,7 @@
 
 constexpr qint64 kLyricPredictionOffsetMs = 250;
 
-constexpr double kScrollSmoothingFactor = 0.1;
+constexpr int kScrollDurationMs = 380;
 
 constexpr int kAnimationFrameInterval = 16;
 
@@ -52,6 +54,14 @@ void lyrics_widget::set_lyrics(const QList<LyricLine>& lyrics)
     lyrics_ = lyrics;
     manual_scroll_hold_->stop();
     current_index_ = -1;
+    next_index_ = 0;
+    active_layout_.clearLayout();
+    // 逐字歌词按实际时间换行，避免切掉句尾的字。
+    lead_ms_ = std::any_of(lyrics.cbegin(), lyrics.cend(), [](const auto& line) { return !line.cues.isEmpty(); })
+                   ? 0 : kLyricPredictionOffsetMs;
+    highlights_.clear();
+    sung_ = 0;
+    scroll_clock_.invalidate();
     target_scroll_y_ = 0;
 
     current_scroll_y_ = height() / 2.0;
@@ -70,40 +80,52 @@ void lyrics_widget::clear()
 
 void lyrics_widget::set_current_time(qint64 time_ms)
 {
-
     if (lyrics_.isEmpty())
     {
         return;
     }
 
-    int new_index = get_line_at_time(time_ms + kLyricPredictionOffsetMs);
-    if (new_index != current_index_)
+    const auto position = qMin(time_ms, std::numeric_limits<qint64>::max() - lead_ms_) + lead_ms_;
+    const int next_index = get_line_at_time(position) + 1;
+    if (next_index != next_index_)
     {
-        current_index_ = new_index;
+        next_index_ = next_index;
+        current_index_ = next_index - 1;
+        active_layout_.clearLayout();
+        highlights_.clear();
+        if (current_index_ >= 0)
+        {
+            // 同时出现译文和逐字原文时，优先跟随有时间标记的那一行。
+            const auto ms = lyrics_[current_index_].timestamp_ms;
+            for (int i = current_index_; i >= 0 && lyrics_[i].timestamp_ms == ms; --i)
+            {
+                if (lyrics_[i].cues.isEmpty()) continue;
+                current_index_ = i;
+                break;
+            }
+            const auto end = next_index < lyrics_.size() ? lyrics_[next_index].timestamp_ms - lead_ms_
+                                                         : std::numeric_limits<qint64>::max();
+            highlights_ = lyrics_parser::highlights(lyrics_[current_index_], end);
+        }
         setAccessibleDescription(current_index_ >= 0 ? lyrics_[current_index_].text : QString());
         if (isVisible()) animation_timer_->start();
+        update();
+    }
+    const auto next = std::upper_bound(highlights_.cbegin(), highlights_.cend(), time_ms,
+                                       [](qint64 ms, const LyricCue& cue) { return ms < cue.ms; });
+    const auto sung = next == highlights_.cbegin() ? 0 : std::prev(next)->offset;
+    if (sung != sung_)
+    {
+        sung_ = sung;
         update();
     }
 }
 
 int lyrics_widget::get_line_at_time(qint64 time_ms) const
 {
-    if (lyrics_.isEmpty())
-    {
-        return -1;
-    }
-
-    for (int i = 0; i < lyrics_.size(); ++i)
-    {
-        if (time_ms >= lyrics_[i].timestamp_ms)
-        {
-            if (i == lyrics_.size() - 1 || time_ms < lyrics_[i + 1].timestamp_ms)
-            {
-                return i;
-            }
-        }
-    }
-    return -1;
+    const auto next = std::upper_bound(lyrics_.cbegin(), lyrics_.cend(), time_ms,
+                                      [](qint64 ms, const LyricLine& line) { return ms < line.timestamp_ms; });
+    return static_cast<int>(next - lyrics_.cbegin()) - 1;
 }
 
 void lyrics_widget::update_fonts()
@@ -133,6 +155,7 @@ void lyrics_widget::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
     update_fonts();
     // 当前行以垂直中心为准，高度变化时先随中心平移，避免歌词短暂移出可见区域。
+    scroll_clock_.invalidate();
     if (event->oldSize().isValid()) current_scroll_y_ += (height() - event->oldSize().height()) / 2.0;
     if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
 }
@@ -156,6 +179,7 @@ void lyrics_widget::wheelEvent(QWheelEvent* event)
     manual_scroll_hold_->start();
     current_scroll_y_ = qBound(height() / 2.0 - line_rects_.last().bottom(),
                               current_scroll_y_ + event->angleDelta().y() / 2.0, height() / 2.0);
+    scroll_clock_.invalidate();
     target_scroll_y_ = current_scroll_y_;
     update();
     event->accept();
@@ -212,6 +236,7 @@ void lyrics_widget::update_layout()
         return;
     }
 
+    active_layout_.clearLayout();
     line_rects_.clear();
     line_rects_.reserve(lyrics_.size());
 
@@ -245,24 +270,46 @@ void lyrics_widget::on_animation_timer()
         return;
     }
 
-    if (current_index_ >= 0 && current_index_ < line_rects_.size())
+    const double target = height() / 2.0 - (current_index_ < 0 ? 0.0 : line_rects_[current_index_].center().y());
+    if (!scroll_clock_.isValid() || target != target_scroll_y_)
     {
-        QRectF target_line = line_rects_[current_index_];
-        double line_center_y = target_line.y() + (target_line.height() / 2.0);
+        scroll_from_ = current_scroll_y_;
+        target_scroll_y_ = target;
+        scroll_clock_.start();
+    }
+    const double t = qMin(1.0, static_cast<double>(scroll_clock_.elapsed()) / kScrollDurationMs);
+    current_scroll_y_ = scroll_from_ + (target - scroll_from_) * t * t * (3.0 - 2.0 * t);
+    if (t >= 1.0 || scroll_from_ == target) animation_timer_->stop();
+    update();
+}
 
-        target_scroll_y_ = (height() / 2.0) - line_center_y;
-    }
-    else
+void lyrics_widget::draw_active(QPainter& painter, const QRectF& rect)
+{
+    if (active_layout_.lineCount() == 0)
     {
-        target_scroll_y_ = height() / 2.0;
+        active_layout_.setCacheEnabled(true);
+        active_layout_.setText(lyrics_[current_index_].text);
+        active_layout_.setFont(font_active_);
+        QTextOption option(Qt::AlignHCenter);
+        option.setWrapMode(QTextOption::WordWrap);
+        active_layout_.setTextOption(option);
+        active_layout_.beginLayout();
+        qreal y = 0;
+        for (;;)
+        {
+            auto row = active_layout_.createLine();
+            if (!row.isValid()) break;
+            row.setLineWidth(rect.width());
+            row.setPosition({0, y});
+            y += row.height();
+        }
+        active_layout_.endLayout();
     }
-
-    if (std::abs(target_scroll_y_ - current_scroll_y_) > 0.5)
-    {
-        current_scroll_y_ += (target_scroll_y_ - current_scroll_y_) * kScrollSmoothingFactor;
-        update();
-    }
-    else animation_timer_->stop();
+    QTextCharFormat sung;
+    sung.setForeground(color_active_);
+    painter.setPen(color_normal_);
+    active_layout_.draw(&painter, QPointF(rect.left(), rect.center().y() - active_layout_.boundingRect().height() / 2),
+                {{0, static_cast<int>(sung_), sung}});
 }
 
 void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
@@ -293,15 +340,12 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
     const int inset = row_radius_ > 0 ? kRoundedRowInset : 0;
     painter.translate(kLineHorizontalPadding, current_scroll_y_);
 
-    for (int i = 0; i < lyrics_.size(); ++i)
+    const auto first = std::lower_bound(line_rects_.cbegin(), line_rects_.cend(), -current_scroll_y_,
+                                        [](const QRectF& row, double top) { return row.bottom() < top; });
+    for (auto i = first - line_rects_.cbegin(); i < line_rects_.size(); ++i)
     {
         const QRectF& line_rect = line_rects_[i];
-
-        double screen_y = line_rect.y() + current_scroll_y_;
-        if (screen_y > height() || screen_y + line_rect.height() < 0)
-        {
-            continue;
-        }
+        if (line_rect.top() + current_scroll_y_ > height()) break;
 
         bool is_active = (i == current_index_);
 
@@ -316,16 +360,11 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
 
         if (is_active)
         {
-            painter.setFont(font_active_);
-            painter.setPen(color_active_);
+            draw_active(painter, line_rect);
+            continue;
         }
-        else
-        {
-            painter.setFont(font_normal_);
-
-            painter.setPen(color_normal_);
-        }
-
+        painter.setFont(font_normal_);
+        painter.setPen(color_normal_);
         painter.drawText(line_rect, Qt::TextWordWrap | Qt::AlignCenter, lyrics_[i].text);
     }
 }

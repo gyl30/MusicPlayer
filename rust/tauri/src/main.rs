@@ -19,6 +19,7 @@ struct Frame {
     #[serde(skip_serializing_if = "Option::is_none")]
     icons: Option<std::collections::BTreeMap<&'static str, String>>,
     lyrics_changed: bool,
+    sung_utf16: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     cover: Option<String>,
 }
@@ -101,6 +102,9 @@ async fn poll(
     if !tracks_changed {
         state.tracks = Arc::default();
     }
+    let sung_utf16 = state.line.map_or(0, |i| {
+        state.lyrics[i].text[..state.sung].encode_utf16().count()
+    });
     if !lyrics_changed {
         state.lyrics = Arc::default();
     }
@@ -123,6 +127,7 @@ async fn poll(
     });
     Ok(Frame {
         state,
+        sung_utf16,
         tint,
         playlists_changed,
         tracks_changed,

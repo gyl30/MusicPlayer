@@ -64,6 +64,7 @@ impl View {
         let layout = &mut self.lyric_layout;
         let height = ui.get_lyric_height();
         if !layout.update(&self.snapshot, ui.get_lyric_width(), height) {
+            self.highlight(ui);
             return;
         }
         let first_row_top_from_center = layout.leading(0.);
@@ -73,9 +74,7 @@ impl View {
             .enumerate()
             .map(|(i, row)| LyricRow {
                 normal: row.text(false).into(),
-                active: row.text(true).into(),
                 normal_height: row.line_height(false),
-                active_height: row.line_height(true),
                 top: first_row_top_from_center + row.top,
                 size: row.height,
                 target: layout.target(Some(i)),
@@ -84,7 +83,19 @@ impl View {
         ui.set_lines(ModelRc::new(VecModel::from(rows)));
         ui.set_normal_font(layout.font(false));
         ui.set_active_font(layout.font(true));
+        self.highlight(ui);
         ui.invoke_align_lyrics();
+    }
+
+    fn highlight(&self, ui: &PlayerWindow) {
+        if let Some(i) = self.snapshot.line
+            && let Some(row) = self.lyric_layout.rows.get(i)
+        {
+            let end = row.sung_end(&self.snapshot.lyrics[i], self.snapshot.sung);
+            let (sung, pending) = row.text(true).split_at(end);
+            ui.set_sung(sung.into());
+            ui.set_pending(pending.into());
+        }
     }
 
     fn update(&mut self, ui: &PlayerWindow, player: &Player) {
@@ -163,12 +174,15 @@ impl View {
                 }
             }
         }
+        let highlight = last.line != next.line || last.sung != next.sung;
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
             self.menu(ui, vec![(label, Choice::Send(cmd))]);
         }
         self.snapshot = next;
         if lyrics_changed {
             self.reflow(ui);
+        } else if highlight && ui.get_lyrics() {
+            self.highlight(ui);
         }
         if active || new_lyrics {
             ui.invoke_resume_follow();

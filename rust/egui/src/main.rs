@@ -440,15 +440,34 @@ impl App {
             let text = row.text(active);
             let step = row.line_height(active);
             let first = r.center().y - (text.lines().count() as f32 - 1.) * step / 2.;
+            let mut sung = if active {
+                row.sung_end(line, s.sung)
+            } else {
+                0
+            };
             for (n, part) in text.lines().enumerate() {
-                label(
-                    ui,
-                    egui::pos2(r.center().x, first + n as f32 * step),
-                    Align2::CENTER_CENTER,
-                    part,
-                    k.font(size, active),
-                    if active { k.lyric_text } else { k.muted },
-                );
+                let pos = egui::pos2(r.center().x, first + n as f32 * step);
+                let font = k.font(size, active);
+                let end = sung.min(part.len());
+                if end == 0 || end == part.len() {
+                    label(
+                        ui,
+                        pos,
+                        Align2::CENTER_CENTER,
+                        part,
+                        font,
+                        if end == 0 { k.muted } else { k.lyric_text },
+                    );
+                } else {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (piece, color) in [(&part[..end], k.lyric_text), (&part[end..], k.muted)] {
+                        job.append(piece, 0., egui::TextFormat::simple(font.clone(), color));
+                    }
+                    let galley = ui.painter().layout_job(job);
+                    let rect = Align2::CENTER_CENTER.anchor_size(pos, galley.size());
+                    ui.painter().galley(rect.min, galley, k.muted);
+                }
+                sung = sung.saturating_sub(part.len() + 1);
             }
             if response.clicked() {
                 seek = Some((i, line.ms));
