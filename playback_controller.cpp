@@ -1,10 +1,56 @@
 #include <QMetaObject>
 #include <QThread>
 #include <QFileInfo>
+#include <QFile>
+#include <QDateTime>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 #include "log.h"
 #include "audio_player.h"
 #include "audio_decoder.h"
 #include "playback_controller.h"
+
+struct playback_controller::prepared_track
+{
+    qint64 session;
+    QString path;
+    qint64 size;
+    QDateTime modified;
+    QDateTime changed;
+#ifdef Q_OS_UNIX
+    struct stat identity{};
+#endif
+    qint64 duration_ms = 0;
+    QAudioFormat format;
+    QMap<QString, QString> metadata;
+    QByteArray cover;
+    QList<LyricLine> lyrics;
+    std::shared_ptr<audio_packet> first;
+
+    prepared_track(qint64 id, const QFileInfo& file)
+        : session(id), path(file.filePath()), size(file.size()), modified(file.lastModified()), changed(file.metadataChangeTime())
+    {
+#ifdef Q_OS_UNIX
+        ::stat(QFile::encodeName(path).constData(), &identity);
+#endif
+    }
+
+    bool matches(const QFileInfo& file) const
+    {
+        if (path != file.filePath() || !file.isFile() || !file.isReadable() || size != file.size() ||
+            modified != file.lastModified() || changed != file.metadataChangeTime()) return false;
+#ifdef Q_OS_UNIX
+        struct stat current{};
+        if (::stat(QFile::encodeName(path).constData(), &current) != 0 ||
+            identity.st_dev != current.st_dev || identity.st_ino != current.st_ino) return false;
+#ifdef Q_OS_LINUX
+        if (identity.st_ctim.tv_nsec != current.st_ctim.tv_nsec) return false;
+#endif
+#endif
+        return true;
+    }
+};
 
 playback_controller::playback_controller(QObject* parent) : QObject(parent)
 {
@@ -14,34 +60,108 @@ playback_controller::playback_controller(QObject* parent) : QObject(parent)
     qRegisterMetaType<QList<LyricLine>>("QList<LyricLine>");
     qRegisterMetaType<playback_mode>("playback_mode");
 
-    decoder_thread_ = new QThread(this);
-    decoder_ = new audio_decoder();
-    decoder_->moveToThread(decoder_thread_);
-
-    connect(decoder_, &audio_decoder::duration_ready, this, &playback_controller::on_duration_ready, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::seek_finished, this, &playback_controller::on_decoder_seek_finished, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::decoding_error, this, &playback_controller::on_decoding_error, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::metadata_ready, this, &playback_controller::on_metadata_ready, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::cover_art_ready, this, &playback_controller::on_cover_art_ready, Qt::QueuedConnection);
-    connect(decoder_, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
-
-    connect(decoder_thread_, &QThread::finished, decoder_, &QObject::deleteLater);
-
-    decoder_thread_->start();
+    decoder_ = create_decoder();
     LOG_DEBUG("播放控制器已初始化");
 }
+
+audio_decoder* playback_controller::create_decoder()
+{
+    auto* thread = new QThread(this);
+    auto* decoder = new audio_decoder();
+    decoder->moveToThread(thread);
+    connect(decoder, &audio_decoder::duration_ready, this, &playback_controller::on_duration_ready, Qt::QueuedConnection);
+    connect(decoder, &audio_decoder::seek_finished, this, &playback_controller::on_decoder_seek_finished, Qt::QueuedConnection);
+    connect(decoder, &audio_decoder::decoding_error, this, &playback_controller::on_decoding_error, Qt::QueuedConnection);
+    connect(decoder, &audio_decoder::metadata_ready, this, &playback_controller::on_metadata_ready, Qt::QueuedConnection);
+    connect(decoder, &audio_decoder::cover_art_ready, this, &playback_controller::on_cover_art_ready, Qt::QueuedConnection);
+    connect(decoder, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
+
+    connect(decoder, &audio_decoder::first_packet_ready, this,
+            [this](qint64 session, const std::shared_ptr<audio_packet>& first)
+            {
+                if (next_ && next_->session == session) next_->first = first;
+            }, Qt::QueuedConnection);
+    connect(thread, &QThread::finished, decoder, &QObject::deleteLater);
+    thread->start();
+    return decoder;
+}
+
 playback_controller::~playback_controller()
 {
     stop();
-    decoder_thread_->quit();
-    decoder_thread_->wait();
+    for (auto* decoder : {decoder_, standby_})
+    {
+        if (!decoder) continue;
+        auto* thread = decoder->thread();
+        thread->quit();
+        thread->wait();
+    }
     LOG_DEBUG("播放控制器已销毁");
+}
+
+void playback_controller::cancel_preparation()
+{
+    if (!next_) return;
+    next_.reset();
+    QMetaObject::invokeMethod(standby_, "shutdown", Qt::QueuedConnection);
+}
+
+void playback_controller::prepare_next(const QString& path)
+{
+    const QFileInfo file(path);
+    if (next_ && next_->matches(file)) return;
+    cancel_preparation();
+    if (path.isEmpty() || !is_media_loaded_ || is_seeking_ || !file.isFile() || !file.isReadable()) return;
+
+    if (!standby_) standby_ = create_decoder();
+    next_ = std::make_unique<prepared_track>(++session_id_counter_, file);
+    QMetaObject::invokeMethod(standby_, "prepare_decoding", Qt::QueuedConnection,
+                              Q_ARG(qint64, next_->session), Q_ARG(QString, path));
+}
+
+void playback_controller::connect_stream()
+{
+    connect(decoder_, &audio_decoder::packet_ready, player_, &audio_player::enqueue_packet, Qt::BlockingQueuedConnection);
+    // pause_decoding 只修改互斥保护的状态，必须在生产下一包前施加背压。
+    connect(player_, &audio_player::buffer_level_high, decoder_, &audio_decoder::pause_decoding, Qt::DirectConnection);
+}
+
+void playback_controller::activate_prepared()
+{
+    const auto track = std::move(next_);
+    disconnect(decoder_, &audio_decoder::packet_ready, player_, &audio_player::enqueue_packet);
+    disconnect(player_, &audio_player::buffer_level_high, decoder_, &audio_decoder::pause_decoding);
+    QMetaObject::invokeMethod(decoder_, "shutdown", Qt::QueuedConnection);
+    std::swap(decoder_, standby_);
+    connect_stream();
+
+    current_session_id_ = track->session;
+    total_duration_ms_ = track->duration_ms;
+    last_position_ms_ = 0;
+    LOG_INFO("接续预解码歌曲 session {} file {}", current_session_id_, track->path.toStdString());
+    emit playback_started(track->path, QFileInfo(track->path).fileName());
+    if (current_session_id_ != track->session) return;
+
+    is_media_loaded_ = true;
+    QMetaObject::invokeMethod(player_, [player = player_, session = track->session, format = track->format, first = track->first]
+    {
+        player->start_prepared(session, format, first);
+    }, Qt::QueuedConnection);
+    on_cover_art_ready(track->session, track->cover);
+    on_lyrics_ready(track->session, track->lyrics);
+    if (!track->metadata.isEmpty()) on_metadata_ready(track->session, track->metadata);
+    if (current_session_id_ == track->session) emit track_info_ready(track->duration_ms);
 }
 
 void playback_controller::play_file(const QString& file_path, qint64 start_position_ms)
 {
-    stop();
     const QFileInfo file_info(file_path);
+    if (start_position_ms == 0 && !is_media_loaded_ && player_ && next_ && next_->first && next_->matches(file_info))
+    {
+        activate_prepared();
+        return;
+    }
+    stop();
     if (!file_info.isFile())
     {
         LOG_WARN("文件不存在 file {}", file_path.toStdString());
@@ -77,6 +197,7 @@ void playback_controller::load_track_info(const QString& file_path)
 
 void playback_controller::stop()
 {
+    cancel_preparation();
     if (!is_media_loaded_ && !is_playing_ && current_session_id_ == 0 && player_thread_ == nullptr)
     {
         return;
@@ -150,6 +271,7 @@ void playback_controller::seek(qint64 position_ms)
         return;
     }
 
+    cancel_preparation();
     is_seeking_ = true;
 
     if (player_ != nullptr)
@@ -180,6 +302,12 @@ void playback_controller::set_volume(int volume_percent)
 
 void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format)
 {
+    if (next_ && next_->session == session_id)
+    {
+        next_->duration_ms = duration_ms;
+        next_->format = format;
+        return;
+    }
     if (session_id != current_session_id_)
     {
         LOG_DEBUG("忽略过期会话的音频信息 session {} current {}", session_id, current_session_id_);
@@ -199,7 +327,7 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
 
     player_->moveToThread(player_thread_);
 
-    connect(decoder_, &audio_decoder::packet_ready, player_, &audio_player::enqueue_packet, Qt::BlockingQueuedConnection);
+    connect_stream();
     connect(player_, &audio_player::progress_update, this, &playback_controller::on_progress_update, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_finished, this, &playback_controller::on_playback_completed, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_ready, this, &playback_controller::on_player_ready, Qt::QueuedConnection);
@@ -207,8 +335,6 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
             [this](qint64 session_id, const QString& message, const QString& detail) { fail_session("播放器", session_id, message, detail); }, Qt::QueuedConnection);
     connect(player_, &audio_player::seek_handled, this, &playback_controller::on_player_seek_handled, Qt::QueuedConnection);
     connect(player_, &audio_player::buffer_level_low, this, &playback_controller::on_buffer_level_low, Qt::QueuedConnection);
-    // pause_decoding 只修改互斥保护的状态，必须在生产下一包前施加背压。
-    connect(player_, &audio_player::buffer_level_high, decoder_, &audio_decoder::pause_decoding, Qt::DirectConnection);
     connect(player_thread_, &QThread::finished, player_, &QObject::deleteLater);
 
     player_thread_->start();
@@ -382,6 +508,11 @@ void playback_controller::on_player_seek_handled(qint64 session_id)
 
 void playback_controller::on_metadata_ready(qint64 session_id, const QMap<QString, QString>& metadata)
 {
+    if (next_ && next_->session == session_id)
+    {
+        next_->metadata = metadata;
+        return;
+    }
     if (session_id != current_session_id_)
     {
         return;
@@ -392,6 +523,11 @@ void playback_controller::on_metadata_ready(qint64 session_id, const QMap<QStrin
 
 void playback_controller::on_cover_art_ready(qint64 session_id, const QByteArray& image_data)
 {
+    if (next_ && next_->session == session_id)
+    {
+        next_->cover = image_data;
+        return;
+    }
     if (session_id != current_session_id_)
     {
         return;
@@ -402,6 +538,11 @@ void playback_controller::on_cover_art_ready(qint64 session_id, const QByteArray
 
 void playback_controller::on_lyrics_ready(qint64 session_id, const QList<LyricLine>& lyrics)
 {
+    if (next_ && next_->session == session_id)
+    {
+        next_->lyrics = lyrics;
+        return;
+    }
     if (session_id != current_session_id_)
     {
         return;

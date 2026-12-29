@@ -117,6 +117,8 @@ class playlist_window : public QMainWindow
     QTreeWidgetItem* detached_neighbor(int step) const;
     // step 为 1 播放下一首，为 -1 播放上一首；没有可播放的歌曲时返回 false。
     bool step_song(int step);
+    QTreeWidgetItem* adjacent_item(int step) const;
+    QString next_track_path() const;
     // 在随机播放顺序中前进或后退，还没有播放顺序时无法后退，返回 false。
     bool step_shuffle(QTreeWidgetItem* playlist_item, int step);
     enum class song_transfer
@@ -203,6 +205,7 @@ class playlist_window : public QMainWindow
     bool restored_library_song_ = false;
     qint64 current_progress_ms_ = 0;
     qint64 current_duration_ms_ = 0;
+    bool preload_requested_ = false;
     qint64 pending_restore_seek_ms_ = -1;
     qint64 last_saved_progress_ms_ = 0;
 

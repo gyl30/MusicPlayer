@@ -279,6 +279,7 @@ static QTreeWidgetItem* find_song_child_by_path(QTreeWidgetItem* playlist_item, 
 }
 
 constexpr qint64 kPlaybackStateSaveIntervalMs = 10000;
+constexpr qint64 kPreloadLeadMs = 3000;
 constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
 // 再矮时播放区会被压缩，歌名和进度条重叠。
@@ -988,6 +989,12 @@ void playlist_window::setup_connections()
                 }
                 current_progress_ms_ = current_ms;
                 current_duration_ms_ = qMax<qint64>(0, total_ms);
+                const bool near_end = total_ms > 0 && current_ms >= total_ms - kPreloadLeadMs;
+                if (near_end != preload_requested_)
+                {
+                    preload_requested_ = near_end;
+                    controller_->prepare_next(near_end ? next_track_path() : QString());
+                }
                 if (qAbs(current_ms - last_saved_progress_ms_) >= kPlaybackStateSaveIntervalMs)
                 {
                     save_playback_state();
@@ -1041,6 +1048,7 @@ void playlist_window::on_playback_mode_changed(playback_mode new_mode)
 {
     LOG_INFO("播放模式 mode {}", playback_mode_name(new_mode));
     current_mode_ = new_mode;
+    preload_requested_ = false;
     if (!library_queue_.isEmpty())
     {
         build_library_queue(current_playing_file_path_);
@@ -1141,6 +1149,7 @@ void playlist_window::on_play_requested()
 
 void playlist_window::on_playback_started(const QString& file_path, const QString& file_name)
 {
+    preload_requested_ = false;
     controller_->set_normalization_gain(playlist_manager_->analysis()->gain(file_path));
     (void)file_name;
 
@@ -1540,6 +1549,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     // 批量或连续移除时，只计算原分界点前仍留在本歌单的歌曲。
     if (playlist_id == current_playing_playlist_id_)
     {
+        preload_requested_ = false;
         if (playing_index >= 0) detached_index_ = playing_index;
         if (detached_index_ > 0 && playlist.songs.size() < item->childCount())
         {
@@ -2409,17 +2419,46 @@ bool playlist_window::step_song(int step)
         return true;
     }
 
-    int index = playlist_item->indexOfChild(currently_playing_item_) + step;
-    if (index < 0 || index >= playlist_item->childCount())
-    {
-        if (current_mode_ != playback_mode::ListLoop)
-        {
-            return false;
-        }
-        index = step > 0 ? 0 : playlist_item->childCount() - 1;
-    }
-    play_tree_item(playlist_item->child(index));
+    auto* neighbor = adjacent_item(step);
+    if (!neighbor) return false;
+    play_tree_item(neighbor);
     return true;
+}
+
+QTreeWidgetItem* playlist_window::adjacent_item(int step) const
+{
+    auto* list = currently_playing_item_->parent();
+    const int index = list->indexOfChild(currently_playing_item_) + step;
+    if (index >= 0 && index < list->childCount()) return list->child(index);
+    if (current_mode_ != playback_mode::ListLoop) return nullptr;
+    return list->child(step > 0 ? 0 : list->childCount() - 1);
+}
+
+QString playlist_window::next_track_path() const
+{
+    if (current_mode_ == playback_mode::SingleLoop) return current_playing_file_path_;
+    if (!library_queue_.isEmpty())
+    {
+        const int next = library_queue_index_ + 1;
+        if (next == library_queue_.size() && current_mode_ == playback_mode::ListLoop) return library_queue_.first();
+        return library_queue_.value(next);
+    }
+
+    QTreeWidgetItem* next = nullptr;
+    if (!currently_playing_item_)
+    {
+        if (detached_index_ >= 0) next = detached_neighbor(1);
+    }
+    else if (current_mode_ == playback_mode::Shuffle)
+    {
+        if (current_shuffle_index_ >= 0 && current_shuffle_index_ + 1 < shuffled_indices_.size())
+            next = currently_playing_item_->parent()->child(shuffled_indices_.at(current_shuffle_index_ + 1));
+    }
+    else
+    {
+        next = adjacent_item(1);
+    }
+    return next ? next->data(0, Qt::UserRole).toString() : QString();
 }
 
 bool playlist_window::step_shuffle(QTreeWidgetItem* playlist_item, int step)

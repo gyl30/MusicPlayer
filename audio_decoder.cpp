@@ -13,6 +13,7 @@
 
 // 更低的采样率音频设备通常不支持，重采样到该值。
 constexpr int kMinOutputSampleRate = 8000;
+constexpr int kPreloadMs = 100;
 // 损坏的帧头可能写成几赫兹，一帧就会被重采样放大到数 GB；正常的采样率变化远小于该倍数。
 constexpr int kMaxUpsampleRatio = 64;
 // 约 127 年。在此范围内，换算回任何时间基以及后续加减都不会溢出。
@@ -124,6 +125,7 @@ void audio_decoder::shutdown()
         worker_thread_.join();
     }
 
+    first_packet_.reset();
     close_audio_context();
 }
 
@@ -145,6 +147,20 @@ void audio_decoder::start_decoding(qint64 session_id, const QString& file, bool 
     first_frame_processed_ = false;
 
     worker_thread_ = std::thread(&audio_decoder::decoding_loop, this);
+}
+
+void audio_decoder::prepare_decoding(qint64 session_id, const QString& file)
+{
+    start_decoding(session_id, file);
+    first_packet_ = std::make_shared<audio_packet>();
+    resume_decoding();
+}
+
+void audio_decoder::publish_prepared_audio()
+{
+    pause_decoding();
+    emit first_packet_ready(session_id_, first_packet_);
+    first_packet_.reset();
 }
 
 void audio_decoder::resume_decoding()
@@ -204,6 +220,8 @@ void audio_decoder::decoding_loop()
         return;
     }
 
+    // MP3 去掉编码延迟后，首帧可能只剩约 1 毫秒。
+    const auto preload_bytes = static_cast<size_t>(target_format_.bytesForDuration(kPreloadMs * 1000));
     bool has_output = false;
     int decode_error = 0;
     int read_error = 0;
@@ -296,6 +314,7 @@ void audio_decoder::decoding_loop()
             else
             {
                 has_output = true;
+                if (first_packet_ && first_packet_->data.size() >= preload_bytes) publish_prepared_audio();
             }
             continue;
         }
@@ -313,6 +332,11 @@ void audio_decoder::decoding_loop()
                 if (read_error < 0)
                 {
                     emit decoding_error(session_id_, QStringLiteral("读取音频数据失败"), QString::fromStdString(ffmpeg_error_string(read_error)));
+                }
+                else if (first_packet_ && !first_packet_->data.empty())
+                {
+                    publish_prepared_audio();
+                    continue;
                 }
                 else
                 {
@@ -622,6 +646,12 @@ void audio_decoder::emit_converted(qint64 timestamp_ms)
         seek_target_exact_ms_ = -1;
     }
 
+    if (first_packet_)
+    {
+        if (first_packet_->data.empty()) first_packet_->ms = timestamp_ms;
+        first_packet_->data.insert(first_packet_->data.end(), packet_data, packet_data + packet_size);
+        return;
+    }
     auto packet = std::make_shared<audio_packet>();
     packet->data.assign(packet_data, packet_data + packet_size);
     packet->ms = timestamp_ms;

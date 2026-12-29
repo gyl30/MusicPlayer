@@ -80,6 +80,18 @@ private:
     QTemporaryDir temp_;
     QString tone_;
 
+    static auto use_disk_audio()
+    {
+        const auto driver = qgetenv("SDL_AUDIODRIVER");
+        const auto output = qgetenv("SDL_DISKAUDIOFILE");
+        qputenv("SDL_AUDIODRIVER", "disk");
+        return make_scoped_exit([driver, output]
+        {
+            driver.isNull() ? qunsetenv("SDL_AUDIODRIVER") : qputenv("SDL_AUDIODRIVER", driver);
+            output.isNull() ? qunsetenv("SDL_DISKAUDIOFILE") : qputenv("SDL_DISKAUDIOFILE", output);
+        });
+    }
+
     static auto preserve_theme()
     {
         return make_scoped_exit([style = qApp->styleSheet(), mode = qApp->property("theme"), font = qApp->font()]
@@ -4969,13 +4981,103 @@ private slots:
         controller.stop();
     }
 
+    void prepared_song_handoff()
+    {
+        const auto restore_audio = use_disk_audio();
+        const auto pcm = temp_.filePath("handoff.raw");
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
+        const auto first = temp_.filePath("one.wav");
+        const auto next = temp_.filePath("two.wav");
+        encode({"-f", "lavfi", "-i", "aevalsrc=0.125:s=48000:d=0.6", first});
+        encode({"-f", "lavfi", "-i", "aevalsrc=-0.25:s=48000:d=0.4", "-metadata", "title=Second", next});
+        write_file(temp_.filePath("two.lrc"), "[00:00.00]Second");
+        playback_controller controller;
+        controller.set_volume(100);
+        connect(&controller, &playback_controller::playback_started, this, [&](const QString& path)
+        {
+            controller.set_normalization_gain(path == next ? 0.5F : 1.0F);
+        });
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy started(&controller, &playback_controller::playback_started);
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        QSignalSpy lyrics(&controller, &playback_controller::lyrics_updated);
+        QSignalSpy metadata(&controller, &playback_controller::metadata_ready);
+        controller.play_file(first);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
+        lyrics.clear();
+        metadata.clear();
+        controller.prepare_next(next);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+        QCOMPARE(started.count(), 1);
+        QVERIFY(lyrics.isEmpty());
+        QVERIFY(metadata.isEmpty());
+
+        const auto reopened = temp_.filePath("unexpected.raw");
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(reopened));
+        controller.play_file(next);
+        QThread::msleep(60);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
+        controller.stop();
+        QVERIFY(errors.isEmpty());
+        QCOMPARE(started.count(), 2);
+        QCOMPARE(lyrics.count(), 1);
+        const auto lines = lyrics.first().first().value<QList<LyricLine>>();
+        QCOMPARE(lines.size(), 1);
+        QCOMPARE(lines.first().text, QString("Second"));
+        QCOMPARE(metadata.count(), 1);
+        const auto tags = metadata.first().first().value<QMap<QString, QString>>();
+        QCOMPARE(tags.value("title"), QString("Second"));
+        QVERIFY(!QFile::exists(reopened));
+
+        const QByteArray data = read_file(pcm);
+        int positive = 0;
+        int negative = 0;
+        for (qsizetype i = 0; i + 1 < data.size(); i += 2)
+        {
+            const auto sample = qFromLittleEndian<qint16>(data.constData() + i);
+            if (sample == 4096 && negative == 0) ++positive;
+            else if (sample == -4096) ++negative;
+            else QVERIFY(sample == 0 && (negative == 0 || negative == 19200));
+        }
+        QCOMPARE(positive, 28800);
+        QCOMPARE(negative, 19200);
+    }
+
+    void changed_prepared_song()
+    {
+        const auto first = temp_.filePath("start.wav");
+        const auto next = temp_.filePath("replace.wav");
+        encode({"-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.6", first});
+        QVERIFY(QFile::copy(first, next));
+        playback_controller controller;
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy duration(&controller, &playback_controller::track_info_ready);
+        controller.play_file(first);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
+        const auto broken = temp_.filePath("broken.wav");
+        write_file(broken, "broken");
+        controller.prepare_next(broken);
+        QTest::qWait(80);
+        QVERIFY(errors.isEmpty());
+        controller.prepare_next(tone_);
+        controller.prepare_next({});
+        controller.prepare_next(next);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+        QVERIFY(QFile::remove(next));
+        encode({"-f", "lavfi", "-i", "sine=sample_rate=44100:duration=0.3", next});
+        controller.play_file(next);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
+        QCOMPARE(duration.count(), 2);
+        QCOMPARE(duration.last().first().toLongLong(), 300);
+        QVERIFY(errors.isEmpty());
+    }
+
     void prepared_audio_output()
     {
-        const auto driver = qgetenv("SDL_AUDIODRIVER");
-        const auto output = qgetenv("SDL_DISKAUDIOFILE");
-        DEFER(driver.isNull() ? qunsetenv("SDL_AUDIODRIVER") : qputenv("SDL_AUDIODRIVER", driver);
-              output.isNull() ? qunsetenv("SDL_DISKAUDIOFILE") : qputenv("SDL_DISKAUDIOFILE", output));
-        qputenv("SDL_AUDIODRIVER", "disk");
+        const auto restore_audio = use_disk_audio();
         audio_player player;
         player.set_volume(100);
         QSignalSpy finished(&player, &audio_player::playback_finished);
@@ -5016,13 +5118,7 @@ private slots:
     {
         // disk 驱动把送往设备的采样原样写入文件，可直接检查用户听到的内容。
         const QString output = temp_.filePath("device-output.raw");
-        const bool had_driver = qEnvironmentVariableIsSet("SDL_AUDIODRIVER");
-        const QByteArray old_driver = qgetenv("SDL_AUDIODRIVER");
-        const bool had_file = qEnvironmentVariableIsSet("SDL_DISKAUDIOFILE");
-        const QByteArray old_file = qgetenv("SDL_DISKAUDIOFILE");
-        DEFER(had_driver ? qputenv("SDL_AUDIODRIVER", old_driver) : qunsetenv("SDL_AUDIODRIVER");
-              had_file ? qputenv("SDL_DISKAUDIOFILE", old_file) : qunsetenv("SDL_DISKAUDIOFILE"));
-        qputenv("SDL_AUDIODRIVER", "disk");
+        const auto restore_audio = use_disk_audio();
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(output));
 
         QAudioFormat format;
@@ -6616,6 +6712,30 @@ private slots:
         QCOMPARE(manager->get_all_playlists().last().name, QString("重试成功"));
         QCOMPARE(manager->get_all_playlists().size(), rename ? 1 : 2);
         QVERIFY(QApplication::activePopupWidget() == nullptr);
+    }
+
+    void edit_during_preload()
+    {
+        const QString first = temp_.filePath("playing.wav");
+        const QString removed = temp_.filePath("removed.wav");
+        encode({"-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.9", first});
+        QVERIFY(QFile::copy(first, removed));
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* controller = window.findChild<playback_controller*>();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        const auto id = manager->get_all_playlists().first().id;
+        QVERIFY(manager->add_songs_to_playlist(id, {first, removed, tone_}));
+        QSignalSpy started(controller, &playback_controller::playback_started);
+        QSignalSpy progress(controller, &playback_controller::progress_updated);
+        QSignalSpy errors(controller, &playback_controller::playback_error);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
+                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+        QTRY_VERIFY_WITH_TIMEOUT(progress.count() >= 3, 1500);
+        QVERIFY(manager->remove_songs_from_playlist(id, {1}));
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 2000);
+        QCOMPARE(started.last().first().toString(), tone_);
+        QVERIFY(errors.isEmpty());
     }
 
     void auto_advance_keeps_selection()

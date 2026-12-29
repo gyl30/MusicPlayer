@@ -26,6 +26,7 @@ class playback_controller : public QObject
     explicit playback_controller(QObject* parent = nullptr);
     ~playback_controller() override;
 
+    void prepare_next(const QString& path);
     bool is_media_loaded() const { return is_media_loaded_; }
 
    public slots:
@@ -67,14 +68,20 @@ class playback_controller : public QObject
     void on_lyrics_ready(qint64 session_id, const QList<LyricLine>& lyrics);
 
    private:
+    struct prepared_track;
+    audio_decoder* create_decoder();
+    void connect_stream();
+    void activate_prepared();
+    void cancel_preparation();
     void cleanup_player();
     void resume_decoding(qint64 session_id);
     // source 是出错的组件名，只用于日志。
     void fail_session(const char* source, qint64 session_id, const QString& error_message, const QString& detail);
     void report_pending_error();
 
-    QThread* decoder_thread_ = nullptr;
     audio_decoder* decoder_ = nullptr;
+    audio_decoder* standby_ = nullptr;
+    std::unique_ptr<prepared_track> next_;
     QThread* player_thread_ = nullptr;
     audio_player* player_ = nullptr;
 
