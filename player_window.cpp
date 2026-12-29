@@ -5,6 +5,8 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QFileInfo>
+#include <QBuffer>
+#include <QImageReader>
 #include <QSettings>
 #include <QStyle>
 #include <QStyleOptionSlider>
@@ -18,6 +20,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <limits>
+#include <utility>
 
 #include "app_theme.h"
 #include "default_cover.h"
@@ -412,7 +415,18 @@ void player_window::on_playback_started(const QString& file_path, const QString&
 
 void player_window::on_cover_art_updated(const QByteArray& image_data)
 {
-    if (!cover_pixmap_.loadFromData(image_data)) cover_pixmap_ = QPixmap::fromImage(default_cover(cover_file_path_));
+    QBuffer data;
+    data.setData(image_data);
+    data.open(QIODevice::ReadOnly);
+    QImageReader reader(&data);
+    // 短边保留最大显示尺寸的四倍，兼顾高分屏和切换布局时的居中裁切。
+    constexpr int side = kCoverSize * 4;
+    const QSize size = reader.size();
+    if (qMin(size.width(), size.height()) > side)
+        reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatioByExpanding));
+    QImage cover = reader.read();
+    if (cover.isNull()) cover = default_cover(cover_file_path_);
+    cover_pixmap_ = QPixmap::fromImage(std::move(cover));
 
     refresh_cover_art();
     emit cover_changed(cover_pixmap_.toImage());
