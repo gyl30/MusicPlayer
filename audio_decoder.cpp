@@ -63,7 +63,7 @@ static AVSampleFormat get_av_sample_format(QAudioFormat::SampleFormat format)
 }
 
 // 同目录同名的 .lrc 或 .LRC 文件内容，不存在时为空。
-static QString read_external_lyrics(const QString& audio_path)
+static QString read_external_lyrics(const QString& audio_path, QList<QFileInfo>* sidecars)
 {
     const QFileInfo info(audio_path);
     const QString base = info.dir().filePath(info.completeBaseName());
@@ -72,6 +72,7 @@ static QString read_external_lyrics(const QString& audio_path)
         QFile file(path);
         if (file.open(QFile::ReadOnly))
         {
+            if (sidecars) sidecars->emplaceBack(file).stat();
             return decode_text_file(file.readAll());
         }
     }
@@ -79,7 +80,7 @@ static QString read_external_lyrics(const QString& audio_path)
 }
 
 // 音频所在目录中的封面图片，没有内嵌封面时使用；按常见文件名的优先顺序选择。
-static QByteArray read_folder_cover(const QString& audio_path)
+static QByteArray read_folder_cover(const QString& audio_path, QList<QFileInfo>* sidecars)
 {
     const QDir dir = QFileInfo(audio_path).dir();
     const QStringList images = dir.entryList({"*.jpg", "*.jpeg", "*.png"}, QDir::Files);
@@ -89,7 +90,9 @@ static QByteArray read_folder_cover(const QString& audio_path)
         {
             if (QFileInfo(image).completeBaseName().compare(QLatin1String(name), Qt::CaseInsensitive) != 0) continue;
             QFile file(dir.filePath(image));
-            if (file.open(QFile::ReadOnly)) return file.readAll();
+            if (!file.open(QFile::ReadOnly)) continue;
+            if (sidecars) sidecars->emplaceBack(file).stat();
+            return file.readAll();
         }
     }
     return {};
@@ -131,14 +134,26 @@ void audio_decoder::shutdown()
 
 void audio_decoder::start_decoding(qint64 session_id, const QString& file, bool info_only)
 {
+    begin_session(session_id, file, info_only ? mode::metadata : mode::playback);
+}
+
+void audio_decoder::prepare_decoding(qint64 session_id, const QString& file)
+{
+    begin_session(session_id, file, mode::preload);
+}
+
+void audio_decoder::begin_session(qint64 session_id, const QString& file, mode purpose)
+{
     shutdown();
 
     session_id_ = session_id;
     file_path_ = file;
-    info_only_ = info_only;
+    purpose_ = purpose;
+    sidecars_.clear();
+    if (purpose == mode::preload) first_packet_ = std::make_shared<audio_packet>();
     is_running_ = true;
     abort_request_ = false;
-    is_paused_ = true;
+    is_paused_ = purpose != mode::preload;
     seek_requested_ = false;
     seek_target_exact_ms_ = -1;
 
@@ -149,17 +164,10 @@ void audio_decoder::start_decoding(qint64 session_id, const QString& file, bool 
     worker_thread_ = std::thread(&audio_decoder::decoding_loop, this);
 }
 
-void audio_decoder::prepare_decoding(qint64 session_id, const QString& file)
-{
-    start_decoding(session_id, file);
-    first_packet_ = std::make_shared<audio_packet>();
-    resume_decoding();
-}
-
 void audio_decoder::publish_prepared_audio()
 {
     pause_decoding();
-    emit first_packet_ready(session_id_, first_packet_);
+    emit first_packet_ready(session_id_, first_packet_, sidecars_);
     first_packet_.reset();
 }
 
@@ -210,7 +218,7 @@ void audio_decoder::seek(qint64 session_id, qint64 position_ms)
 void audio_decoder::decoding_loop()
 {
     const bool opened = open_audio_context(file_path_);
-    if (info_only_)
+    if (purpose_ == mode::metadata)
     {
         return;
     }
@@ -419,6 +427,7 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avformat_find_stream_info", ffmpeg_error_string(ret));
     }
 
+    if (first_packet_) sidecars_.emplaceBack(QFileInfo(file_path).absolutePath()).stat();
     QByteArray cover;
     for (unsigned int i = 0; i < format_ctx_->nb_streams && cover.isEmpty(); i++)
     {
@@ -430,7 +439,7 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     }
     if (cover.isEmpty())
     {
-        cover = read_folder_cover(file_path);
+        cover = read_folder_cover(file_path, first_packet_ ? &sidecars_ : nullptr);
     }
     // 没有封面时也要通知，界面据此换上默认封面。
     emit cover_art_ready(session_id_, cover);
@@ -445,7 +454,7 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     time_base_ = audio_stream->time_base;
 
     process_metadata_and_lyrics(format_ctx_->metadata, audio_stream->metadata);
-    if (info_only_)
+    if (purpose_ == mode::metadata)
     {
         return true;
     }
@@ -700,7 +709,7 @@ void audio_decoder::process_metadata_and_lyrics(AVDictionary* container_metadata
     }
 
     // 与音频同名的 .lrc 通常是用户特意放置的，优先于内嵌歌词。
-    QList<LyricLine> parsed_lyrics = lyrics_parser::parse(read_external_lyrics(file_path_));
+    QList<LyricLine> parsed_lyrics = lyrics_parser::parse(read_external_lyrics(file_path_, first_packet_ ? &sidecars_ : nullptr));
     if (parsed_lyrics.isEmpty())
     {
         parsed_lyrics = lyrics_parser::parse(lrc_text);

@@ -27,6 +27,7 @@ struct playback_controller::prepared_track
     QByteArray cover;
     QList<LyricLine> lyrics;
     std::shared_ptr<audio_packet> first;
+    QList<QFileInfo> sidecars;
 
     prepared_track(qint64 id, const QFileInfo& file)
         : session(id), path(file.filePath()), size(file.size()), modified(file.lastModified()), changed(file.metadataChangeTime())
@@ -48,6 +49,12 @@ struct playback_controller::prepared_track
         if (identity.st_ctim.tv_nsec != current.st_ctim.tv_nsec) return false;
 #endif
 #endif
+        for (const QFileInfo& previous : sidecars)
+        {
+            const QFileInfo current(previous.filePath());
+            if (previous.lastModified() != current.lastModified() || previous.size() != current.size() ||
+                previous.metadataChangeTime() != current.metadataChangeTime()) return false;
+        }
         return true;
     }
 };
@@ -77,9 +84,11 @@ audio_decoder* playback_controller::create_decoder()
     connect(decoder, &audio_decoder::lyrics_ready, this, &playback_controller::on_lyrics_ready, Qt::QueuedConnection);
 
     connect(decoder, &audio_decoder::first_packet_ready, this,
-            [this](qint64 session, const std::shared_ptr<audio_packet>& first)
+            [this](qint64 session, const std::shared_ptr<audio_packet>& first, const QList<QFileInfo>& sidecars)
             {
-                if (next_ && next_->session == session) next_->first = first;
+                if (!next_ || next_->session != session) return;
+                next_->first = first;
+                next_->sidecars = sidecars;
             }, Qt::QueuedConnection);
     connect(thread, &QThread::finished, decoder, &QObject::deleteLater);
     thread->start();
@@ -147,6 +156,7 @@ void playback_controller::activate_prepared()
     {
         player->start_prepared(session, format, first);
     }, Qt::QueuedConnection);
+    resume_decoding(track->session);
     on_cover_art_ready(track->session, track->cover);
     on_lyrics_ready(track->session, track->lyrics);
     if (!track->metadata.isEmpty()) on_metadata_ready(track->session, track->metadata);

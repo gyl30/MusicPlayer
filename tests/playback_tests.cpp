@@ -5016,7 +5016,7 @@ private slots:
         const auto reopened = temp_.filePath("unexpected.raw");
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(reopened));
         controller.play_file(next);
-        QThread::msleep(60);
+        QThread::msleep(220);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
         controller.stop();
         QVERIFY(errors.isEmpty());
@@ -5073,6 +5073,46 @@ private slots:
         QCOMPARE(duration.count(), 2);
         QCOMPARE(duration.last().first().toLongLong(), 300);
         QVERIFY(errors.isEmpty());
+    }
+
+    void changed_prepared_sidecar_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::newRow("lyrics") << QString("next.lrc");
+        QTest::newRow("cover") << QString("Cover.png");
+        QTest::newRow("new cover") << QString("folder.jpg");
+    }
+
+    void changed_prepared_sidecar()
+    {
+        QFETCH(QString, file);
+        QTemporaryDir album;
+        QVERIFY(album.isValid());
+        const auto first = album.filePath("start.wav");
+        const auto next = album.filePath("next.wav");
+        const auto sidecar = album.filePath(file);
+        encode({"-f", "lavfi", "-i", "sine=sample_rate=44100:duration=0.5", first});
+        QVERIFY(QFile::copy(first, next));
+        if (file != "folder.jpg") write_file(sidecar, "[00:00.00]Old");
+        playback_controller controller;
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        controller.play_file(first);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
+        controller.prepare_next(next);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+        write_file(sidecar, "[00:00.00]New");
+        QSignalSpy lyrics(&controller, &playback_controller::lyrics_updated);
+        QSignalSpy covers(&controller, &playback_controller::cover_art_ready);
+        controller.play_file(next);
+        QTRY_VERIFY_WITH_TIMEOUT(!lyrics.isEmpty() && !covers.isEmpty(), 1500);
+        if (file.endsWith(".lrc"))
+        {
+            const auto lines = lyrics.first().first().value<QList<LyricLine>>();
+            QCOMPARE(lines.size(), 1);
+            QCOMPARE(lines.first().text, QString("New"));
+        }
+        else QCOMPARE(covers.first().first().toByteArray(), QByteArray("[00:00.00]New"));
     }
 
     void prepared_audio_output()

@@ -197,7 +197,7 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
     progress_timer_->start(kProgressUpdateIntervalMs);
     SDL_PauseAudioDevice(device_id_, 0);
 
-    emit playback_ready(session_id_);
+    if (!first) emit playback_ready(session_id_);
 }
 
 void audio_player::stop_playback()

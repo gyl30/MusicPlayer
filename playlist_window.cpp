@@ -1007,6 +1007,7 @@ void playlist_window::setup_connections()
             this,
             [this](qint64 actual_ms)
             {
+                preload_requested_ = false;
                 current_progress_ms_ = qMax<qint64>(0, actual_ms);
                 lyrics_view_->set_current_time(current_progress_ms_);
                 save_playback_state();

@@ -11,6 +11,7 @@
 #include <QMap>
 #include <QByteArray>
 #include <QList>
+#include <QFileInfo>
 
 extern "C"
 {
@@ -44,7 +45,7 @@ class audio_decoder : public QObject
 
    signals:
     void duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
-    void first_packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& first);
+    void first_packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& first, const QList<QFileInfo>& sidecars);
     void packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void seek_finished(qint64 session_id, qint64 actual_seek_ms);
     void decoding_error(qint64 session_id, const QString& error_message, const QString& detail = {});
@@ -53,6 +54,8 @@ class audio_decoder : public QObject
     void lyrics_ready(qint64 session_id, const QList<LyricLine>& lyrics);
 
    private:
+    enum class mode { playback, metadata, preload };
+    void begin_session(qint64 session_id, const QString& file, mode purpose);
     void decoding_loop();
     void publish_prepared_audio();
 
@@ -67,7 +70,8 @@ class audio_decoder : public QObject
    private:
     QString file_path_;
     qint64 session_id_ = 0;
-    bool info_only_ = false;
+    mode purpose_ = mode::playback;
+    QList<QFileInfo> sidecars_;
     std::shared_ptr<audio_packet> first_packet_;
 
     std::thread worker_thread_;
