@@ -268,6 +268,45 @@ GTK4 Release 短测持续 90 秒，五首歌曲共触发 91 次播放。第 5、
 )
 ```
 
+## 2026-12-29 Rust 歌词、进度条和音量反馈
+
+在 Linux 的 Xvfb 和私有 PulseAudio 环境中，对比 `514e966` 与 `a34ae24` 的 Debug 构建。
+暂停播放，展开歌词，向下滚动四格。等待 250 毫秒后统计两秒内的进程树 CPU 用量，
+同时核对歌词保持静止，随后回到原来的位置。每个版本各测一轮，测量期间机器还有其他任务。
+100% 表示一个逻辑核，采样分辨率约 0.5 个百分点。
+
+| 界面 | 原 CPU % | 现 CPU % |
+|---|---:|---:|
+| egui | 551.69 | 0.50 |
+| GPUI | 63.05 | 1.49 |
+| Iced | 98.44 | 1.00 |
+| GTK4 | 0.99 | 0.99 |
+| Slint | 1.00 | 1.49 |
+| Tauri | 1.49 | 1.45 |
+
+前三项原先在等待回位时持续请求动画帧。最后三项的变化在一个采样刻度以内。
+上述数字只代表暂停后浏览歌词的静止区间。实体显示器上的帧率、整机功耗和整体操作速度未测量。
+
+GTK4 的固定电平录音中，静音、取消静音、滚轮减小和增大音量的最大相邻采样差
+从 3249、3055、206、209 降为 25、25、2、2。恢复后的电平仍为 4000，单格调低后为 3750。
+测试还在手动切歌后立即关闭窗口。GPUI 逐帧回收渐变纹理时曾在退出过程中触发
+GPU 驱动崩溃，换用原生渐变后连续十轮正常退出。
+
+`check_ui_interaction.py` 中的 `seek-switch` 检查按住进度条切歌后松手不会改变下一首的进度。
+`artwork` 使用两个纯色封面、三首合成样本，检查切歌时的标题、同专辑封面复用及歌词清空。
+`benchmark_playback.py --strict` 检查相反的顺序，先切歌，在新曲出声后马上拖动进度条。
+播放核心按命令顺序处理拖动，界面收到新曲信息的时间不影响跳转目标。
+
+```sh
+cargo build --workspace --locked
+/usr/bin/python3 -B tests/benchmark_resources.py --lyrics
+/usr/bin/python3 -B tests/benchmark_playback.py --strict target/debug/musicplayer-gtk4
+for ui in gtk4 egui gpui iced slint tauri
+do
+    /usr/bin/python3 -B tests/benchmark_playback.py --fades "target/debug/musicplayer-$ui"
+done
+```
+
 ## 源码范围
 
 | 物理行数 | 改动前 | 改动后 |

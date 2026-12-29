@@ -12,7 +12,7 @@ import psutil
 from Xlib import display
 
 from benchmark_playback import RATE, audio_server, samples, signals
-from check_ui_layout import click, wait_for
+from check_ui_layout import capture, click, wait_for
 from x11_session import close_player, profile_root, run_isolated, visible_player, xdo
 
 
@@ -39,18 +39,18 @@ def snapshot(player):
     return time.monotonic(), cpu, pss, len(processes), package_energy()
 
 
-def measure(player, audio=None):
+def measure(player, audio=None, seconds=SECONDS):
     started, before, _, _, first = snapshot(player)
     if audio is None:
-        time.sleep(SECONDS)
+        time.sleep(seconds)
     else:
         heard = 0
         for received, value in audio:
-            if received >= started + SECONDS:
+            if received >= started + seconds:
                 break
             if received >= started and abs(value - 4000) < 100:
                 heard += 1
-        if heard < RATE * SECONDS * .9:
+        if heard < RATE * seconds * .9:
             raise AssertionError(f"只录到 {heard / RATE:.2f} 秒有效音频")
     ended, after, pss, count, last = snapshot(player)
     elapsed = ended - started
@@ -61,9 +61,36 @@ def measure(player, audio=None):
                 pss_mib=round(pss / 2**20, 2), processes=count, package_watts=watts)
 
 
-def check(binary):
+def measure_lyrics(player, window):
+    click(125, 330, 2)
+    time.sleep(.7)
+    xdo("key", "space")
+    time.sleep(.4)
+    click(475, 245)
+    wait_for(lambda: capture(window).width == 900, "歌词未展开")
+    time.sleep(.6)
+
+    def body():
+        return capture(window).crop((565, 130, 868, 670))
+
+    centered = body()
+    xdo("mousemove", 710, 340, "click", "--repeat", 4, 5, "mousemove", 1100, 800)
+    wait_for(lambda: body() != centered, "滚动未生效")
+    time.sleep(.25)
+    held = body()
+    result = measure(player, seconds=2)
+    if held == centered or body() != held:
+        raise AssertionError("测量期间歌词未保持静止")
+    wait_for(lambda: body() == centered, "歌词未恢复跟随")
+    return result
+
+
+def check(binary, lyrics):
     root = profile_root()
     track = signals(root)[0]
+    if lyrics:
+        track.with_suffix(".lrc").write_text(
+            "\n".join(f"[00:{i:02}.00]滚动测试第 {i} 行" for i in range(30)), encoding="utf-8")
     screen = display.Display()
     with audio_server(root) as env:
         started = time.monotonic()
@@ -77,27 +104,31 @@ def check(binary):
             time.sleep(1)
             click(22, 290)
             time.sleep(.5)
-            idle = measure(player)
-            recorder = subprocess.Popen(["parec", "--device=test.monitor", "--format=s16le",
-                                         "--channels=1", f"--rate={RATE}", "--latency-msec=20"],
-                                        stdout=subprocess.PIPE, env=env)
-            click(125, 330, 2)
-            audio = samples(recorder.stdout)
-            deadline = time.monotonic() + 6
-            first_sound = None
-            for received, value in audio:
-                if received > deadline:
-                    raise AssertionError("未录到播放信号")
-                if abs(value - 4000) < 100:
-                    first_sound = first_sound or received
-                    if received - first_sound >= .5:
-                        break
-            playing = measure(player, audio)
+            if lyrics:
+                result = dict(lyrics_hold=measure_lyrics(player, window))
+            else:
+                idle = measure(player)
+                recorder = subprocess.Popen(["parec", "--device=test.monitor", "--format=s16le",
+                                             "--channels=1", f"--rate={RATE}", "--latency-msec=20"],
+                                            stdout=subprocess.PIPE, env=env)
+                click(125, 330, 2)
+                audio = samples(recorder.stdout)
+                deadline = time.monotonic() + 6
+                first_sound = None
+                for received, value in audio:
+                    if received > deadline:
+                        raise AssertionError("未录到播放信号")
+                    if abs(value - 4000) < 100:
+                        first_sound = first_sound or received
+                        if received - first_sound >= .5:
+                            break
+                playing = measure(player, audio)
+                result = dict(idle=idle, playing=playing)
             close_player(screen, window)
             if app.wait(timeout=8):
                 raise RuntimeError("播放器退出异常")
             print(json.dumps(dict(binary=binary.name, startup_ms=round(startup, 2),
-                                  idle=idle, playing=playing, load1=os.getloadavg()[0])), flush=True)
+                                  load1=os.getloadavg()[0], **result)), flush=True)
         finally:
             for process in (recorder, app):
                 if process and process.poll() is None:
@@ -108,13 +139,14 @@ def check(binary):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
-        check(Path(sys.argv[2]))
+        check(Path(sys.argv[2]), "--lyrics" in sys.argv[3:])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         targets = ["gtk4", "egui", "slint", "iced", "tauri", "gpui"]
         parser.add_argument("--ui", choices=targets, action="append")
         parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
+        parser.add_argument("--lyrics", action="store_true", help="测量暂停时手动滚动歌词后的两秒静止区间")
         args = parser.parse_args()
         for ui in args.ui or targets:
             binary = args.bin_dir / f"musicplayer-{ui}"
-            run_isolated(__file__, binary.resolve(strict=True))
+            run_isolated(__file__, binary.resolve(strict=True), *(["--lyrics"] if args.lyrics else []))
