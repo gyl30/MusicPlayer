@@ -1028,3 +1028,53 @@ fn folders_detect_subdirectories_and_preserve_offline_drives() {
     assert!(state.status.contains("1 首暂不可用"));
     assert!(state.tracks[0].unavailable);
 }
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn rapid_navigation_keeps_every_step_and_the_last_seek() {
+    let dir = tempdir().unwrap();
+    let files: Vec<_> = (0..7)
+        .map(|n| dir.path().join(format!("{n}.wav")))
+        .collect();
+    for file in &files {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "burst").unwrap();
+    player.send(Import(files));
+    let tracks = until(&player, |s| !s.scanning && s.tracks.len() == 7).tracks;
+    player.send(Play(tracks[0].id));
+    until(&player, |s| s.playback == Playback::Playing);
+    let start = Instant::now();
+    for _ in 0..35 {
+        player.send(Next);
+    }
+    for _ in 0..3 {
+        player.send(Previous);
+    }
+    player.send(Toggle);
+    for ms in (100..=4000).step_by(100) {
+        player.send(Seek(ms));
+    }
+    player.send(PreviewVolume(61));
+    loop {
+        let s = player.snapshot();
+        if s.volume == 61 {
+            assert_eq!(s.playback, Playback::Paused);
+            assert_eq!(s.current.unwrap().id, tracks[4].id);
+            assert_eq!(s.position_ms, 4000);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(8), "{}", s.status);
+        std::thread::yield_now();
+    }
+    let elapsed = start.elapsed();
+    let db = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+    let starts: i64 = db
+        .query_row("SELECT SUM(play_count) FROM tracks", [], |r| r.get(0))
+        .unwrap();
+    println!(
+        "连续切歌与跳转微秒 {} 播放计数 {starts}",
+        elapsed.as_micros()
+    );
+    assert_eq!(saved_session(dir.path(), "burst")["position_ms"], 4000);
+}
