@@ -114,7 +114,9 @@ export component PlayerWindow inherits Window {
         if index * body.row-size + songs.content-y < 0px {
             songs.content-y = -index * body.row-size;
         } else if (index + 1) * body.row-size + songs.content-y > songs.height {
-            songs.content-y = songs.height - (index + 1) * body.row-size;
+            let rows = index * body.row-size + songs.content-y > 2 * songs.height
+                ? max(1, floor(root.page-rows)) : root.page-rows;
+            songs.content-y = (rows - index - 1) * body.row-size;
         }
     }
     callback set-volume(float);
