@@ -1,5 +1,6 @@
 mod analysis;
 pub(crate) mod appearance;
+mod transport;
 use crate::{
     library::Library,
     playback::Output,
@@ -11,6 +12,7 @@ use anyhow::ensure;
 use crossbeam_channel::{Receiver, select, tick};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+use transport::{Preload, Start};
 
 const UNDO_WINDOW: Duration = Duration::from_secs(8);
 
@@ -46,11 +48,6 @@ fn window_size((w, h, maximized): (u32, u32, bool)) -> (u32, u32, bool) {
     (w.clamp(340, 16384), h.clamp(400, 16384), maximized)
 }
 
-enum Start {
-    PlayAt(TrackId, u64),
-    Repeat,
-}
-
 #[derive(Clone, Copy)]
 struct PendingRemoval {
     list: Option<PlaylistId>,
@@ -70,6 +67,7 @@ pub struct Engine {
     light_theme: Theme,
     system_dark: bool,
     order: Order,
+    preload: Preload,
     retries: usize,
     retry: Receiver<std::time::Instant>,
     dismiss: Receiver<std::time::Instant>,
@@ -145,6 +143,7 @@ impl Engine {
             },
 
             order: Order::default(),
+            preload: Preload::Refresh,
             retries: 0,
             retry: crossbeam_channel::never(),
             dismiss: crossbeam_channel::never(),
@@ -225,6 +224,7 @@ impl Engine {
     }
 
     fn update_order_and_display(&mut self) -> Result<()> {
+        self.preload = Preload::Refresh;
         let s = &mut self.state;
         if let (Some(list), Some(track)) = (s.playing_list, &s.current) {
             if s.playback != Playback::Stopped
@@ -293,6 +293,9 @@ impl Engine {
                 *output.write().unwrap() = snapshot;
                 let _ = notify.try_send(());
             }
+            if matches!(self.preload, Preload::Refresh) {
+                self.prepare_next(&mut audio);
+            }
             let monitor = match self.state.playback {
                 Playback::Stopped => &idle,
                 Playback::Playing | Playback::Paused => &audio_tick,
@@ -356,6 +359,7 @@ impl Engine {
                     self.set_status(String::new());
                     Ok(true)
                 },
+                recv(audio.ended()) -> _ => self.finished(&mut audio).map(|()| true),
                 recv(monitor) -> _ => self.progress(&mut audio)
                     .map(|()| self.state.playback != Playback::Paused),
                 recv(maintenance) -> _ => self.maintain(&mut audio),
@@ -468,166 +472,6 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join(" · ");
         }
-    }
-
-    fn start(&mut self, start: Start, audio: &mut Output) -> Result<()> {
-        let (track, ms) = match start {
-            Start::PlayAt(id, ms) => {
-                let track = self.db.get(id)?.context("曲目已不存在")?;
-                if let Err(err) = self.db.increment_play_count(id) {
-                    eprintln!("更新播放次数失败 {err}");
-                }
-                (track, ms)
-            }
-            Start::Repeat => (self.state.current.clone().context("没有当前歌曲")?, 0),
-        };
-        self.retry = crossbeam_channel::never();
-        audio.stop();
-        self.state.playback = Playback::Stopped;
-        self.state.position_ms = 0;
-        self.state.manual_step = false;
-        self.state.current = Some(track.clone());
-        self.state.duration_ms = track.duration_ms;
-        self.update_gain(audio);
-        let started = audio.start(Path::new(&track.path), self.state.volume, ms);
-        self.load_artwork();
-        let duration = match started {
-            Ok(duration) => duration,
-            Err(err) => return self.failed(audio, err),
-        };
-        if self.retries == 0 {
-            self.set_status(String::new());
-        }
-        self.state.duration_ms = duration.unwrap_or(track.duration_ms);
-        self.state.position_ms = ms;
-        self.state.playback = Playback::Playing;
-        self.save()
-    }
-
-    fn progress(&mut self, audio: &mut Output) -> Result<()> {
-        let previous = self.state.position_ms;
-        match audio.update(&mut self.state) {
-            Err(err) if self.state.playback == Playback::Paused => {
-                *audio = Output::default();
-                self.state.playback = Playback::Stopped;
-                Err(err)
-            }
-            Err(err) => self.failed(audio, err),
-            Ok(finished) => {
-                if self.state.position_ms > previous || finished {
-                    self.retries = 0;
-                }
-                if finished {
-                    return self.advance(Advance::Finished, audio);
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn failed(&mut self, audio: &mut Output, err: anyhow::Error) -> Result<()> {
-        let Some(track) = &self.state.current else {
-            self.stop(audio);
-            return Err(err);
-        };
-        let err = err.context(format!("无法播放 {}", track.path));
-        self.retries += 1;
-        if self.retries >= 5 {
-            self.stop(audio);
-            return Err(err.context("连续 5 首歌曲播放失败，已停止播放"));
-        }
-        *audio = Output::default();
-        self.state.playback = Playback::Stopped;
-        self.retry = crossbeam_channel::after(Duration::from_millis(200));
-        Err(err)
-    }
-
-    fn stop(&mut self, audio: &mut Output) {
-        *audio = Output::default();
-        self.retry = crossbeam_channel::never();
-        self.retries = 0;
-        self.state.playing_list = None;
-        self.order = Order::default();
-        let s = &mut self.state;
-        s.playback = Playback::Stopped;
-        s.current = None;
-        s.manual_step = false;
-        s.position_ms = 0;
-        s.duration_ms = 0;
-        s.lyrics = Arc::default();
-        s.cover = None;
-        s.album_label.clear();
-        if let Err(err) = self.save() {
-            self.set_status(format!("{err:#}"));
-        }
-    }
-
-    fn reset_order(&mut self) -> Result<()> {
-        self.order.reset(self.catalog.queue(
-            &self.db,
-            self.state.playing_list,
-            self.state.grouping,
-        )?);
-        Ok(())
-    }
-
-    fn play_first(&mut self, audio: &mut Output) -> Result<()> {
-        self.state.playing_list = self.catalog.first_list();
-        let ids = self
-            .catalog
-            .queue(&self.db, self.state.playing_list, self.state.grouping)?;
-        if let Some(&id) = ids.first() {
-            self.order.reset(ids);
-            return self.start(Start::PlayAt(id, 0), audio);
-        }
-        self.set_status("请先添加歌曲。".into());
-        Ok(())
-    }
-
-    fn advance(&mut self, action: Advance, audio: &mut Output) -> Result<()> {
-        let Some(current) = self.state.current.as_ref().map(|t| t.id) else {
-            return self.play_first(audio);
-        };
-        self.follow_steps(current, action, std::iter::empty(), audio)
-    }
-
-    fn follow_steps(
-        &mut self,
-        current: TrackId,
-        action: Advance,
-        rest: impl Iterator<Item = Advance>,
-        audio: &mut Output,
-    ) -> Result<()> {
-        if self.state.playing_list.is_none() {
-            self.order.update_library(
-                self.catalog.queue(&self.db, None, self.state.grouping)?,
-                current,
-                self.state.mode,
-            );
-        }
-        let mut target = None;
-        for step in std::iter::once(action).chain(rest) {
-            if let Some(next) =
-                self.order
-                    .adjacent(target.unwrap_or(current), self.state.mode, step)
-            {
-                target = Some(next);
-            }
-        }
-        if let Some(next) = target {
-            let start = if action == Advance::Finished
-                && self.state.mode == Mode::SingleLoop
-                && next == current
-            {
-                Start::Repeat
-            } else {
-                Start::PlayAt(next, 0)
-            };
-            self.start(start, audio)?;
-        } else if action == Advance::Finished || self.retries > 0 {
-            self.stop(audio);
-        }
-        Ok(())
     }
 
     fn open(&mut self, playlist: Option<PlaylistId>, audio: &mut Output) -> Result<()> {
@@ -900,6 +744,7 @@ impl Engine {
                 audio.volume(s.volume);
             }
             SetMode(_) | CycleMode => {
+                self.preload = Preload::Refresh;
                 s.mode = match command {
                     SetMode(mode) => mode,
                     _ => match s.mode {

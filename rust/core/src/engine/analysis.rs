@@ -37,16 +37,23 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn update_gain(&self, audio: &mut Output) {
-        let scale = self.state.current.as_ref().map_or(1., |track| {
-            gain(
-                self.state.normalization,
-                track,
-                &self.analysis.tracks,
-                &self.analysis.cache,
-            )
-        });
+    pub(super) fn track_gain(&self, track: &Track) -> f32 {
+        gain(
+            self.state.normalization,
+            track,
+            &self.analysis.tracks,
+            &self.analysis.cache,
+        )
+    }
+
+    pub(super) fn update_gain(&mut self, audio: &mut Output) {
+        let scale = self
+            .state
+            .current
+            .as_ref()
+            .map_or(1., |t| self.track_gain(t));
         audio.set_gain(scale, self.state.volume);
+        self.preload = Preload::Refresh;
     }
 
     pub(super) fn analysis_event(&mut self, event: Event, audio: &mut Output) -> Result<()> {
@@ -58,6 +65,9 @@ impl Engine {
                 } else {
                     self.analysis.cache.remove(&id);
                     self.analysis_failed += 1;
+                }
+                if matches!(self.preload, Preload::Planned(next) if next == id) {
+                    self.preload = Preload::Refresh;
                 }
                 if let Some(t) = &self.state.current
                     && (id == t.id || self.state.normalization == Normalization::Album)

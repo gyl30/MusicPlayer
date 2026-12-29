@@ -1078,3 +1078,62 @@ fn rapid_navigation_keeps_every_step_and_the_last_seek() {
     );
     assert_eq!(saved_session(dir.path(), "burst")["position_ms"], 4000);
 }
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn natural_advance_rechecks_the_playlist_after_an_external_removal() {
+    let tmp = tempdir().unwrap();
+    let (player, state) = playing_middle_song(tmp.path());
+    let db = rusqlite::Connection::open(tmp.path().join("library.sqlite3")).unwrap();
+    let [first, current, removed] = [0, 1, 2].map(|i| state.tracks[i].id);
+    until(&player, |s| s.position_ms > 0);
+    db.execute("PRAGMA foreign_keys=ON", []).unwrap();
+    db.execute("DELETE FROM tracks WHERE id=?", [removed])
+        .unwrap();
+    player.send(Seek(11600));
+    let after = until(&player, |s| {
+        s.current.as_ref().is_none_or(|t| t.id != current)
+    });
+    assert_eq!(after.current.unwrap().id, first);
+    assert_eq!(after.playback, Playback::Playing);
+    assert!(after.position_ms < 2000);
+    assert_eq!(after.tracks.len(), 2);
+    until(&player, |s| s.position_ms > 0);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn changing_mode_replaces_the_preloaded_track_without_counting_it() {
+    let tmp = tempdir().unwrap();
+    let (player, state) = playing_middle_song(tmp.path());
+    let current = state.tracks[1].id;
+    let db = rusqlite::Connection::open(tmp.path().join("library.sqlite3")).unwrap();
+    let counts = || {
+        db.prepare("SELECT play_count FROM tracks ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    until(&player, |s| s.position_ms > 0);
+    player.send(SetMode(Mode::SingleLoop));
+    player.send(Seek(11500));
+    until(&player, |s| s.position_ms >= 11500);
+    let repeated = until(&player, |s| (1..2000).contains(&s.position_ms));
+    assert_eq!(repeated.current.unwrap().id, current);
+    assert_eq!(counts(), [0, 1, 0]);
+    player.send(SetMode(Mode::Sequential));
+    player.send(Seek(11500));
+    until(&player, |s| {
+        s.current
+            .as_ref()
+            .is_some_and(|t| t.id == state.tracks[2].id)
+    });
+    assert_eq!(counts(), [0, 1, 1]);
+    player.send(Seek(11500));
+    until(&player, |s| {
+        s.current.is_none() && s.playback == Playback::Stopped
+    });
+    assert_eq!(counts(), [0, 1, 1]);
+}
