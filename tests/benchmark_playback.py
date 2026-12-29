@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """测量 GTK4 输入到虚拟声卡监视器收到目标信号的时间，以及连续播放时的静音帧数。"""
 import argparse
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import select
+import sqlite3
 import struct
 import subprocess
 import time
@@ -143,23 +145,70 @@ def measure_mixed(audio):
     return longest
 
 
-def check(binary, strict, mixed):
-    root = profile_root()
+@contextmanager
+def audio_server(root):
     native = root / "native"
     config = root / "asound.conf"
     config.write_text("</usr/share/alsa/alsa.conf>\npcm.!default { type pulse }\n")
     env = dict(player_env(root / "rust"), PULSE_RUNTIME_PATH=str(root), PULSE_STATE_PATH=str(root),
                PULSE_SERVER=f"unix:{native}", ALSA_CONFIG_PATH=str(config))
-    screen = display.Display()
     server = subprocess.Popen([
         "pulseaudio", "-n", "--exit-idle-time=-1", "--use-pid-file=false",
         f"--load=module-native-protocol-unix socket={native} auth-anonymous=1 auth-cookie-enabled=0",
         f"--load=module-null-sink sink_name=test rate={RATE}",
     ], env=env)
-    app = recorder = None
     try:
         wait_for(native.exists, "私有音频服务启动失败")
-        tracks = mixed_signals(root) if mixed else signals(root)
+        yield env
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+def soak_playback(app, pipe, database, seconds):
+    proc = Path(f"/proc/{app.pid}")
+    start = None
+    last_sound = time.monotonic()
+    next_poll = 0
+    previous = 0
+    print("秒,累计播放次数,RSS_KiB,线程,文件描述符", flush=True)
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        while select.select([pipe], [], [], 5)[0]:
+            block = os.read(pipe.fileno(), 16384)
+            now = time.monotonic()
+            if not block or app.poll() is not None:
+                break
+            # 按 16 位采样检查信号，忽略静音期间的量化噪声。
+            if any(abs(x) > 120 for x, in struct.iter_unpack("<h", block[:len(block) & ~1])):
+                last_sound = now
+                if start is None:
+                    start = now
+                    next_poll = now + min(5, seconds)
+            if now - last_sound > 5:
+                raise AssertionError("连续五秒无声")
+            if start is None or now < next_poll:
+                continue
+            elapsed = now - start
+            counts = [n for n, in db.execute("SELECT play_count FROM tracks")]
+            plays = sum(counts)
+            rss = int((proc / "statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") // 1024
+            threads, fds = [len(list((proc / key).iterdir())) for key in ("task", "fd")]
+            print(f"{elapsed:.2f},{plays},{rss},{threads},{fds}", flush=True)
+            if len(counts) != len(MIXED) or max(counts) - min(counts) > 1 or plays <= previous:
+                raise AssertionError(f"循环播放顺序或进度异常 {counts}")
+            if elapsed >= seconds:
+                return
+            previous = plays
+            next_poll = now + 30 if seconds - elapsed >= 35 else start + seconds
+    raise RuntimeError("连续播放过程中音频流中断")
+
+
+def check(binary, strict, mixed, soak, env):
+    root = profile_root()
+    screen = display.Display()
+    app = recorder = None
+    try:
+        tracks = mixed_signals(root) if mixed or soak else signals(root)
         app = subprocess.Popen([binary, *tracks], env=env)
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
@@ -169,15 +218,18 @@ def check(binary, strict, mixed):
                                      "--channels=1", f"--rate={RATE}", "--latency-msec=5"],
                                     stdout=subprocess.PIPE, env=env)
         click(125, 330, 2)
-        audio = samples(recorder.stdout)
-        gap = measure_mixed(audio) if mixed else measure(screen, audio)
+        if soak:
+            soak_playback(app, recorder.stdout, root / "rust/library.sqlite3", soak)
+        else:
+            audio = samples(recorder.stdout)
+            gap = measure_mixed(audio) if mixed else measure(screen, audio)
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
-        if strict and gap > RATE / 1000:
+        if not soak and strict and gap > RATE / 1000:
             raise AssertionError(f"自然衔接静音超过 1 毫秒，共 {gap} 帧")
     finally:
-        for process in (app, recorder, server):
+        for process in (app, recorder):
             if process and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=5)
@@ -189,10 +241,16 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--strict", action="store_true", help="检查自动切歌静音不超过 1 毫秒")
     parser.add_argument("--mixed", action="store_true", help="用 FFmpeg 生成不同格式的信号，检查连续播放波形")
+    parser.add_argument("--soak", type=int, metavar="秒", help="循环播放混合格式信号并记录资源占用")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.soak is not None and (args.soak < 10 or args.mixed or args.strict):
+        parser.error("--soak 至少为 10 秒，并且需单独使用")
     if args.child:
-        check(args.binary, args.strict, args.mixed)
+        with audio_server(profile_root()) as env:
+            check(args.binary, args.strict, args.mixed, args.soak, env)
     else:
         flags = [flag for flag, enabled in [("--strict", args.strict), ("--mixed", args.mixed)] if enabled]
-        run_isolated(__file__, args.binary.resolve(strict=True), *flags)
+        if args.soak:
+            flags.extend(["--soak", args.soak])
+        run_isolated(__file__, args.binary.resolve(strict=True), *flags, timeout=60 + (args.soak or 0))

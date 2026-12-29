@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""在专用 PulseAudio 服务中断开播放器音频流，核对续播、跳转和退出。"""
+"""在专用 PulseAudio 服务中检查设备切换、断流恢复与响度均衡。"""
 import argparse
 from contextlib import closing
 import json
 import math
+import select
 import struct
 from pathlib import Path
 import socket
@@ -19,14 +20,20 @@ from fuzz_ui import MENU
 from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
 
 
-def analysis_samples(root, binary, qt):
+def tone_samples(root, duration):
     folder = root / "audio"
     folder.mkdir()
-    files = [folder / f"sample-{i}.wav" for i in range(3)]
+    files = [folder / f"sample-{i}.wav" for i in range(2)]
     for path, level in zip(files, (.6, 2)):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                        "sine=frequency=600:duration=18", "-af", f"volume={level}",
+                        f"sine=frequency=600:duration={duration}", "-af", f"volume={level}",
                         "-ac", "2", str(path)], check=True)
+    return files
+
+
+def analysis_samples(root, binary, qt):
+    files = tone_samples(root, 18)
+    files.append(files[1].with_name("sample-2.wav"))
     files[2].write_bytes(files[1].read_bytes())
     if qt:
         config = root / "config/MusicPlayer/MusicPlayer.conf"
@@ -43,22 +50,32 @@ def analysis_samples(root, binary, qt):
     return files
 
 
+def monitor_rms(env, sink):
+    recorder = subprocess.Popen(["parec", "--format=s16le", "--channels=1", "--rate=44100",
+                                 f"--device={sink}.monitor", "--latency-msec=75"],
+                                stdout=subprocess.PIPE, env=env)
+    try:
+        audio = bytearray()
+        deadline = time.monotonic() + 4
+        while len(audio) < 44100:
+            if not select.select([recorder.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                raise AssertionError(f"{sink} 录音超时")
+            chunk = recorder.stdout.read1(44100 - len(audio))
+            assert chunk, f"{sink} 录音中断"
+            audio.extend(chunk)
+        return math.sqrt(sum(x*x for x, in struct.iter_unpack("<h", audio)) / 22050)
+    finally:
+        recorder.terminate()
+        recorder.wait(timeout=3)
+
+
 def check_analysis(ui, window, screen, env, files):
     def output(row):
         click(145, row, 2)
         time.sleep(1.45)
-        recorder = subprocess.Popen(["parec", "--format=s16le", "--channels=1", "--rate=44100",
-                                     "--device=musicplayer_test.monitor", "--latency-msec=75"],
-                                    stdout=subprocess.PIPE, env=env)
-        try:
-            audio = recorder.stdout.read(44100)
-            assert len(audio) == 44100
-            rms = math.sqrt(sum(x*x for x, in struct.iter_unpack("<h", audio)) / 22050)
-            assert rms > 300, "均衡测试未捕获有效输出"
-            return 20 * math.log10(rms / 32768)
-        finally:
-            recorder.terminate()
-            recorder.wait(timeout=3)
+        rms = monitor_rms(env, "musicplayer_test")
+        assert rms > 300, "均衡测试未捕获有效输出"
+        return 20 * math.log10(rms / 32768)
 
     qt = ui == "qt"
     if qt:
@@ -109,9 +126,49 @@ def check_analysis(ui, window, screen, env, files):
         print(ui, f"均衡后相差 {gap:.3f} dB，已合并引用并保留文件")
 
 
-def check(binary, analysis_ui=None):
+def check_devices(env, data, first):
+    def pactl(*args):
+        return subprocess.check_output(["pactl", *args], text=True, env=env, timeout=3).strip()
+
+    def audible(sink):
+        wait_for(lambda: monitor_rms(env, sink) > 300, f"{sink} 未捕获播放信号")
+
+    with closing(sqlite3.connect(data / "library.sqlite3")) as db:
+        def position():
+            session = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+            current = db.execute("SELECT path FROM tracks WHERE id=?", (session["current"],)).fetchone()
+            assert current == (str(first),), session
+            plays = db.execute("SELECT play_count FROM tracks ORDER BY path").fetchall()
+            assert plays == [(1,), (0,)], f"切换设备不应重新计次或切歌，实际播放次数为 {plays}"
+            return session["position_ms"]
+
+        audible("musicplayer_test")
+        start = wait_for(position, "切换设备前进度未前进", timeout=10, interval=.2)
+        module = pactl("load-module", "module-null-sink", "sink_name=musicplayer_alt", "rate=48000")
+        pactl("set-default-sink", "musicplayer_alt")
+        audible("musicplayer_alt")
+        pactl("suspend-sink", "musicplayer_alt", "1")
+        assert any(row.split()[1] == "musicplayer_alt" and row.endswith("SUSPENDED")
+                   for row in pactl("list", "short", "sinks").splitlines())
+        time.sleep(1.5)  # 挂起超过播放器判断音频设备中断的一秒窗口。
+        pactl("suspend-sink", "musicplayer_alt", "0")
+        audible("musicplayer_alt")
+        pactl("unload-module", module)
+        audible("musicplayer_test")
+        before = position()
+        assert before >= start, "设备切换后进度倒退"
+        wait_for(lambda: position() > before + 500, "回退到原设备后进度未前进", timeout=10, interval=.2)
+        print("切换、挂起唤醒和回退后仍在播放第一首", start, "→", position(), "ms")
+
+
+def check(binary, mode=None):
     root = profile_root()
-    files = analysis_samples(root, binary, analysis_ui == "qt") if analysis_ui else samples(root)[1:3]
+    if mode == "devices":
+        files = tone_samples(root, 60)
+    elif mode:
+        files = analysis_samples(root, binary, mode == "qt")
+    else:
+        files = samples(root)[1:3]
     data = root / "rust"
     native = root / "native"
     control = root / "control"
@@ -145,12 +202,12 @@ def check(binary, analysis_ui=None):
     player = None
     try:
         wait_for(lambda: control.exists() and native.exists(), "私有音频服务未启动")
-        player = subprocess.Popen([binary] if analysis_ui == "qt" else [binary, *files], env=env)
+        player = subprocess.Popen([binary] if mode == "qt" else [binary, *files], env=env)
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
         time.sleep(1)
-        if analysis_ui:
-            check_analysis(analysis_ui, window, screen, env, files)
+        if mode and mode != "devices":
+            check_analysis(mode, window, screen, env, files)
             close_player(screen, window)
             assert player.wait(timeout=8) == 0
             return
@@ -163,6 +220,11 @@ def check(binary, analysis_ui=None):
         click(22, 290)
         click(120, 330, 2)
         wait_for(streams, "第一首未打开音频输出")
+        if mode == "devices":
+            check_devices(env, data, files[0])
+            close_player(screen, window)
+            assert player.wait(timeout=8) == 0
+            return
         time.sleep(.8)
         disconnect()
         wait_for(streams, "断开后未重新打开输出")
@@ -212,7 +274,9 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         targets = [name for name in MENU if name != "qt"]
         parser.add_argument("--ui", choices=targets, action="append")
-        parser.add_argument("--analysis", action="store_true", help="验证均衡、分析缓存和智能去重")
+        scenario = parser.add_mutually_exclusive_group()
+        scenario.add_argument("--devices", action="store_true", help="验证默认设备切换、挂起唤醒和移除回退")
+        scenario.add_argument("--analysis", action="store_true", help="验证均衡、分析缓存和智能去重")
         parser.add_argument("--qt", type=Path, help="同时验证 Qt 版的音频分析")
         parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
         args = parser.parse_args()
@@ -222,4 +286,5 @@ if __name__ == "__main__":
             run_isolated(__file__, args.qt.resolve(strict=True), "qt", timeout=45)
         for ui in args.ui or ([] if args.qt else targets):
             path = args.bin_dir / f"musicplayer-{ui}"
-            run_isolated(__file__, path.resolve(strict=True), *([ui] if args.analysis else []), timeout=45)
+            scenario_args = ["devices"] if args.devices else [ui] if args.analysis else []
+            run_isolated(__file__, path.resolve(strict=True), *scenario_args, timeout=45)
