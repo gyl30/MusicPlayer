@@ -48,6 +48,7 @@ struct View {
     lyrics: bool,
     expansion: player_desktop::lyrics::Expansion,
     lyric_scroll: player_desktop::lyrics::Scroll,
+    lyric_wake: Option<gpui::Task<()>>,
     bar_drag: Option<(Pixels, Pixels, f32)>,
     songs: UniformListScrollHandle,
 }
@@ -116,6 +117,7 @@ impl View {
             lyrics: false,
             expansion: Default::default(),
             lyric_scroll: Default::default(),
+            lyric_wake: None,
             bar_drag: None,
             songs: UniformListScrollHandle::new(),
         }
@@ -140,6 +142,7 @@ impl View {
             }
             self.seek_hover = None;
             self.started = Instant::now();
+            self.lyric_wake = None;
             self.lyric_scroll.reset(next.line);
         }
         let cover_changed = next.cover_changed(Some(last));
@@ -165,6 +168,7 @@ impl View {
 
     fn toggle_lyrics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lyrics = !self.lyrics;
+        self.lyric_wake = None;
         self.lyric_scroll.reset(self.state.line);
         let mut size = window.viewport_size();
         if !window.is_maximized()

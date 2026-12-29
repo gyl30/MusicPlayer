@@ -43,6 +43,15 @@ impl View {
         panel = panel.on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
             let delta = e.delta.pixel_delta(px(20.)).y;
             s.lyric_scroll.wheel(-f32::from(delta), Instant::now());
+            let timer = cx.background_executor().timer(player_desktop::lyrics::HOLD);
+            s.lyric_wake = Some(cx.spawn(async move |view, cx| {
+                timer.await;
+                let _ = view.update(cx, |s, cx| {
+                    if s.lyric_scroll.holding() {
+                        cx.notify();
+                    }
+                });
+            }));
             cx.stop_propagation();
             cx.notify();
         }));

@@ -462,6 +462,9 @@ impl App {
         }
         if self.lyric_scroll.step(s.line, now) {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
+        } else if let Some(deadline) = self.lyric_scroll.resume_at() {
+            ui.ctx()
+                .request_repaint_after(deadline.saturating_duration_since(now));
         }
         let offset = self.lyric_scroll.offset();
         let layout = &self.lyric_scroll.layout;

@@ -233,6 +233,30 @@ impl Layout {
             .map_or(0., |r| r.center() - self.rows[0].center())
     }
 
+    // 用相邻两行中心之间的比例记录阅读位置，换行和字号变化后仍停在同一句。
+    fn anchor(&self, offset: f32) -> (usize, f32) {
+        let first = self.rows.first().map_or(0., Row::center);
+        let i = self
+            .rows
+            .partition_point(|row| row.center() <= first + offset)
+            .saturating_sub(1);
+        let start = self.target(Some(i));
+        let span = self.target(Some(i + 1)) - start;
+        (
+            i,
+            if span > 0. {
+                (offset - start) / span
+            } else {
+                0.
+            },
+        )
+    }
+
+    fn anchored_offset(&self, (i, fraction): (usize, f32)) -> f32 {
+        let start = self.target(Some(i));
+        start + (self.target(Some(i + 1)) - start) * fraction
+    }
+
     pub fn max_offset(&self) -> f32 {
         self.target(self.rows.len().checked_sub(1))
     }
@@ -314,11 +338,12 @@ pub struct Scroll {
 impl Scroll {
     pub fn reflow(&mut self, state: &Snapshot, width: f32, height: f32) -> bool {
         let holding = self.resume.is_some() && Arc::ptr_eq(&self.layout.source, &state.lyrics);
+        let anchor = holding.then(|| self.layout.anchor(self.offset));
         if !self.layout.update(state, width, height) {
             return false;
         }
-        if holding {
-            self.offset = self.offset.min(self.layout.max_offset());
+        if let Some(anchor) = anchor {
+            self.offset = self.layout.anchored_offset(anchor);
         } else {
             self.reset(state.line);
         }
@@ -327,6 +352,10 @@ impl Scroll {
 
     pub fn holding(&self) -> bool {
         self.resume.is_some()
+    }
+
+    pub fn resume_at(&self) -> Option<Instant> {
+        self.resume
     }
 
     pub fn offset(&self) -> f32 {
@@ -345,10 +374,10 @@ impl Scroll {
         self.resume = Some(now + HOLD);
     }
 
-    /// 返回是否还需要刷新，包括手动滚动后的等待时间。
+    /// 仅在动画进行中请求下一帧。手动滚动后由界面在 resume_at 唤醒。
     pub fn step(&mut self, line: Option<usize>, now: Instant) -> bool {
         if self.resume.is_some_and(|deadline| now < deadline) {
-            return true;
+            return false;
         }
         let target = self.layout.target(line);
         let distance = target - self.offset;
@@ -533,11 +562,11 @@ mod tests {
         scroll.wheel(90., start);
         state.line = Some(1);
         assert!(scroll.reflow(&state, 420., 480.));
-        assert!(scroll.step(state.line, start + Duration::from_secs(1)));
+        assert!(!scroll.step(state.line, start + Duration::from_secs(1)));
         assert_eq!(scroll.offset(), 90.);
         state.theme = Theme::Xp;
         assert!(scroll.reflow(&state, 420., 480.));
-        assert!(scroll.step(state.line, start + Duration::from_secs(2)));
+        assert!(!scroll.step(state.line, start + Duration::from_secs(2)));
         assert_eq!(scroll.offset(), 90.);
         scroll.step(state.line, start + HOLD + Duration::from_millis(16));
         assert!(scroll.offset() < 90.);
@@ -550,6 +579,27 @@ mod tests {
     }
 
     #[test]
+    fn manual_scroll_keeps_reading_position_across_wrapping_and_font_changes() {
+        let state = lyrics(&[
+            "start",
+            "长句换行后依然保持正在阅读的这一句",
+            "next",
+            "last",
+        ]);
+        let mut scroll = Scroll::default();
+        scroll.reflow(&state, 640., 400.);
+        let start = Instant::now();
+        let offset =
+            |layout: &Layout| layout.target(Some(1)) * 0.75 + layout.target(Some(2)) * 0.25;
+        scroll.wheel(offset(&scroll.layout), start);
+        for (width, height) in [(136., 400.), (136., 150.), (640., 400.)] {
+            assert!(scroll.reflow(&state, width, height));
+            assert!((scroll.offset() - offset(&scroll.layout)).abs() < 0.01);
+            assert_eq!(scroll.resume_at(), Some(start + HOLD));
+        }
+    }
+
+    #[test]
     fn manual_scroll_holds_from_last_input_then_follows_latest_line() {
         let mut scroll = Scroll::default();
         scroll.reflow(&lyrics(&["a"; 6]), 350., 480.);
@@ -559,7 +609,8 @@ mod tests {
         assert_eq!(scroll.offset(), 5. * step);
         let last = start + Duration::from_secs(2);
         scroll.wheel(-step, last);
-        assert!(scroll.step(Some(1), start + HOLD));
+        assert!(!scroll.step(Some(1), start + HOLD));
+        assert_eq!(scroll.resume_at(), Some(last + HOLD));
         assert_eq!(scroll.offset(), 4. * step);
         let resume = last + HOLD;
         assert!(scroll.step(Some(2), resume + Duration::from_millis(16)));

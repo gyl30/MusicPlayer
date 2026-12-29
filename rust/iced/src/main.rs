@@ -218,8 +218,22 @@ impl App {
             Event::Window(window::Event::Unfocused) => Some(Message::Release),
             _ => None,
         });
+        let events = if self.lyrics
+            && let Some(deadline) = self.lyric_scroll.resume_at()
+        {
+            // 将截止时间作为订阅标识，连续滚动时替换上一次定时器。
+            Subscription::batch([
+                events,
+                iced::time::every(player_desktop::lyrics::HOLD)
+                    .with(deadline)
+                    .map(|(_, now)| Message::AnimationFrame(now)),
+            ])
+        } else {
+            events
+        };
         if !self.hidden
-            && ((self.lyrics && self.animate_lyrics) || self.fade.running(Instant::now()))
+            && ((self.lyrics && self.animate_lyrics && !self.lyric_scroll.holding())
+                || self.fade.running(Instant::now()))
         {
             Subscription::batch([events, window::frames().map(Message::AnimationFrame)])
         } else if !self.hidden && self.title_scrolls() {
@@ -690,7 +704,14 @@ impl App {
                 self.animate_lyrics = true;
                 return self.follow();
             }
-            Message::AnimationFrame(now) if self.lyrics && self.animate_lyrics => {
+            Message::AnimationFrame(now)
+                if self.lyrics
+                    && self.animate_lyrics
+                    && self
+                        .lyric_scroll
+                        .resume_at()
+                        .is_none_or(|deadline| now >= deadline) =>
+            {
                 self.animate_lyrics = self.lyric_scroll.step(self.state.line, now);
                 return self.follow();
             }

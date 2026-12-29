@@ -21,12 +21,54 @@ fn repeat_x11_width(window: &gtk::ApplicationWindow, width: i32) -> anyhow::Resu
     Ok(())
 }
 
+fn step(
+    panel: &gtk::ScrolledWindow,
+    lyrics: &gtk::ListBox,
+    current: Option<usize>,
+    holding: bool,
+    motion: &mut Option<Motion>,
+) -> bool {
+    let adjustment = panel.vadjustment();
+    let height = adjustment.page_size();
+    if height <= 180. {
+        lyrics.add_css_class("short");
+    } else {
+        lyrics.remove_css_class("short");
+    }
+    let inset = |row: Option<gtk::Widget>| {
+        let row_height = row.map_or(0, |row| row.allocation().height());
+        ((height - f64::from(row_height)) / 2.).max(0.) as i32
+    };
+    let top = inset(lyrics.first_child());
+    let bottom = inset(lyrics.last_child());
+    if lyrics.margin_top() != top || lyrics.margin_bottom() != bottom {
+        lyrics.set_margin_top(top);
+        lyrics.set_margin_bottom(bottom);
+        return true;
+    }
+    if holding {
+        return false;
+    }
+    if let Some(row) = lyrics.row_at_index(current.unwrap_or_default() as i32) {
+        let rect = row.allocation();
+        let center = f64::from(top + rect.y()) + f64::from(rect.height()) / 2.;
+        let now = Instant::now();
+        let target = (center - height / 2.).clamp(0., (adjustment.upper() - height).max(0.));
+        if (target - adjustment.value()).abs() > 0.5 {
+            let value = Motion::step(motion, adjustment.value() as f32, target as f32, now, now);
+            adjustment.set_value(f64::from(value));
+            return true;
+        }
+        adjustment.set_value(target);
+    }
+    false
+}
+
 fn follow(
     panel: &gtk::ScrolledWindow,
     lyrics: &gtk::ListBox,
-    hold: Rc<Cell<Option<Instant>>>,
     current: Rc<Cell<Option<usize>>>,
-) -> gtk::Button {
+) -> (gtk::Button, Rc<dyn Fn(bool)>) {
     let resume = gtk::Button::builder()
         .label("回到当前")
         .visible(false)
@@ -36,69 +78,82 @@ fn follow(
         .margin_bottom(10)
         .build();
     resume.add_css_class("import");
-    let reset = hold.clone();
-    resume.connect_clicked(move |_| reset.set(None));
+    // 仅在布局变化、换行或手动滚动结束时启动帧时钟。
+    let active = Rc::new(Cell::new(false));
+    let weak = panel.downgrade();
+    let rows = lyrics.downgrade();
+    let button = resume.downgrade();
+    let wake = Rc::new(move || {
+        let (Some(panel), Some(rows), Some(button)) =
+            (weak.upgrade(), rows.upgrade(), button.upgrade())
+        else {
+            return;
+        };
+        if active.replace(true) {
+            return;
+        }
+        let active = active.clone();
+        let current = current.clone();
+        let motion = std::cell::RefCell::new(None);
+        panel.add_tick_callback(move |panel, _| {
+            let running = step(
+                panel,
+                &rows,
+                current.get(),
+                button.is_visible(),
+                &mut motion.borrow_mut(),
+            );
+            active.set(running);
+            running.into()
+        });
+    });
+    let layout = wake.clone();
+    panel.vadjustment().connect_changed(move |_| layout());
+    let timer = Rc::new(Cell::new(None::<glib::SourceId>));
+    let button = resume.downgrade();
+    let follow: Rc<dyn Fn(bool)> = Rc::new(move |manual| {
+        if let Some(timer) = timer.take() {
+            timer.remove();
+        }
+        let Some(button) = button.upgrade() else {
+            return;
+        };
+        button.set_visible(manual);
+        if manual {
+            let wake = wake.clone();
+            let button = button.downgrade();
+            let pending = timer.clone();
+            timer.set(Some(glib::timeout_add_local_once(HOLD, move || {
+                pending.take();
+                if let Some(button) = button.upgrade() {
+                    button.hide();
+                    wake();
+                }
+            })));
+        } else {
+            wake();
+        }
+    });
+    let reset = follow.clone();
+    resume.connect_clicked(move |_| reset(false));
     let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
     let adjustment = panel.vadjustment();
-    let manual = hold.clone();
+    let manual = follow.clone();
+    let rows = lyrics.downgrade();
     wheel.connect_scroll(move |_, _, dy| {
-        manual.set(Some(Instant::now() + HOLD));
-        adjustment.set_value(adjustment.value() + dy * 60.);
+        if rows
+            .upgrade()
+            .and_then(|rows| rows.row_at_index(0))
+            .is_some_and(|row| row.is_activatable())
+        {
+            manual(true);
+            adjustment.set_value(adjustment.value() + dy * 60.);
+        }
         glib::Propagation::Stop
     });
     panel.add_controller(wheel);
-    let lyrics = lyrics.clone();
-    let motion = std::cell::RefCell::new(None);
-    let button = resume.clone();
-    panel.add_tick_callback(move |panel, _| {
-        let holding = hold.get().is_some_and(|until| Instant::now() < until);
-        button.set_visible(
-            holding
-                && lyrics
-                    .row_at_index(0)
-                    .is_some_and(|row| row.is_activatable()),
-        );
-        let adjustment = panel.vadjustment();
-        let height = adjustment.page_size();
-        if height <= 180. {
-            lyrics.add_css_class("short");
-        } else {
-            lyrics.remove_css_class("short");
-        }
-        let inset = |row: Option<gtk::Widget>| {
-            let row_height = row.map_or(0, |row| row.allocation().height());
-            ((height - f64::from(row_height)) / 2.).max(0.) as i32
-        };
-        let top = inset(lyrics.first_child());
-        let bottom = inset(lyrics.last_child());
-        if lyrics.margin_top() != top || lyrics.margin_bottom() != bottom {
-            lyrics.set_margin_top(top);
-            lyrics.set_margin_bottom(bottom);
-        } else if holding {
-            motion.replace(None);
-        } else if let Some(row) = lyrics.row_at_index(current.get().unwrap_or_default() as i32) {
-            let rect = row.allocation();
-            let center = f64::from(top + rect.y()) + f64::from(rect.height()) / 2.;
-            let now = Instant::now();
-            let target = center - height / 2.;
-            if (target - adjustment.value()).abs() > 0.5 {
-                let value = Motion::step(
-                    &mut motion.borrow_mut(),
-                    adjustment.value() as f32,
-                    target as f32,
-                    now,
-                    now,
-                );
-                adjustment.set_value(f64::from(value));
-            } else {
-                motion.replace(None);
-                adjustment.set_value(target);
-            }
-        }
-        glib::ControlFlow::Continue
-    });
-    resume
+    (resume, follow)
 }
 
 pub fn mount(
@@ -111,16 +166,7 @@ pub fn mount(
     let lyrics = gtk::ListBox::new();
     lyrics.add_css_class("lyrics");
     lyrics.set_selection_mode(gtk::SelectionMode::None);
-    let hold = Rc::new(Cell::new(None));
     let current = Rc::new(Cell::new(None));
-    let manual = hold.clone();
-    let controller = player.clone();
-    lyrics.connect_row_activated(move |_, row| {
-        if let Some(line) = controller.snapshot().lyrics.get(row.index() as usize) {
-            manual.set(None);
-            controller.send(Command::Seek(line.ms));
-        }
-    });
     let panel = gtk::ScrolledWindow::builder()
         .child(&lyrics)
         .hexpand(false)
@@ -129,7 +175,17 @@ pub fn mount(
         .build();
     let right = gtk::Overlay::new();
     right.set_child(Some(&panel));
-    right.add_overlay(&follow(&panel, &lyrics, hold.clone(), current.clone()));
+    let (resume, follow) = follow(&panel, &lyrics, current.clone());
+    right.add_overlay(&resume);
+    let manual = follow.clone();
+    let controller = player.clone();
+    lyrics.connect_row_activated(move |_, row| {
+        if let Some(line) = controller.snapshot().lyrics.get(row.index() as usize) {
+            manual(false);
+            controller.send(Command::Seek(line.ms));
+        }
+    });
+
     right.hide();
     let content = content.clone();
     let stack = stack.clone();
@@ -203,8 +259,13 @@ pub fn mount(
         right.set_visible(show_lyrics);
         current.set(state.line);
         let changed = last.is_none_or(|old| !Arc::ptr_eq(&old.lyrics, &state.lyrics));
-        if opening || changed {
-            hold.set(None);
+        if opening
+            || changed
+            || show_lyrics
+                && !resume.is_visible()
+                && last.is_some_and(|old| old.line != state.line || old.theme != state.theme)
+        {
+            follow(false);
         }
         if changed {
             while let Some(child) = lyrics.first_child() {
