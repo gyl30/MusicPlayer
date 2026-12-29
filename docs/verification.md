@@ -187,6 +187,87 @@ cargo build --locked --release -p musicplayer-gtk4
 env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4 --mixed --strict
 ```
 
+## 2026-12-29 Rust 连续播放、重采样与设备切换
+
+用 Xvfb 和私有 PulseAudio 复测。设备测试从默认输出切到 48 kHz 虚拟接收器，挂起 1.5 秒，
+恢复后卸载接收器，核对各阶段实际录音、歌曲 ID、保存进度及播放计数。
+该测试模拟音频路由变化，不能验证蓝牙硬件插拔和整机休眠。
+六个 Rust 界面均通过接收器切换、断流恢复和响度均衡与去重测试。工作区共 160 项测试通过。
+虚拟声卡监视器偶尔返回前导静音，原测试在三个界面上超出了 0.25 dB 阈值。
+改为从测试音出现时起连续取样半秒后，六端差值为 0.021 至 0.022 dB。
+关闭均衡的 GTK4 对照差值为 10.47 dB，按预期未通过。
+
+GTK4 的 WAV 测试使用固定电平。测量暂停、恢复和双击切歌时最大的相邻采样差，
+基线 `625895a` 的一次 Debug 录音分别为 3,080、3,116、5,669。加入约 4 毫秒过渡后，
+Debug 与 Release 各测一次均为 24、25、25。自然换曲沿用同一音量曲线。
+Release 的 WAV 两个衔接点均无连续静音，混合格式最长近静音为 1 帧。
+
+重采样测试将 96 kHz 单声道半幅正弦转换到设备采样率，取中间 80% 计算均方根。
+每组五轮。30 kHz 分量超过目标采样率的一半，残留值越小，折回可听频段的杂音越弱。
+
+| 输出 | 30 kHz 原值 | 30 kHz 新值 | 1 kHz 新值 |
+|---|---:|---:|---:|
+| 44.1 kHz | 0.25949 | 0.00000370 | 0.35356 |
+| 48 kHz | 0.35355 | 0.00000170 | 0.35356 |
+
+常用单声道和双声道转换使用 FFmpeg，超过 2 声道、768 kHz 或 16 倍转换时沿用原路径。
+另检查了 44.1 kHz 双声道跳转后的左右顺序及短片段、非整块尾部的输出帧数。
+异常输入测试包含 RIFF 标签中间的空字符、旧库读取、播放时原子替换和 48 小时稀疏 WAV 的跨 2 GiB 跳转。
+
+在 32 个专辑目录上对同一文件做五次原地修改，每次增量处理枚举 0 个目录，
+对应全量枚举 32 个，生成的快照与变更项一致。处理仍需读取曲库路径并解析快照。
+重命名、多个文件同时变化、手动刷新、定时检查和通知溢出均保留全量比较。
+切歌时按内容复用相同封面，最多保留一份不超过 2 MiB 的原图、对应缩略图及八张生成封面。
+
+### 六端资源基线
+
+使用 `625895a` 的 Debug 可执行文件，按下表顺序重复三轮，取中位数。
+启动计时到 X11 窗口可见。空闲和播放各测三秒，统计进程树 CPU 和阶段结束时的比例分摊内存（PSS）。
+100% 表示一个逻辑核，CPU 分辨率约 0.33 个百分点。每次播放录音中至少九成时长为目标信号。
+
+| 前端 | 启动 ms | 空闲 PSS MiB | 播放 PSS MiB | 空闲 CPU % | 播放 CPU % |
+|---|---:|---:|---:|---:|---:|
+| GTK4 | 201 | 101 | 102 | 0.00 | 6.26 |
+| egui | 293 | 189 | 199 | 0.00 | 25.90 |
+| Slint | 609 | 65 | 72 | 0.00 | 11.42 |
+| Iced | 232 | 58 | 64 | 0.00 | 11.91 |
+| Tauri | 337 | 214 | 222 | 0.00 | 18.14 |
+| GPUI | 716 | 212 | 227 | 2.30 | 32.71 |
+
+使用软件渲染，测量期间有并行构建。各轮一分钟系统负载为 14.56 至 36.11，不能据此给真实桌面性能排名。
+当前用户无法读取 RAPL 能量计数器，功率字段为 `null`。资源脚本还需要 python3-psutil。
+
+### 复测
+
+```sh
+cargo build --locked --workspace
+/usr/bin/python3 -B tests/check_audio_output.py --devices
+/usr/bin/python3 -B tests/benchmark_resources.py
+cargo build --locked --release -p musicplayer-gtk4
+env -u PULSE_LATENCY_MSEC /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4 --fades
+```
+
+GTK4 Release 短测持续 90 秒，五首歌曲共触发 91 次播放。第 5、35、65、90 秒采样时打开的文件描述符
+均为 33 个，线程数依次为 64、63、63、63，RSS 依次为 182144、182696、183344、183344 KiB。
+
+8 小时长测循环播放五段混合格式的合成信号。每次检查播放计数和 GTK4 主进程资源，
+连续五秒无声、各曲播放次数相差超过一次或整段采样期间计数停滞时失败。
+标准输出包含经过秒数、累计播放次数、RSS（KiB）、线程数和文件描述符数。
+观察预热后的持续增长趋势，短测通过不能排除长时间运行泄漏。
+以下命令使用临时构建目录，退出时自动清理本次构建。
+
+```sh
+(
+    set -eu
+    CARGO_TARGET_DIR=$(mktemp -d)
+    export CARGO_TARGET_DIR CARGO_INCREMENTAL=0
+    trap 'cargo clean --offline --target-dir "$CARGO_TARGET_DIR"' EXIT
+    cargo build --release --locked --offline -p musicplayer-gtk4 -j6
+    env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py \
+        "$CARGO_TARGET_DIR/release/musicplayer-gtk4" --soak 28800
+)
+```
+
 ## 源码范围
 
 | 物理行数 | 改动前 | 改动后 |
