@@ -1,4 +1,4 @@
-slint::slint! { export { PlayerWindow, Song, Fragment, Search, Colors, Action, MenuItem, LyricButton, LyricRow, ListStep, VolumeStep } from "player.slint"; }
+slint::slint! { export { PlayerWindow, Song, Fragment, Search, Colors, Action, MenuItem, LyricButton, LyricRow, LyricRange, ListStep, VolumeStep } from "player.slint"; }
 mod frame;
 
 use player_core::*;
@@ -6,7 +6,9 @@ use player_desktop::{
     Tray, TrayEvent,
     library::{Choice, Entries, Library, ListKey, Menu, Row},
 };
-use slint::{ComponentHandle, Image, Model, ModelExt, ModelRc, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelExt, ModelRc, VecModel, winit_030::WinitWindowAccessor,
+};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone, PartialEq)]
@@ -40,7 +42,7 @@ impl SongRow {
 struct View {
     snapshot: Snapshot,
     initialized: bool,
-    lyric_layout: player_desktop::lyrics::Layout,
+    lyric_layout: Rc<RefCell<player_desktop::lyrics::Layout>>,
     library: Library,
     model: Rc<VecModel<SongRow>>,
     selected_rows: Vec<usize>,
@@ -114,12 +116,17 @@ impl View {
         if !ui.get_lyrics() {
             return;
         }
-        let layout = &mut self.lyric_layout;
+        let width = ui.get_lyric_width();
         let height = ui.get_lyric_height();
-        if !layout.update(&self.snapshot, ui.get_lyric_width(), height) {
+        if !self
+            .lyric_layout
+            .borrow_mut()
+            .update(&self.snapshot, width, height)
+        {
             self.highlight(ui);
             return;
         }
+        let layout = self.lyric_layout.borrow();
         let first_row_top_from_center = layout.leading(0.);
         let rows = layout
             .rows
@@ -142,7 +149,7 @@ impl View {
 
     fn highlight(&self, ui: &PlayerWindow) {
         if let Some(i) = self.snapshot.line
-            && let Some(row) = self.lyric_layout.rows.get(i)
+            && let Some(row) = self.lyric_layout.borrow().rows.get(i)
         {
             let end = row.sung_end(&self.snapshot.lyrics[i], self.snapshot.sung);
             let (sung, pending) = row.text(true).split_at(end);
@@ -216,6 +223,10 @@ impl View {
             let transport = player_desktop::transport::Transport::from(&next);
             ui.set_mode(transport.mode.icon.into());
             ui.set_mode_label(transport.mode.label.into());
+        }
+        if !first && (last.mode != next.mode || last.playback != next.playback || changed_track) {
+            ui.window()
+                .with_winit_window(|window| window.request_redraw());
         }
         if first || last.theme != next.theme {
             ui.set_theme(next.theme as i32);
@@ -575,6 +586,14 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let mut view = View::default();
+    let layout = view.lyric_layout.clone();
+    ui.on_visible_lyrics(move |height, offset| {
+        let visible = layout.borrow().visible(height, offset);
+        LyricRange {
+            first: visible.start as i32,
+            count: visible.len() as i32,
+        }
+    });
     ui.set_songs(ModelRc::new(view.model.clone().map(SongRow::into_song)));
     view.update(&ui, &player);
     let view = Rc::new(RefCell::new(view));

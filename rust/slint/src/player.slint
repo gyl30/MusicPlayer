@@ -4,6 +4,7 @@ export { Colors, Search, Fragment, VolumeStep }
 export struct MenuItem {label: string, enabled: bool, submenu: bool, separator: bool, top: int}
 export struct LyricButton {label: string, icon: string, hint: string}
 
+export struct LyricRange {first: int, count: int}
 export struct LyricRow {
     normal: string, normal-height: float,
     top: float, size: float, target: float
@@ -80,6 +81,7 @@ export component PlayerWindow inherits Window {
     in property <int> menu-height;
     callback next-option(int, bool) -> int;
     pure callback lyric-button(bool, bool) -> LyricButton;
+    pure callback visible-lyrics(float, float) -> LyricRange;
     callback reflow-lyrics();
     in property <int> hold-ms;
     callback adjust-volume(VolumeStep);
@@ -526,26 +528,31 @@ export component PlayerWindow inherits Window {
                 root.scroll-phase = 1;
                 if hold.running { hold.restart(); } else { hold.running = true; }
             }
-            for lyric[i] in root.lines: Rectangle {
-                y: lyrics-list.height / 2 + lyric.top * 1px; height: lyric.size * 1px;
+            property <LyricRange> rows: root.lyrics && root.lines.length > 0
+                ? root.visible-lyrics(root.lyric-height, -self.content-y / 1px) : {first: 0, count: 0};
+            for slot in lyrics-list.rows.count: Rectangle {
+                property <int> index: lyrics-list.rows.first + slot;
+                property <LyricRow> lyric: root.lines[self.index];
+                property <bool> active: self.index == root.line;
+                y: lyrics-list.height / 2 + self.lyric.top * 1px; height: self.lyric.size * 1px;
                 x: Colors.classic ? 0px : 10px; width: lyrics-list.width - 2 * self.x;
-                background: i == root.line ? root.lyric-background : tap.has-hover ? Colors.row-hover : transparent;
+                background: self.active ? root.lyric-background : tap.has-hover ? Colors.row-hover : transparent;
                 border-radius: Colors.classic ? 0px : 8px;
-                if i != root.line: Text {
-                    text: lyric.normal; color: Colors.muted;
+                if !self.active: Text {
+                    text: parent.lyric.normal; color: Colors.muted;
                     width: parent.width; height: parent.height;
                     horizontal-alignment: center; vertical-alignment: center;
                     font-size: root.normal-font * 1px;
-                    line-height-factor: lyric.normal-height * 1px / normal-metrics.spacing;
+                    line-height-factor: parent.lyric.normal-height * 1px / normal-metrics.spacing;
                 }
-                if i == root.line: StyledText {
+                if self.active: StyledText {
                     text: @markdown("**<font color='\{root.lyric-text}'>\{root.sung}</font>\{root.pending}**");
                     width: parent.width; height: parent.height;
                     horizontal-alignment: center; vertical-alignment: center;
                     default-color: Colors.muted;
                     default-font-size: root.active-font * 1px;
                 }
-                tap := TouchArea {mouse-cursor: pointer; clicked => {keys.focus(); hold.running = false; root.act(seek-line,i);}}
+                tap := TouchArea {mouse-cursor: pointer; clicked => {keys.focus(); hold.running = false; root.act(seek-line,parent.index);}}
             }
         }
         if hold.running && root.has-lyrics: Tool {

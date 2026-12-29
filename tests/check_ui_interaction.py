@@ -689,10 +689,10 @@ def check(ui, binary, case):
     paths = [] if case in ("notice", "names") else samples(root, count)
     if case == "artwork":
         paths = switch_samples(paths)
-    if case == "follow":
+    if case in ("follow", "lyric-seek"):
         paths[1].with_suffix(".lrc").write_text(
             "\n".join(f"[00:{i:02}.00]滚动测试第 {i} 行" for i in range(30)), encoding="utf-8")
-    if removal or case in ("cleanup", "tooltips", "follow"):
+    if removal or case in ("cleanup", "tooltips", "follow", "lyric-seek"):
         paths = paths[:2]
     screen = display.Display()
     initial = paths[:1] if case == "import-target" else paths
@@ -716,8 +716,14 @@ def check(ui, binary, case):
             check_switch(window)
         elif case == "follow":
             check_follow(window)
-        elif case in ("seek", "seek-switch"):
+        elif case in ("seek", "seek-switch", "lyric-seek"):
             check_seek(window, root / "rust/library.sqlite3", case == "seek-switch")
+            if case == "lyric-seek":
+                click(475, 245)
+                wait_for(lambda: capture(window).width == 900, "歌词未展开")
+                time.sleep(.6)
+                click(710, 570)
+                time.sleep(.4)
         elif case == "pages":
             check_pages(window)
         elif case == "boundaries":
@@ -759,10 +765,12 @@ def check(ui, binary, case):
                 current = db.execute("SELECT path FROM tracks WHERE id=?", (saved["current"],)).fetchone()
                 assert current == (str(paths[2]),), current
                 assert saved["position_ms"] < 4000, f"旧拖动改变了下一首的位置 {saved['position_ms']} ms"
-        if case == "seek":
+        if case in ("seek", "lyric-seek"):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
-                if not 18_000 <= saved["position_ms"] <= 22_000:
+                if case == "lyric-seek":
+                    assert 23_000 <= saved["position_ms"] <= 28_000, f"点击后半段歌词跳转到 {saved['position_ms']} ms"
+                elif not 18_000 <= saved["position_ms"] <= 22_000:
                     raise AssertionError(f"松手后未跳到预览位置，实际为 {saved['position_ms']} ms")
         if removal:
             with closing(sqlite3.connect(database)) as db:
@@ -801,6 +809,8 @@ def main():
         if ui != "qt":
             cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "artwork", "seek", "seek-switch", "cleanup", "import-target"])
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
+        if ui == "slint":
+            cases.append("lyric-seek")
         if ui == "gpui":
             cases.append("clipboard")
         for case in cases:
