@@ -6,6 +6,7 @@
 
 constexpr int kProgressUpdateIntervalMs = 50;
 constexpr int kDrainCheckIntervalMs = 3;
+constexpr int kFastDrainWindowMs = 2 * kProgressUpdateIntervalMs;
 constexpr int kPacketEnqueueRetryDelayMs = 2;
 constexpr int kPacketEnqueueMaxWaitMs = 2000;
 constexpr auto kBufferLowWatermarkSeconds = 2L;
@@ -215,6 +216,7 @@ void audio_player::enqueue_packet(qint64 session_id, const std::shared_ptr<audio
     if (packet == nullptr)
     {
         LOG_DEBUG("解码结束 session {}", session_id_);
+        fast_drain_checks_.invalidate();
         decoder_finished_ = true;
         schedule_drain_check();
         return;
@@ -283,12 +285,13 @@ void audio_player::pause_feeding(qint64 session_id) const
     LOG_DEBUG("音频设备已暂停 session {}", session_id_);
 }
 
-void audio_player::resume_feeding(qint64 session_id) const
+void audio_player::resume_feeding(qint64 session_id)
 {
     if (session_id != session_id_ || device_id_ == 0 || !is_playing_)
     {
         return;
     }
+    fast_drain_checks_.invalidate();
     if (!playback_drained_) SDL_PauseAudioDevice(device_id_, 0);
     progress_timer_->start(kProgressUpdateIntervalMs);
     schedule_drain_check();
@@ -357,7 +360,7 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
     }
 }
 
-void audio_player::schedule_drain_check() const
+void audio_player::schedule_drain_check()
 {
     if (!decoder_finished_ || !progress_timer_->isActive()) return;
 
@@ -365,7 +368,10 @@ void audio_player::schedule_drain_check() const
     if (bytes_per_second == 0) return;
     const auto remaining_ms = approx_buffered_bytes_.load(std::memory_order_relaxed) * 1000 / bytes_per_second;
     const auto delay = std::max<qint64>(kDrainCheckIntervalMs, remaining_ms);
-    if (delay < progress_timer_->interval()) progress_timer_->setInterval(static_cast<int>(delay));
+    if (delay >= kProgressUpdateIntervalMs) return;
+    if (!fast_drain_checks_.isValid()) fast_drain_checks_.start();
+    const int interval = fast_drain_checks_.hasExpired(kFastDrainWindowMs) ? kProgressUpdateIntervalMs : static_cast<int>(delay);
+    if (interval != progress_timer_->interval()) progress_timer_->setInterval(interval);
 }
 
 void audio_player::update_progress_ui()

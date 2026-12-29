@@ -5,6 +5,7 @@
 #include <memory>
 #include <QObject>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QAudioFormat>
 #include <SDL_audio.h>
 #include <boost/lockfree/spsc_queue.hpp>
@@ -37,7 +38,7 @@ class audio_player : public QObject
     void enqueue_packet(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void handle_seek(qint64 session_id, qint64 actual_seek_ms);
     void pause_feeding(qint64 session_id) const;
-    void resume_feeding(qint64 session_id) const;
+    void resume_feeding(qint64 session_id);
     void set_volume(int volume_percent);
     void set_normalization_gain(float factor);
 
@@ -45,7 +46,7 @@ class audio_player : public QObject
     void fill_audio_buffer(Uint8* stream, int len);
     static void audio_callback(void* userdata, Uint8* stream, int len);
     void clear_queue();
-    void schedule_drain_check() const;
+    void schedule_drain_check();
 
    private slots:
     void update_progress_ui();
@@ -69,6 +70,7 @@ class audio_player : public QObject
     std::atomic<qint64> bytes_processed_by_device_{0};
 
     QTimer* progress_timer_ = nullptr;
+    QElapsedTimer fast_drain_checks_;
 
     qint64 buffer_low_water_mark_ = 0;
     qint64 buffer_high_water_mark_ = 0;
