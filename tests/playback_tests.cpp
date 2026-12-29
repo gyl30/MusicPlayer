@@ -4883,6 +4883,38 @@ private slots:
         QCOMPARE(finished.count(), 1);
     }
 
+    void pause_before_completion_delivery()
+    {
+        for (const bool seek_back : {false, true})
+        {
+            playback_controller controller;
+            QSignalSpy progress(&controller, &playback_controller::progress_updated);
+            QSignalSpy finished(&controller, &playback_controller::playback_finished);
+            QSignalSpy sought(&controller, &playback_controller::seek_finished);
+            controller.play_file(tone_, 11500);
+            QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
+
+            // 阻塞 UI 事件循环，等播放器线程发出完成通知后先处理暂停。
+            QThread::msleep(850);
+            controller.pause_resume();
+            QTest::qWait(100);
+            QCOMPARE(finished.count(), 0);
+            QVERIFY(controller.is_media_loaded());
+
+            if (seek_back)
+            {
+                controller.seek(11400);
+                QTRY_COMPARE_WITH_TIMEOUT(sought.count(), 1, 1000);
+                QVERIFY(sought.first().first().toBool());
+                progress.clear();
+            }
+            controller.pause_resume();
+            if (seek_back) QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
+            QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1500);
+            QVERIFY(!controller.is_media_loaded());
+        }
+    }
+
     void callback_ownership()
     {
         audio_player player;
