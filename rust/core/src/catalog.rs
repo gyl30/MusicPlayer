@@ -126,7 +126,7 @@ impl Catalog {
         } else {
             None
         };
-        let mut filter = |list, tracks: &[Arc<Track>]| {
+        let mut filter = |list, tracks: &TrackList| {
             self.search
                 .entry(list)
                 .or_insert_with(|| SearchIndex::new(tracks))
@@ -241,17 +241,29 @@ impl SearchIndex {
         Self { text, ends }
     }
 
-    fn select(&self, tracks: &[Arc<Track>], query: &str) -> TrackList {
+    fn select(&self, tracks: &TrackList, query: &str) -> TrackList {
         debug_assert!(!query.is_empty());
         let finder = memchr::memmem::Finder::new(query.as_bytes());
         let mut offset = 0;
-        let mut result = Vec::new();
+        let mut next = 0;
+        let mut result = None;
         while let Some(at) = finder.find(&self.text[offset..]) {
-            let row = self.ends.partition_point(|&end| end <= offset + at);
-            result.push(tracks[row].clone());
-            offset = self.ends[row];
+            let hit = offset + at;
+            if hit >= self.ends[next] {
+                result.get_or_insert_with(|| tracks[..next].to_vec());
+                next += self.ends[next..].partition_point(|&end| end <= hit);
+            }
+            if let Some(rows) = &mut result {
+                rows.push(tracks[next].clone());
+            }
+            offset = self.ends[next];
+            next += 1;
         }
-        result.into()
+        match result {
+            Some(rows) => rows.into(),
+            None if next == tracks.len() => tracks.clone(),
+            None => tracks[..next].into(),
+        }
     }
 }
 
@@ -393,7 +405,7 @@ mod properties {
             fields in prop::collection::vec(("[aA中文ΣσςİiIßẞ0-9\\x00]{0,8}", "[aA中文0-9]{0,8}"), 0..32),
             needle in "[aA中文ΣσςİiIßẞ0-9\\x00]{1,3}"
         ) {
-            let songs: Vec<_> = fields.into_iter().enumerate().map(|(id, (title, artist))| Track {
+            let songs: TrackList = fields.into_iter().enumerate().map(|(id, (title, artist))| Track {
                 id: id as i64, title, artist, path: format!("dir/{id}.wav"), ..Default::default()
             }).map(Arc::new).collect();
             let q = search_key(&needle);
