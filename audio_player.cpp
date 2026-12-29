@@ -165,7 +165,7 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
     playback_drained_ = false;
     underrun_count_ = 0;
     reported_underruns_ = 0;
-    callback_had_data_ = false;
+    previous_buffer_full_ = false;
     is_playing_ = true;
 
     qint64 bytes_per_second = static_cast<qint64>(audio_spec_.freq) * audio_spec_.channels * static_cast<qint64>(sizeof(qint16));
@@ -259,7 +259,7 @@ void audio_player::handle_seek(qint64 session_id, qint64 actual_seek_ms)
     bytes_processed_by_device_ = 0;
     decoder_finished_ = false;
     playback_drained_ = false;
-    callback_had_data_ = false;
+    previous_buffer_full_ = false;
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
     SDL_UnlockAudioDevice(device_id_);
 
@@ -334,11 +334,11 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 
     // 起播和跳转后队列本来为空，只有播过数据之后取空才算欠载。
     const bool starved = bytes_to_fill > 0 && !decoder_finished_.load(std::memory_order_acquire);
-    if (starved && callback_had_data_)
+    if (starved && (previous_buffer_full_ || bytes_to_fill < len))
     {
         underrun_count_.fetch_add(1, std::memory_order_relaxed);
     }
-    callback_had_data_ = bytes_to_fill < len;
+    previous_buffer_full_ = bytes_to_fill == 0;
 
     bool queue_empty = (packet_queue_.read_available() == 0) && (!current_packet_);
 

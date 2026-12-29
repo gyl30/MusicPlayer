@@ -80,7 +80,7 @@ class audio_player : public QObject
     // 欠载只在回调线程计数，由播放器线程写日志，避免在音频回调里做 IO。
     std::atomic<int> underrun_count_{0};
     int reported_underruns_ = 0;
-    bool callback_had_data_ = false;
+    bool previous_buffer_full_ = false;
 };
 
 #endif

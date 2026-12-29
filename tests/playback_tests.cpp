@@ -4717,11 +4717,19 @@ private slots:
         // 起播时队列本来就是空的，不算欠载。
         QTest::qWait(300);
         QVERIFY2(!QString::fromStdString(output.str()).contains("播放缓冲欠载"), output.str().c_str());
-        auto packet = std::make_shared<audio_packet>();
-        packet->ms = 0;
-        packet->data.resize(44100 * 2 / 5);
-        player.enqueue_packet(1, packet);
-        QTRY_VERIFY2_WITH_TIMEOUT(QString::fromStdString(output.str()).contains("播放缓冲欠载 session 1 count 1 position_ms"), output.str().c_str(), 3000);
+        const auto underruns = [&] { return QString::fromStdString(output.str()).count("播放缓冲欠载 session 1 count "); };
+        for (int count = 1; count <= 2; ++count)
+        {
+            auto packet = std::make_shared<audio_packet>();
+            packet->ms = (count - 1) * 200;
+            packet->data.resize(44100 * 2 / 5);
+            player.enqueue_packet(1, packet);
+            QTRY_COMPARE_WITH_TIMEOUT(underruns(), count, 3000);
+            QTest::qWait(150);
+            QCOMPARE(underruns(), count);
+            const auto expected = QString("播放缓冲欠载 session 1 count %1 position_ms").arg(count);
+            QVERIFY2(QString::fromStdString(output.str()).contains(expected), output.str().c_str());
+        }
         player.stop_playback();
     }
 
