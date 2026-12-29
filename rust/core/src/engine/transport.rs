@@ -34,9 +34,6 @@ impl Engine {
         } else {
             None
         };
-        if promoted.is_none() {
-            audio.stop();
-        }
         self.retry = crossbeam_channel::never();
         self.state.playback = Playback::Stopped;
         self.state.position_ms = 0;
@@ -44,10 +41,14 @@ impl Engine {
         self.seeking = false;
         self.state.current = Some(track.clone());
         self.state.duration_ms = track.duration_ms;
-        self.update_gain(audio);
+        self.preload = Preload::Refresh;
+        let gain = self.track_gain(&track);
         let started = match promoted {
-            Some(duration) => Ok(duration),
-            None => audio.start(path, self.state.volume, ms, paused),
+            Some(duration) => {
+                audio.set_gain(gain, self.state.volume);
+                Ok(duration)
+            }
+            None => audio.start(&track, self.state.volume, ms, paused, gain),
         };
         self.load_artwork();
         let duration = match started {

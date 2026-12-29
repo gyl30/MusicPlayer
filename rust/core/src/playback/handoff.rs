@@ -1,8 +1,11 @@
 #[cfg(test)]
 mod formats;
 
-use super::source::{Control, Format, Sound, decode};
-use crate::{TrackId, analysis::Stamp};
+use super::{
+    Prepared,
+    source::{Control, Format, Sound, decode},
+};
+use crate::TrackId;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::{
     iter,
@@ -52,15 +55,45 @@ enum Stage {
     Started(Option<u64>),
 }
 
+#[derive(PartialEq, Eq)]
+struct FileVersion {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl FileVersion {
+    fn get(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let file = path.metadata().ok()?;
+        if !file.is_file() {
+            return None;
+        }
+        Some(Self {
+            size: file.len(),
+            modified: file.modified().ok()?,
+            #[cfg(unix)]
+            identity: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
+        })
+    }
+}
+
 struct Next {
     id: TrackId,
-    stamp: Stamp,
+    stamp: FileVersion,
     path: PathBuf,
     control: Arc<Mutex<Control>>,
     stage: Stage,
 }
 
 impl Next {
+    fn matches(&self, id: TrackId, path: &Path, stamp: &FileVersion) -> bool {
+        self.id == id && self.path == path && &self.stamp == stamp
+    }
+
     fn take(&mut self) -> Option<Sound> {
         let Stage::Loading(ready) = &self.stage else {
             return None;
@@ -104,16 +137,14 @@ impl Handoff {
     }
 
     pub fn prepare(&self, loader: &Loader, format: Format, id: TrackId, path: &Path, gain: f32) {
-        let Some(stamp) = Stamp::get(path) else {
+        let Some(stamp) = FileVersion::get(path) else {
             loader.cancel();
             self.cancel();
             return;
         };
         let mut slot = self.slot.lock().unwrap();
         if let Some(next) = slot.as_ref()
-            && next.id == id
-            && next.path == path
-            && next.stamp == stamp
+            && next.matches(id, path, &stamp)
         {
             next.control.lock().unwrap().gain = gain;
             return;
@@ -140,16 +171,31 @@ impl Handoff {
         self.slot.lock().unwrap().take();
     }
 
+    pub fn take_prepared(&self, id: TrackId, path: &Path) -> Option<Prepared> {
+        let next = self.slot.lock().unwrap().take()?;
+        let Stage::Loading(ready) = &next.stage else {
+            return None;
+        };
+        let source = ready.try_recv().ok()?;
+        if !next.matches(id, path, &FileVersion::get(path)?) {
+            return None;
+        }
+        Some(Prepared {
+            source,
+            control: next.control,
+        })
+    }
+
     pub fn promote(
         &self,
         id: TrackId,
         path: &Path,
         control: &mut Arc<Mutex<Control>>,
     ) -> Option<Option<u64>> {
-        let stamp = Stamp::get(path)?;
+        let stamp = FileVersion::get(path)?;
         let mut slot = self.slot.lock().unwrap();
         let next = slot.as_ref()?;
-        if next.id != id || next.path != path || next.stamp != stamp {
+        if !next.matches(id, path, &stamp) {
             return None;
         }
         let Stage::Started(duration) = next.stage else {
@@ -225,6 +271,56 @@ mod tests {
     }
 
     #[test]
+    fn manual_switch_keeps_the_first_frame_and_detaches_from_the_old_stream() {
+        let loader = loader();
+        let handoff = Arc::new(Handoff::default());
+        let old = handoff.chain(input(2, 16000, vec![0.25; 20]));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        handoff.prepare(&loader, format(), 2, path, 1.);
+        let req = loader.pending.try_recv().unwrap();
+        let samples = [vec![0.75, -0.75], vec![0.5; 3200]].concat();
+        let source = format()
+            .render(input(2, 16000, samples.clone()), req.control, 0)
+            .unwrap();
+        req.result.send(source).unwrap();
+        let ready = handoff.take_prepared(2, path).unwrap();
+        ready.control.lock().unwrap().gain = 0.5;
+        assert!(ready.source.eq(samples.iter().map(|s| s * 0.5)));
+        assert!(old.eq([0.25; 20]));
+        assert!(handoff.take_prepared(2, path).is_none());
+    }
+
+    #[test]
+    fn manual_switch_rejects_missing_mismatched_and_replaced_audio() {
+        let loader = loader();
+        let handoff = Handoff::default();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        let other = tempfile::NamedTempFile::new().unwrap();
+        let prepare = || {
+            handoff.prepare(&loader, format(), 2, path, 1.);
+            let req = loader.pending.try_recv().unwrap();
+            req.result.send(input(2, 16000, vec![0.75; 40])).unwrap();
+        };
+        handoff.prepare(&loader, format(), 2, path, 1.);
+        assert!(handoff.take_prepared(2, path).is_none());
+        prepare();
+        assert!(handoff.take_prepared(1, path).is_none());
+        prepare();
+        assert!(handoff.take_prepared(2, other.path()).is_none());
+        prepare();
+        file.as_file().set_len(2).unwrap();
+        assert!(handoff.take_prepared(2, path).is_none());
+        prepare();
+        let handoff = Arc::new(handoff);
+        let mut old = handoff.chain(input(2, 16000, vec![0.25; 20]));
+        assert_eq!(old.nth(20), Some(0.75));
+        assert!(handoff.take_prepared(2, path).is_none());
+        assert!(old.eq([0.75; 39]));
+    }
+
+    #[test]
     fn stale_and_unfinished_preloads_never_play() {
         let loader = loader();
         let handoff = Arc::new(Handoff::default());
@@ -247,6 +343,24 @@ mod tests {
         handoff.ended.try_recv().unwrap();
         assert_eq!(handoff.promote(2, path, &mut control), None);
         assert!(handoff.ended.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manual_switch_rejects_a_replacement_with_the_same_size_and_mtime() {
+        let loader = loader();
+        let handoff = Handoff::default();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        handoff.prepare(&loader, format(), 2, path, 1.);
+        let req = loader.pending.try_recv().unwrap();
+        req.result.send(input(2, 16000, vec![0.75; 40])).unwrap();
+        let other = tempfile::NamedTempFile::new().unwrap();
+        other.as_file().set_modified(modified).unwrap();
+        other.persist(path).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert!(handoff.take_prepared(2, path).is_none());
     }
 
     #[test]

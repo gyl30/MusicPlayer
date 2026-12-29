@@ -1,7 +1,7 @@
 mod fade;
 mod handoff;
 mod source;
-use crate::{Playback, Snapshot, TrackId};
+use crate::{Playback, Snapshot, Track, TrackId};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, bounded};
 use handoff::{Handoff, Loader};
@@ -9,7 +9,7 @@ use rodio::{
     CpalError, CpalErrorKind, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
     cpal::{self, traits::HostTrait},
 };
-use source::{Control, Format, Position, decode};
+use source::{Control, Format, Position, Sound, decode};
 use std::{
     path::Path,
     sync::{Arc, Mutex, atomic::Ordering::Relaxed},
@@ -72,6 +72,13 @@ impl DeviceErrors {
 }
 
 impl Device {
+    fn format(&self) -> Format {
+        Format {
+            channels: self.stream.config().channel_count(),
+            rate: self.stream.config().sample_rate(),
+        }
+    }
+
     fn open() -> Result<Self> {
         let connect = |builder: DeviceSinkBuilder| {
             let (errors, report) = DeviceErrors::channel();
@@ -104,6 +111,11 @@ impl Device {
     }
 }
 
+struct Prepared {
+    source: Sound,
+    control: Arc<Mutex<Control>>,
+}
+
 struct TrackOutput {
     level: Arc<fade::Level>,
     control: Arc<Mutex<Control>>,
@@ -113,7 +125,6 @@ struct TrackOutput {
 
 #[derive(Default)]
 pub struct Output {
-    gain: Option<f32>,
     sink: Option<TrackOutput>,
     device: Option<Device>,
     loader: Option<Loader>,
@@ -122,31 +133,44 @@ pub struct Output {
 impl Output {
     pub fn start(
         &mut self,
-        path: &Path,
+        track: &Track,
         volume: u8,
         position: u64,
         paused: bool,
+        gain: f32,
     ) -> Result<Option<u64>> {
-        let decoder = decode(path)?;
-        let duration = decoder.total_duration().map(|d| d.as_millis() as u64);
-        if self.device.is_none() {
-            self.device = Some(Device::open()?);
-        }
-        let stream = &self.device.as_ref().unwrap().stream;
-        let format = Format {
-            channels: stream.config().channel_count(),
-            rate: stream.config().sample_rate(),
+        let path = Path::new(&track.path);
+        let prepared = match &self.sink {
+            Some(sink) if position == 0 => sink.handoff.take_prepared(track.id, path),
+            _ => None,
         };
-        let control = Control::new(position, self.gain.unwrap_or(1.));
-        let source = format.render(decoder, control.clone(), position)?;
+        self.stop();
+        let Prepared { source, control } = if let Some(ready) = prepared {
+            ready.control.lock().unwrap().gain = gain;
+            ready
+        } else {
+            let decoder = decode(path)?;
+            if self.device.is_none() {
+                self.device = Some(Device::open()?);
+            }
+            let format = self.device.as_ref().unwrap().format();
+            let control = Control::new(position, gain);
+            let source = format.render(decoder, control.clone(), position)?;
+            Prepared { source, control }
+        };
+        let device = self.device.as_ref().unwrap();
+        let duration = source.total_duration().map(|d| d.as_millis() as u64);
         let level = fade::Level::new(volume, paused);
         let handoff = Arc::new(Handoff::default());
-        stream.mixer().add(level.apply(handoff.chain(source)));
+        device
+            .stream
+            .mixer()
+            .add(level.apply(handoff.chain(source)));
         self.sink = Some(TrackOutput {
             level,
             control,
             handoff,
-            format,
+            format: device.format(),
         });
         Ok(duration)
     }
@@ -181,7 +205,7 @@ impl Output {
         sink.handoff.promote(id, path, &mut sink.control)
     }
 
-    pub fn stop(&mut self) {
+    fn stop(&mut self) {
         self.cancel_preload();
         if let Some(sink) = self.sink.take() {
             sink.level.retired.store(true, Relaxed);
@@ -199,8 +223,7 @@ impl Output {
         }
     }
 
-    pub fn set_gain(&mut self, gain: f32, volume: u8) {
-        self.gain = Some(gain);
+    pub fn set_gain(&self, gain: f32, volume: u8) {
         if let Some(sink) = &self.sink {
             sink.control.lock().unwrap().gain = gain;
         }
