@@ -114,3 +114,46 @@ fn library_search() {
         warmed[warmed.len() / 2].as_micros()
     );
 }
+
+#[test]
+#[ignore = "手动运行 release 响应基准"]
+fn playlist_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Player::open(dir.path(), "bench").unwrap());
+    let db = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../../tests/playlist_edit.sql"))
+        .unwrap();
+    let player = Player::open(dir.path(), "bench").unwrap();
+    measure(&player, Command::RefreshFolders, |s| {
+        s.status.starts_with("已刷新音乐库")
+    });
+    let mut removed = Vec::new();
+    let mut restored = Vec::new();
+    for i in 0..=11 {
+        let id = i * 50 + 1;
+        let remove = measure(&player, Command::Remove(Some(1), vec![id]), |s| {
+            s.tracks.len() == 999
+        });
+        let s = player.snapshot();
+        assert_eq!(s.tree.len(), 40);
+        assert!(s.tracks.iter().all(|t| t.id != id));
+        assert_eq!(s.tree[10].tracks[id as usize - 1].id, id);
+        drop(s);
+        let undo = measure(&player, Command::UndoRemove, |s| s.tracks.len() == 1000);
+        assert!(
+            player
+                .snapshot()
+                .tracks
+                .iter()
+                .enumerate()
+                .all(|(i, t)| t.id == i as i64 + 1)
+        );
+        if i > 0 {
+            removed.push(remove.as_micros());
+            restored.push(undo.as_micros());
+        }
+    }
+    removed.sort_unstable();
+    restored.sort_unstable();
+    println!("移除和撤销中位微秒 {} {}", removed[5], restored[5]);
+}
