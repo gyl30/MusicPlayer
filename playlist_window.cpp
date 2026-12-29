@@ -279,7 +279,7 @@ static QTreeWidgetItem* find_song_child_by_path(QTreeWidgetItem* playlist_item, 
 }
 
 constexpr qint64 kPlaybackStateSaveIntervalMs = 10000;
-constexpr qint64 kPreloadLeadMs = 3000;
+constexpr qint64 kPreloadAfterMs = 80;
 constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
 // 再矮时播放区会被压缩，歌名和进度条重叠。
@@ -927,6 +927,11 @@ void playlist_window::setup_connections()
 
     connect(playlist_manager_, &playlist_manager::library_changed, this, [this]
     {
+        if (!library_queue_.isEmpty())
+        {
+            controller_->prepare_next({});
+            preload_requested_ = false;
+        }
         // 与歌单中恢复的歌曲一致：没有正在进行的播放可以保留。
         if (restored_library_song_ && !library_view_->song_paths().contains(current_playing_file_path_)) on_stop_requested();
     });
@@ -1000,11 +1005,10 @@ void playlist_window::setup_connections()
                 }
                 current_progress_ms_ = current_ms;
                 current_duration_ms_ = qMax<qint64>(0, total_ms);
-                const bool near_end = total_ms > 0 && current_ms >= total_ms - kPreloadLeadMs;
-                if (near_end != preload_requested_)
+                if (!preload_requested_ && total_ms > 0 && (current_ms >= kPreloadAfterMs || total_ms < 1000))
                 {
-                    preload_requested_ = near_end;
-                    controller_->prepare_next(near_end ? next_track_path() : QString());
+                    preload_requested_ = true;
+                    controller_->prepare_next(next_track_path());
                 }
                 if (qAbs(current_ms - last_saved_progress_ms_) >= kPlaybackStateSaveIntervalMs)
                 {

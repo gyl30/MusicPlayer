@@ -6,7 +6,6 @@
 
 constexpr int kProgressUpdateIntervalMs = 50;
 constexpr int kDrainCheckIntervalMs = 3;
-constexpr int kConfirmLeadMs = 80;
 constexpr int kFastDrainWindowMs = 2 * kProgressUpdateIntervalMs;
 constexpr int kPacketEnqueueRetryDelayMs = 2;
 constexpr int kPacketEnqueueMaxWaitMs = 2000;
@@ -102,7 +101,7 @@ void audio_player::set_volume(int volume_percent)
 
 void audio_player::on_playback_completed_internal()
 {
-    if (!is_playing_.load() || session_id_ == 0)
+    if (!is_playing())
     {
         return;
     }
@@ -187,13 +186,14 @@ void audio_player::set_continuation(qint64 session, const QAudioFormat& format, 
 
 void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
 {
+    if (session_id <= retired_through_.load()) return;
     const bool continuing = first && first == continuation_;
     const bool reuse = compatible(format) && (continuing || SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED);
     if (!reuse) stop_playback();
+    if (continuing) SDL_LockAudioDevice(device_id_);
     session_id_ = session_id;
     if (!reuse && !open_device(format)) return;
 
-    if (continuing) SDL_LockAudioDevice(device_id_);
     clear_queue();
 
     playback_start_offset_ms_ = 0;
@@ -203,14 +203,12 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
     underrun_count_ = 0;
     reported_underruns_ = 0;
     previous_buffer_full_ = false;
-    is_playing_ = true;
 
     const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     buffer_low_water_mark_ = bytes_per_second * kBufferLowWatermarkSeconds;
     buffer_high_water_mark_ = bytes_per_second * kBufferHighWatermarkSeconds;
 
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
-    LOG_DEBUG("缓冲区水位线 low_bytes {} high_bytes {}", buffer_low_water_mark_, buffer_high_water_mark_);
 
     if (first && first->bytes_played < first->data.size())
     {
@@ -219,6 +217,7 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
         low_water_mark_triggered_ = false;
     }
     if (continuing) SDL_UnlockAudioDevice(device_id_);
+    if (!is_playing()) return;
     progress_timer_->start(kProgressUpdateIntervalMs);
     SDL_PauseAudioDevice(device_id_, 0);
 
@@ -228,7 +227,6 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
 void audio_player::retire_stream()
 {
     progress_timer_->stop();
-    is_playing_ = false;
     if (device_id_ != 0) SDL_PauseAudioDevice(device_id_, 1);
     session_id_ = 0;
     clear_queue();
@@ -236,12 +234,11 @@ void audio_player::retire_stream()
 
 void audio_player::stop_playback()
 {
-    if (!is_playing_.load() && device_id_ == 0)
+    if (session_id_ == 0 && device_id_ == 0)
     {
         return;
     }
     LOG_DEBUG("播放器停止 session {}", session_id_);
-    is_playing_ = false;
 
     progress_timer_->stop();
 
@@ -251,6 +248,7 @@ void audio_player::stop_playback()
         device_id_ = 0;
         LOG_DEBUG("音频设备已关闭 session {}", session_id_);
     }
+    session_id_ = 0;
     clear_queue();
 }
 
@@ -272,7 +270,7 @@ void audio_player::enqueue_packet(qint64 session_id, const std::shared_ptr<audio
 
     bool queued = false;
     int waited_ms = 0;
-    while (session_id == session_id_ && is_playing_.load(std::memory_order_acquire) && waited_ms <= kPacketEnqueueMaxWaitMs)
+    while (session_id == session_id_ && is_playing() && waited_ms <= kPacketEnqueueMaxWaitMs)
     {
         if (packet_queue_.push(packet))
         {
@@ -340,7 +338,7 @@ void audio_player::pause_feeding(qint64 session_id)
 
 void audio_player::resume_feeding(qint64 session_id)
 {
-    if (session_id != session_id_ || device_id_ == 0 || !is_playing_)
+    if (session_id != session_id_ || device_id_ == 0 || !is_playing())
     {
         return;
     }
@@ -355,7 +353,7 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 {
     SDL_memset(stream, 0, static_cast<size_t>(len));
 
-    if (!is_playing_)
+    if (!is_playing())
     {
         return;
     }
@@ -430,7 +428,8 @@ void audio_player::schedule_drain_check()
     const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     if (bytes_per_second == 0) return;
     const auto remaining_ms = approx_buffered_bytes_.load(std::memory_order_relaxed) * 1000 / bytes_per_second;
-    if (!continuation_requested_ && remaining_ms <= kConfirmLeadMs)
+    const auto period_ms = audio_spec_.size * 1000LL / bytes_per_second;
+    if (!continuation_requested_ && remaining_ms <= kProgressUpdateIntervalMs + 3 * period_ms)
     {
         continuation_requested_ = true;
         emit approaching_end(session_id_);
@@ -444,7 +443,7 @@ void audio_player::schedule_drain_check()
 
 void audio_player::update_progress_ui()
 {
-    if (!is_playing_ || device_id_ == 0)
+    if (!is_playing() || device_id_ == 0)
     {
         return;
     }

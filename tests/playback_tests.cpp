@@ -5103,6 +5103,41 @@ private slots:
         QCOMPARE(current, 21600);
     }
 
+    void revoke_library_continuation()
+    {
+        const auto restore_audio = use_disk_audio();
+        const auto pcm = temp_.filePath("library-change.raw");
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
+        QStringList paths;
+        for (int i = 0; i < 3; ++i)
+        {
+            paths.append(temp_.filePath(QString("queue-%1.wav").arg(i)));
+            const auto input = QString("aevalsrc=%1:s=22050:d=0.9").arg(i == 1 ? "-0.25" : "0.125");
+            encode({"-f", "lavfi", "-i", input, paths.last()});
+        }
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* controller = window.findChild<playback_controller*>();
+        auto* library = window.findChild<music_library_view*>("musicLibraryView");
+        window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
+        QVERIFY(manager->add_songs_to_library(paths));
+        bool removed = false;
+        connect(controller, &playback_controller::approaching_end, &window, [&]
+        {
+            if (!removed) removed = manager->delete_songs_from_library({paths.at(1)});
+        });
+        QSignalSpy started(controller, &playback_controller::playback_started);
+        emit library->play_requested(paths.first());
+        QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 2500);
+        QVERIFY(removed);
+        QCOMPARE(started.last().first().toString(), paths.last());
+        QTRY_VERIFY_WITH_TIMEOUT(!controller->is_media_loaded(), 2000);
+        const auto data = read_file(pcm);
+        QVERIFY(!data.isEmpty());
+        for (qsizetype i = 0; i + 1 < data.size(); i += 2)
+            QVERIFY(qFromLittleEndian<qint16>(data.constData() + i) >= 0);
+    }
+
     void changed_prepared_song()
     {
         const auto first = temp_.filePath("start.wav");
@@ -5185,6 +5220,11 @@ private slots:
         format.setChannelCount(1);
         const auto path = [&](int i) { return temp_.filePath(QString("device-%1.raw").arg(i)); };
         const auto samples = [](int i) { return QByteArray(1026, static_cast<char>(i)); };
+        player.request_stop(1);
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(path(0)));
+        format.setSampleRate(44100);
+        player.start_prepared(1, format, std::make_shared<audio_packet>());
+        QVERIFY(!QFile::exists(path(0)));
         for (int i = 1; i <= 4; ++i)
         {
             qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(path(i)));
@@ -5193,10 +5233,10 @@ private slots:
             const auto data = samples(i).repeated(format.channelCount());
             auto packet = std::make_shared<audio_packet>();
             packet->data.assign(data.begin(), data.end());
-            player.start_prepared(i, format, packet);
-            player.enqueue_packet(i, nullptr);
+            player.start_prepared(i + 1, format, packet);
+            player.enqueue_packet(i + 1, nullptr);
             QTRY_COMPARE_WITH_TIMEOUT(finished.count(), i, 1500);
-            QCOMPARE(finished.last().first().toLongLong(), i);
+            QCOMPARE(finished.last().first().toLongLong(), i + 1);
         }
         player.stop_playback();
 

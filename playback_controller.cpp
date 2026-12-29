@@ -195,7 +195,7 @@ void playback_controller::play_file(const QString& file_path, qint64 start_posit
     const bool prepared = start_position_ms == 0 && player_ && next_ && next_->first && next_->matches(file_info);
     if (player_ && (is_media_loaded_ || !prepared))
     {
-        player_->request_stop();
+        player_->request_stop(current_session_id_);
         QMetaObject::invokeMethod(player_, &audio_player::retire_stream, Qt::QueuedConnection);
     }
     if (!prepared) cancel_preparation();
@@ -241,7 +241,7 @@ void playback_controller::stop()
     LOG_INFO("停止播放 session {}", current_session_id_);
     if (player_ != nullptr)
     {
-        player_->request_stop();
+        player_->request_stop(current_session_id_);
     }
     QMetaObject::invokeMethod(decoder_, "shutdown", Qt::BlockingQueuedConnection);
 

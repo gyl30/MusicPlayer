@@ -25,7 +25,7 @@ class audio_player : public QObject
     void set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization);
 
     // 取消可能正在等待空位的入队，允许控制线程随后等待解码线程退出。
-    void request_stop() { is_playing_.store(false); }
+    void request_stop(qint64 session) { retired_through_.store(session); }
 
    signals:
     void progress_update(qint64 session_id, qint64 current_ms);
@@ -49,6 +49,7 @@ class audio_player : public QObject
     void set_normalization_gain(float factor);
 
    private:
+    bool is_playing() const { return session_id_ > retired_through_.load(); }
     bool compatible(const QAudioFormat& format) const;
     bool open_device(const QAudioFormat& format);
     void fill_audio_buffer(Uint8* stream, int len);
@@ -75,7 +76,7 @@ class audio_player : public QObject
     std::atomic<int64_t> approx_buffered_bytes_{0};
 
     qint64 session_id_ = 0;
-    std::atomic<bool> is_playing_{false};
+    std::atomic<qint64> retired_through_{0};
     std::atomic<bool> decoder_finished_{false};
     std::atomic<bool> playback_drained_{false};
     qint64 playback_start_offset_ms_ = 0;
