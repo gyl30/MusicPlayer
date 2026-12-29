@@ -4,7 +4,7 @@ mod folders;
 mod removal;
 pub(crate) use cleanup::CleanupPlan;
 
-use crate::{Grouping, Playlist, PlaylistId, Track, TrackId, Transfer};
+use crate::{Grouping, Playlist, PlaylistId, Track, TrackId, TrackList, Transfer};
 use anyhow::{Context, Result, ensure};
 use icu_collator::{
     Collator,
@@ -12,9 +12,16 @@ use icu_collator::{
 };
 use icu_locale_core::locale;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 pub(crate) struct Library(Connection);
+
+pub(crate) type SharedTracks = HashMap<TrackId, Option<Arc<Track>>>;
 
 const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(position),-1)+1
     FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING";
@@ -189,22 +196,55 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn playlist_rows<T>(
+        &self,
+        id: PlaylistId,
+        read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT t.* FROM entries e JOIN tracks t ON t.id=e.track
+             WHERE e.list=? ORDER BY e.position",
+        )?;
+        Ok(stmt
+            .query_map([id], read)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn shared_tracks(&self) -> Result<SharedTracks> {
+        let mut stmt = self
+            .0
+            .prepare_cached("SELECT track FROM entries GROUP BY track HAVING COUNT(*) > 1")?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, None)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn playlist_tracks(&self, id: PlaylistId, shared: &mut SharedTracks) -> Result<TrackList> {
+        let tracks = self.playlist_rows(id, |row| {
+            if !shared.is_empty()
+                && let Some(slot) = shared.get_mut(&row.get::<_, TrackId>(0)?)
+            {
+                if let Some(song) = slot {
+                    return Ok(song.clone());
+                }
+                let song = Arc::new(track(row)?);
+                *slot = Some(song.clone());
+                return Ok(song);
+            }
+            track(row).map(Arc::new)
+        })?;
+        Ok(tracks.into())
+    }
+
     pub fn tracks(&self, list: Option<PlaylistId>, grouping: Grouping) -> Result<Vec<Track>> {
-        let mut rows: Vec<Track> = if let Some(id) = list {
-            let mut stmt = self.0.prepare(
-                "SELECT t.* FROM entries e JOIN tracks t ON t.id=e.track
-                 WHERE e.list=? ORDER BY e.position",
-            )?;
-            stmt.query_map([id], track)?
-                .collect::<rusqlite::Result<_>>()?
-        } else {
-            let mut stmt = self.0.prepare("SELECT * FROM tracks ORDER BY id")?;
-            stmt.query_map([], track)?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        if list.is_none() {
-            sort_tracks(&mut rows, grouping);
+        if let Some(id) = list {
+            return self.playlist_rows(id, track);
         }
+        let mut stmt = self.0.prepare("SELECT * FROM tracks ORDER BY id")?;
+        let mut rows = stmt
+            .query_map([], track)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        sort_tracks(&mut rows, grouping);
         Ok(rows)
     }
 

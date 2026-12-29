@@ -1,5 +1,6 @@
 use crate::{
-    Branch, Grouping, Playlist, PlaylistId, Snapshot, Track, TrackId, TrackList, library::Library,
+    Branch, Grouping, Playlist, PlaylistId, Snapshot, Track, TrackId, TrackList,
+    library::{Library, SharedTracks},
 };
 use anyhow::{Context, Result};
 use std::{collections::HashMap, sync::Arc};
@@ -13,20 +14,30 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    fn branch(db: &Library, id: PlaylistId, name: &str) -> Result<Branch> {
-        let tracks = db.tracks(Some(id), Grouping::None)?;
+    fn branch(
+        db: &Library,
+        id: PlaylistId,
+        name: &str,
+        shared: &mut SharedTracks,
+    ) -> Result<Branch> {
+        let tracks = db.playlist_tracks(id, shared)?;
         Ok(Branch {
             id,
             name: name.into(),
             total: tracks.len(),
-            tracks: tracks.into_iter().map(Arc::new).collect(),
+            tracks,
         })
     }
 
     pub fn refresh(&mut self, db: &Library, lists: &[Playlist]) -> Result<()> {
+        let mut shared = if lists.len() > 1 {
+            db.shared_tracks()?
+        } else {
+            SharedTracks::new()
+        };
         let tree = lists
             .iter()
-            .map(|list| Self::branch(db, list.id, &list.name))
+            .map(|list| Self::branch(db, list.id, &list.name, &mut shared))
             .collect::<Result<_>>()?;
         self.lists = Arc::new(tree);
         self.library = None;
@@ -38,7 +49,7 @@ impl Catalog {
         let mut tree = self.lists.as_ref().clone();
         for branch in &mut tree {
             if changed.contains(&branch.id) {
-                *branch = Self::branch(db, branch.id, &branch.name)?;
+                *branch = Self::branch(db, branch.id, &branch.name, &mut SharedTracks::new())?;
             }
         }
         self.lists = Arc::new(tree);
@@ -271,6 +282,48 @@ impl SearchIndex {
 mod properties {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn refresh_keeps_playlist_order_and_reloads_shared_tags() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Library::open(dir.path())?;
+        let first = db.playlists()?[0].id;
+        let empty = db.create("空")?;
+        let second = db.create("倒序")?;
+        let lists = db.playlists()?;
+        let mut songs = ["甲", "乙"].map(|title| Track {
+            path: format!("{title}.wav"),
+            title: title.into(),
+            ..Default::default()
+        });
+        db.import(Some(first), &songs)?;
+        songs.reverse();
+        db.import(Some(second), &songs)?;
+
+        let mut catalog = Catalog::default();
+        let mut view = Snapshot::default();
+        for title in ["乙", "新标题"] {
+            songs[0].title = title.into();
+            db.import(None, &songs[..1])?;
+            catalog.refresh(&db, &lists)?;
+            for (id, expected) in [
+                (first, vec!["甲", title]),
+                (empty, vec![]),
+                (second, vec![title, "甲"]),
+            ] {
+                view.playlist = Some(id);
+                catalog.display(&db, &mut view)?;
+                assert_eq!(
+                    view.tracks
+                        .iter()
+                        .map(|t| t.title.as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn filtered_group_counts_include_hidden_songs() -> Result<()> {
