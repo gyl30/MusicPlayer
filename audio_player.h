@@ -19,6 +19,7 @@ class audio_player : public QObject
    public:
     explicit audio_player(QObject* parent = nullptr);
     ~audio_player() override;
+    void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
 
     // 取消可能正在等待空位的入队，允许控制线程随后等待解码线程退出。
     void request_stop() { is_playing_.store(false); }
@@ -43,6 +44,7 @@ class audio_player : public QObject
     void set_normalization_gain(float factor);
 
    private:
+    bool open_device(const QAudioFormat& format);
     void fill_audio_buffer(Uint8* stream, int len);
     static void audio_callback(void* userdata, Uint8* stream, int len);
     void clear_queue();

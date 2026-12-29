@@ -120,9 +120,11 @@ void audio_player::on_playback_completed_internal()
 
 void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
 {
-    stop_playback();
-    session_id_ = session_id;
+    start_prepared(session_id, format, {});
+}
 
+bool audio_player::open_device(const QAudioFormat& format)
+{
     SDL_AudioSpec desired_spec;
     SDL_zero(desired_spec);
     desired_spec.freq = format.sampleRate();
@@ -151,7 +153,7 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
                   desired_spec.channels,
                   SDL_GetError());
         emit playback_error(session_id_, QStringLiteral("打开音频设备失败"), QString::fromUtf8(SDL_GetError()));
-        return;
+        return false;
     }
     LOG_INFO("音频设备已打开 session {} driver {} device {} sample_rate {} channels {} format {:#x} buffer_bytes {}",
              session_id_,
@@ -161,6 +163,17 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
              audio_spec_.channels,
              audio_spec_.format,
              audio_spec_.size);
+    return true;
+}
+
+void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
+{
+    const bool reuse = first && device_id_ != 0 && playback_drained_ &&
+                       audio_spec_.freq == format.sampleRate() && audio_spec_.channels == format.channelCount() &&
+                       SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED;
+    if (!reuse) stop_playback();
+    session_id_ = session_id;
+    if (!reuse && !open_device(format)) return;
 
     clear_queue();
 
@@ -180,6 +193,7 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
     LOG_DEBUG("缓冲区水位线 low_bytes {} high_bytes {}", buffer_low_water_mark_, buffer_high_water_mark_);
 
+    if (first) enqueue_packet(session_id_, first);
     progress_timer_->start(kProgressUpdateIntervalMs);
     SDL_PauseAudioDevice(device_id_, 0);
 

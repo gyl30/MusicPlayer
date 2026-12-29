@@ -4969,6 +4969,49 @@ private slots:
         controller.stop();
     }
 
+    void prepared_audio_output()
+    {
+        const auto driver = qgetenv("SDL_AUDIODRIVER");
+        const auto output = qgetenv("SDL_DISKAUDIOFILE");
+        DEFER(driver.isNull() ? qunsetenv("SDL_AUDIODRIVER") : qputenv("SDL_AUDIODRIVER", driver);
+              output.isNull() ? qunsetenv("SDL_DISKAUDIOFILE") : qputenv("SDL_DISKAUDIOFILE", output));
+        qputenv("SDL_AUDIODRIVER", "disk");
+        audio_player player;
+        player.set_volume(100);
+        QSignalSpy finished(&player, &audio_player::playback_finished);
+        QAudioFormat format;
+        format.setSampleFormat(QAudioFormat::Int16);
+        format.setChannelCount(1);
+        const auto path = [&](int i) { return temp_.filePath(QString("device-%1.raw").arg(i)); };
+        const auto samples = [](int i) { return QByteArray(1026, static_cast<char>(i)); };
+        for (int i = 1; i <= 4; ++i)
+        {
+            qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(path(i)));
+            format.setSampleRate(i < 3 ? 44100 : 48000);
+            if (i == 4) format.setChannelCount(2);
+            const auto data = samples(i).repeated(format.channelCount());
+            auto packet = std::make_shared<audio_packet>();
+            packet->data.assign(data.begin(), data.end());
+            player.start_prepared(i, format, packet);
+            player.enqueue_packet(i, nullptr);
+            QTRY_COMPARE_WITH_TIMEOUT(finished.count(), i, 1500);
+            QCOMPARE(finished.last().first().toLongLong(), i);
+        }
+        player.stop_playback();
+
+        // SDL disk 在打开设备时确定输出文件。相同格式的第二段应紧跟在第一段所在的文件中。
+        QVERIFY(!QFile::exists(path(2)));
+        for (int i : {1, 3, 4})
+        {
+            QFile file(path(i));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QByteArray data = file.readAll();
+            data.replace(QByteArray(1, '\0'), QByteArray());
+            const auto expected = i == 1 ? samples(1) + samples(2) : samples(i).repeated(i == 4 ? 2 : 1);
+            QCOMPARE(data, expected);
+        }
+    }
+
     void low_volume_audible()
     {
         // disk 驱动把送往设备的采样原样写入文件，可直接检查用户听到的内容。
