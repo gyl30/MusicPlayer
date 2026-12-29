@@ -61,6 +61,7 @@ pub struct Engine {
     cleanup_id: u64,
     removal: Option<PendingRemoval>,
     catalog: catalog::Catalog,
+    covers: media::CoverCache,
     version: i64,
     ui: String,
     unmuted: u8,
@@ -129,6 +130,7 @@ impl Engine {
             cleanup_id: 0,
             removal: None,
             catalog: catalog::Catalog::default(),
+            covers: media::CoverCache::default(),
             ui,
             state,
             light_theme: match (saved.theme, saved.light_theme) {
@@ -463,9 +465,9 @@ impl Engine {
 
     fn load_artwork(&mut self) {
         if let Some(track) = &self.state.current {
-            let art = media::artwork(Path::new(&track.path));
+            let art = media::artwork(Path::new(&track.path), &mut self.covers);
             self.state.lyrics = Arc::new(art.lines);
-            self.state.cover = Some(Arc::new(art.cover));
+            self.state.cover = Some(art.cover);
             self.state.album_label = [track.album.as_str(), art.date.as_str()]
                 .into_iter()
                 .filter(|s| !s.is_empty())

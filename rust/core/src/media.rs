@@ -8,9 +8,11 @@ use lofty::{
     tag::{Accessor, ItemKey},
 };
 use std::{
+    collections::VecDeque,
     fs::File,
     io::{Cursor, Read},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "m4a", "ogg", "mp4", "webm", "aac"];
@@ -132,7 +134,39 @@ fn thumbnail(data: &[u8]) -> Option<Vec<u8>> {
     Some(bytes.into_inner())
 }
 
-fn folder_cover(path: &Path) -> Option<Vec<u8>> {
+#[derive(Default)]
+pub struct CoverCache {
+    last_image: Option<(Vec<u8>, Arc<Vec<u8>>)>,
+    generated: VecDeque<(PathBuf, Arc<Vec<u8>>)>,
+}
+
+impl CoverCache {
+    fn image(&mut self, bytes: &[u8]) -> Option<Arc<Vec<u8>>> {
+        if let Some((original, image)) = &self.last_image
+            && original == bytes
+        {
+            return Some(image.clone());
+        }
+        let image = Arc::new(thumbnail(bytes)?);
+        // 仅留一张常见大小的原图，按内容命中，同路径换图也能立即生效。
+        if bytes.len() <= 2 * 1024 * 1024 {
+            self.last_image = Some((bytes.to_vec(), image.clone()));
+        }
+        Some(image)
+    }
+
+    fn fallback(&mut self, path: &Path) -> Arc<Vec<u8>> {
+        if let Some((_, image)) = self.generated.iter().find(|(key, _)| key == path) {
+            return image.clone();
+        }
+        let image = Arc::new(crate::cover::generate(&path.to_string_lossy()));
+        self.generated.push_front((path.to_owned(), image.clone()));
+        self.generated.truncate(8);
+        image
+    }
+}
+
+fn folder_cover(path: &Path, cache: &mut CoverCache) -> Option<Arc<Vec<u8>>> {
     let mut files = path
         .parent()?
         .read_dir()
@@ -153,16 +187,16 @@ fn folder_cover(path: &Path) -> Option<Vec<u8>> {
     files.sort_unstable();
     files
         .into_iter()
-        .find_map(|(_, _, file)| read_small(&file, 16 * 1024 * 1024).and_then(|v| thumbnail(&v)))
+        .find_map(|(_, _, file)| read_small(&file, 16 * 1024 * 1024).and_then(|v| cache.image(&v)))
 }
 
 pub struct Artwork {
     pub lines: Vec<Line>,
-    pub cover: Vec<u8>,
+    pub cover: Arc<Vec<u8>>,
     pub date: String,
 }
 
-pub fn artwork(path: &Path) -> Artwork {
+pub fn artwork(path: &Path, cache: &mut CoverCache) -> Artwork {
     let mut date = String::new();
     let mut lines = external_lyrics(path);
     let mut cover = None;
@@ -171,7 +205,7 @@ pub fn artwork(path: &Path) -> Artwork {
         date = input
             .tag(c"date")
             .map_or_else(String::new, |s| display_text(&s));
-        cover = input.cover().and_then(thumbnail);
+        cover = input.cover().and_then(|data| cache.image(data));
         if lines.is_empty()
             && let Some(lyrics) = input.lyrics()
         {
@@ -195,15 +229,15 @@ pub fn artwork(path: &Path) -> Artwork {
                 }
             }
             if cover.is_none() {
-                cover = tag.pictures().first().and_then(|p| thumbnail(p.data()));
+                cover = tag.pictures().first().and_then(|p| cache.image(p.data()));
             }
         }
     }
     Artwork {
         lines,
         cover: cover
-            .or_else(|| folder_cover(path))
-            .unwrap_or_else(|| crate::cover::generate(&path.to_string_lossy())),
+            .or_else(|| folder_cover(path, cache))
+            .unwrap_or_else(|| cache.fallback(path)),
         date,
     }
 }
@@ -212,6 +246,40 @@ pub fn artwork(path: &Path) -> Artwork {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn artwork(path: &Path) -> Artwork {
+        super::artwork(path, &mut CoverCache::default())
+    }
+
+    #[test]
+    fn album_cover_reuse_keeps_lyrics_and_image_changes_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("1.wav");
+        let next = dir.path().join("2.wav");
+        let cover = dir.path().join("cover.png");
+        let mut cache = CoverCache::default();
+        let fallback = super::artwork(&first, &mut cache);
+        assert!(Arc::ptr_eq(
+            &fallback.cover,
+            &super::artwork(&first, &mut cache).cover
+        ));
+        let write = |v| {
+            image::GrayImage::from_pixel(16, 16, image::Luma([v]))
+                .save(&cover)
+                .unwrap()
+        };
+        write(20);
+        let a = super::artwork(&first, &mut cache);
+        fs::write(next.with_extension("lrc"), "[00:00]第二首").unwrap();
+        let b = super::artwork(&next, &mut cache);
+        assert!(Arc::ptr_eq(&a.cover, &b.cover));
+        assert_eq!(b.lines[0].text, "第二首");
+        write(60);
+        let changed = super::artwork(&next, &mut cache);
+        assert_ne!(a.cover, changed.cover);
+        fs::remove_file(cover).unwrap();
+        assert_eq!(super::artwork(&first, &mut cache).cover, fallback.cover);
+    }
 
     #[test]
     fn external_lyrics_keep_complete_characters_and_tied_lines() {
