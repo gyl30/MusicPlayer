@@ -4843,6 +4843,46 @@ private slots:
         controller.stop();
     }
 
+    void pause_at_end()
+    {
+        audio_player player;
+        QAudioFormat format;
+        format.setSampleRate(48000);
+        format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Int16);
+        QSignalSpy finished(&player, &audio_player::playback_finished);
+        QSignalSpy ready(&player, &audio_player::playback_ready);
+        player.start_playback(1, format);
+        QCOMPARE(ready.count(), 1);
+
+        const auto pause_after_drain = [&]
+        {
+            auto packet = std::make_shared<audio_packet>();
+            packet->data.resize(960);
+            player.enqueue_packet(1, packet);
+            player.enqueue_packet(1, nullptr);
+            // 让 SDL 先播完，模拟暂停请求排在播放器线程的完成通知之前。
+            QThread::msleep(120);
+            player.pause_feeding(1);
+            QTest::qWait(100);
+        };
+        pause_after_drain();
+        QCOMPARE(finished.count(), 0);
+
+        player.handle_seek(1, 0);
+        player.resume_feeding(1);
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 0);
+
+        pause_after_drain();
+        QCOMPARE(finished.count(), 0);
+        player.resume_feeding(1);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1000);
+        QCOMPARE(finished.first().first().toLongLong(), 1);
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 1);
+    }
+
     void callback_ownership()
     {
         audio_player player;

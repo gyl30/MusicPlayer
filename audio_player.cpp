@@ -5,6 +5,7 @@
 #include "audio_player.h"
 
 constexpr int kProgressUpdateIntervalMs = 50;
+constexpr int kDrainCheckIntervalMs = 3;
 constexpr int kPacketEnqueueRetryDelayMs = 2;
 constexpr int kPacketEnqueueMaxWaitMs = 2000;
 constexpr auto kBufferLowWatermarkSeconds = 2L;
@@ -22,6 +23,11 @@ static Uint16 device_buffer_samples(int sample_rate)
         samples /= 2;
     }
     return static_cast<Uint16>(samples);
+}
+
+static qint64 pcm_bytes_per_second(const SDL_AudioSpec& spec)
+{
+    return static_cast<qint64>(spec.freq) * spec.channels * static_cast<qint64>(sizeof(qint16));
 }
 
 // SDL 混音音量只有 0 到 128 级，低音量会被截断成静音，因此直接用浮点增益缩放采样。
@@ -58,7 +64,6 @@ audio_player::audio_player(QObject* parent) : QObject(parent)
     }
 
     progress_timer_ = new QTimer(this);
-    progress_timer_->setInterval(kProgressUpdateIntervalMs);
     connect(progress_timer_, &QTimer::timeout, this, &audio_player::update_progress_ui);
 }
 
@@ -168,14 +173,14 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
     previous_buffer_full_ = false;
     is_playing_ = true;
 
-    qint64 bytes_per_second = static_cast<qint64>(audio_spec_.freq) * audio_spec_.channels * static_cast<qint64>(sizeof(qint16));
+    const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     buffer_low_water_mark_ = bytes_per_second * kBufferLowWatermarkSeconds;
     buffer_high_water_mark_ = bytes_per_second * kBufferHighWatermarkSeconds;
 
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
     LOG_DEBUG("缓冲区水位线 low_bytes {} high_bytes {}", buffer_low_water_mark_, buffer_high_water_mark_);
 
-    progress_timer_->start();
+    progress_timer_->start(kProgressUpdateIntervalMs);
     SDL_PauseAudioDevice(device_id_, 0);
 
     emit playback_ready(session_id_);
@@ -212,6 +217,7 @@ void audio_player::enqueue_packet(qint64 session_id, const std::shared_ptr<audio
     {
         LOG_DEBUG("解码结束 session {}", session_id_);
         decoder_finished_ = true;
+        schedule_drain_check();
         return;
     }
 
@@ -262,6 +268,7 @@ void audio_player::handle_seek(qint64 session_id, qint64 actual_seek_ms)
     previous_buffer_full_ = false;
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
     SDL_UnlockAudioDevice(device_id_);
+    progress_timer_->setInterval(kProgressUpdateIntervalMs);
 
     emit seek_handled(session_id_);
 }
@@ -272,17 +279,20 @@ void audio_player::pause_feeding(qint64 session_id) const
     {
         return;
     }
+    progress_timer_->stop();
     SDL_PauseAudioDevice(device_id_, 1);
     LOG_DEBUG("音频设备已暂停 session {}", session_id_);
 }
 
 void audio_player::resume_feeding(qint64 session_id) const
 {
-    if (session_id != session_id_ || device_id_ == 0)
+    if (session_id != session_id_ || device_id_ == 0 || !is_playing_)
     {
         return;
     }
     SDL_PauseAudioDevice(device_id_, 0);
+    progress_timer_->start(kProgressUpdateIntervalMs);
+    schedule_drain_check();
     LOG_DEBUG("音频设备已恢复 session {}", session_id_);
 }
 
@@ -348,6 +358,17 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
     }
 }
 
+void audio_player::schedule_drain_check() const
+{
+    if (!decoder_finished_ || !progress_timer_->isActive()) return;
+
+    const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
+    if (bytes_per_second == 0) return;
+    const auto remaining_ms = approx_buffered_bytes_.load(std::memory_order_relaxed) * 1000 / bytes_per_second;
+    const auto delay = std::max<qint64>(kDrainCheckIntervalMs, remaining_ms);
+    if (delay < progress_timer_->interval()) progress_timer_->setInterval(static_cast<int>(delay));
+}
+
 void audio_player::update_progress_ui()
 {
     if (!is_playing_ || device_id_ == 0)
@@ -362,6 +383,10 @@ void audio_player::update_progress_ui()
         return;
     }
 
+    const bool checking_drain = progress_timer_->interval() < kProgressUpdateIntervalMs;
+    schedule_drain_check();
+    if (checking_drain) return;
+
     if (!low_water_mark_triggered_.load(std::memory_order_relaxed) &&
         approx_buffered_bytes_.load(std::memory_order_relaxed) < buffer_low_water_mark_ &&
         packet_queue_.read_available() < kPacketCapacity / 4)
@@ -370,7 +395,7 @@ void audio_player::update_progress_ui()
         emit buffer_level_low(session_id_);
     }
 
-    qint64 bytes_per_second = static_cast<qint64>(audio_spec_.freq) * audio_spec_.channels * static_cast<qint64>(sizeof(qint16));
+    const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     if (bytes_per_second == 0)
     {
         return;

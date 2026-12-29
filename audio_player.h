@@ -45,6 +45,7 @@ class audio_player : public QObject
     void fill_audio_buffer(Uint8* stream, int len);
     static void audio_callback(void* userdata, Uint8* stream, int len);
     void clear_queue();
+    void schedule_drain_check() const;
 
    private slots:
     void update_progress_ui();
