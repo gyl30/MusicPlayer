@@ -17,10 +17,10 @@ from fuzz_ui import MENU
 from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
 
 
-def samples(root):
+def samples(root, count=18):
     folder = root / "audio"
     folder.mkdir()
-    for i in range(18):
+    for i in range(count):
         with wave.open(str(folder / f"sample-{i:02}.wav"), "wb") as song:
             song.setparams((1, 2, 8000, 0, "NONE", ""))
             song.writeframes(bytes(16_000 * (3 if i == 0 else 30)))
@@ -685,7 +685,8 @@ def check_import_target(ui, window, screen, db, files):
 def check(ui, binary, case):
     root = profile_root()
     removal = case in REMOVAL_CASES
-    paths = [] if case in ("notice", "names") else samples(root)
+    count = 40 if ui == "slint" and case == "boundaries" else 18
+    paths = [] if case in ("notice", "names") else samples(root, count)
     if case == "artwork":
         paths = switch_samples(paths)
     if case == "follow":
