@@ -968,9 +968,20 @@ void playlist_window::setup_connections()
     connect(analysis, &library_analysis::merged, this, [this](const QString& removed)
     {
         if (current_playing_file_path_ == removed) on_stop_requested();
-        else if (library_queue_.removeAll(removed)) library_queue_index_ = static_cast<int>(library_queue_.indexOf(current_playing_file_path_));
+        else if (library_queue_.removeAll(removed))
+        {
+            controller_->prepare_next({});
+            preload_requested_ = false;
+            library_queue_index_ = static_cast<int>(library_queue_.indexOf(current_playing_file_path_));
+        }
     });
     connect(controller_, &playback_controller::playback_started, this, &playlist_window::on_playback_started);
+    connect(controller_, &playback_controller::approaching_end, this, [this]
+    {
+        const auto path = next_track_path();
+        if (path.isEmpty() || (!library_queue_.isEmpty() && !library_view_->song_paths().contains(path))) return;
+        controller_->confirm_next(path, playlist_manager_->analysis()->gain(path));
+    });
     connect(controller_, &playback_controller::playback_finished, this, &playlist_window::handle_playback_finished);
     connect(controller_, &playback_controller::playback_error, this, &playlist_window::handle_playback_error_strategy);
     connect(controller_, &playback_controller::file_unavailable, this, &playlist_window::on_file_unavailable);
@@ -1049,6 +1060,7 @@ void playlist_window::on_playback_mode_changed(playback_mode new_mode)
 {
     LOG_INFO("播放模式 mode {}", playback_mode_name(new_mode));
     current_mode_ = new_mode;
+    controller_->prepare_next({});
     preload_requested_ = false;
     if (!library_queue_.isEmpty())
     {
@@ -1550,6 +1562,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     // 批量或连续移除时，只计算原分界点前仍留在本歌单的歌曲。
     if (playlist_id == current_playing_playlist_id_)
     {
+        controller_->prepare_next({});
         preload_requested_ = false;
         if (playing_index >= 0) detached_index_ = playing_index;
         if (detached_index_ > 0 && playlist.songs.size() < item->childCount())

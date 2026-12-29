@@ -21,11 +21,14 @@ class audio_player : public QObject
     ~audio_player() override;
     void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
 
+    void set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization);
+
     // 取消可能正在等待空位的入队，允许控制线程随后等待解码线程退出。
     void request_stop() { is_playing_.store(false); }
 
    signals:
     void progress_update(qint64 session_id, qint64 current_ms);
+    void approaching_end(qint64 session_id);
     void playback_finished(qint64 session_id);
     void playback_ready(qint64 session_id);
     void playback_error(qint64 session_id, const QString& error_message, const QString& detail);
@@ -38,12 +41,13 @@ class audio_player : public QObject
     void stop_playback();
     void enqueue_packet(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void handle_seek(qint64 session_id, qint64 actual_seek_ms);
-    void pause_feeding(qint64 session_id) const;
+    void pause_feeding(qint64 session_id);
     void resume_feeding(qint64 session_id);
     void set_volume(int volume_percent);
     void set_normalization_gain(float factor);
 
    private:
+    bool compatible(const QAudioFormat& format) const;
     bool open_device(const QAudioFormat& format);
     void fill_audio_buffer(Uint8* stream, int len);
     static void audio_callback(void* userdata, Uint8* stream, int len);
@@ -62,6 +66,9 @@ class audio_player : public QObject
     boost::lockfree::spsc_queue<std::shared_ptr<audio_packet>, boost::lockfree::capacity<kPacketCapacity>> packet_queue_;
     boost::lockfree::spsc_queue<std::shared_ptr<audio_packet>, boost::lockfree::capacity<kPacketCapacity>> played_packets_;
     std::shared_ptr<audio_packet> current_packet_ = nullptr;
+    std::shared_ptr<audio_packet> continuation_;
+    bool continuation_requested_ = false;
+    float continuation_normalization_ = 1;
     std::atomic<int64_t> approx_buffered_bytes_{0};
 
     qint64 session_id_ = 0;
@@ -78,9 +85,8 @@ class audio_player : public QObject
     qint64 buffer_high_water_mark_ = 0;
     std::atomic<bool> low_water_mark_triggered_{false};
 
-    float normalization_gain_ = 1;
-    int volume_percent_ = 100;
-    std::atomic<float> gain_{1.0F};
+    std::atomic<float> normalization_gain_{1.0F};
+    std::atomic<float> volume_gain_{1.0F};
 
     // 欠载只在回调线程计数，由播放器线程写日志，避免在音频回调里做 IO。
     std::atomic<int> underrun_count_{0};

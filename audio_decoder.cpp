@@ -13,7 +13,7 @@
 
 // 更低的采样率音频设备通常不支持，重采样到该值。
 constexpr int kMinOutputSampleRate = 8000;
-constexpr int kPreloadMs = 100;
+constexpr int kPreloadMs = 350;
 // 损坏的帧头可能写成几赫兹，一帧就会被重采样放大到数 GB；正常的采样率变化远小于该倍数。
 constexpr int kMaxUpsampleRatio = 64;
 // 约 127 年。在此范围内，换算回任何时间基以及后续加减都不会溢出。

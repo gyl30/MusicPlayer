@@ -112,6 +112,11 @@ void playback_controller::cancel_preparation()
 {
     if (!next_) return;
     next_.reset();
+    if (player_)
+        QMetaObject::invokeMethod(player_, [player = player_, session = current_session_id_]
+        {
+            player->set_continuation(session, {}, {}, 1);
+        }, Qt::QueuedConnection);
     QMetaObject::invokeMethod(standby_, "shutdown", Qt::QueuedConnection);
 }
 
@@ -126,6 +131,18 @@ void playback_controller::prepare_next(const QString& path)
     next_ = std::make_unique<prepared_track>(++session_id_counter_, file);
     QMetaObject::invokeMethod(standby_, "prepare_decoding", Qt::QueuedConnection,
                               Q_ARG(qint64, next_->session), Q_ARG(QString, path));
+}
+
+void playback_controller::confirm_next(const QString& path, float normalization)
+{
+    if (!next_ || !next_->first || !player_ || is_paused_ || is_seeking_ || pending_error_ ||
+        !is_media_loaded_ || !next_->matches(QFileInfo(path))) return;
+
+    QMetaObject::invokeMethod(player_, [player = player_, session = current_session_id_, format = next_->format,
+                                        first = next_->first, normalization]
+    {
+        player->set_continuation(session, format, first, normalization);
+    }, Qt::QueuedConnection);
 }
 
 void playback_controller::connect_stream()
@@ -339,6 +356,10 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
 
     connect_stream();
     connect(player_, &audio_player::progress_update, this, &playback_controller::on_progress_update, Qt::QueuedConnection);
+    connect(player_, &audio_player::approaching_end, this, [this](qint64 session)
+    {
+        if (session == current_session_id_ && next_ && next_->first) emit approaching_end();
+    });
     connect(player_, &audio_player::playback_finished, this, &playback_controller::on_playback_completed, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_ready, this, &playback_controller::on_player_ready, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_error, this,

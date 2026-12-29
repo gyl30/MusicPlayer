@@ -27,6 +27,7 @@ class playback_controller : public QObject
     ~playback_controller() override;
 
     void prepare_next(const QString& path);
+    void confirm_next(const QString& path, float normalization);
     bool is_media_loaded() const { return is_media_loaded_; }
 
    public slots:
@@ -42,6 +43,7 @@ class playback_controller : public QObject
    signals:
     void track_info_ready(qint64 duration_ms);
     void progress_updated(qint64 current_ms, qint64 total_ms);
+    void approaching_end();
     void playback_finished();
     // detail 是底层库给出的英文说明，可能为空。
     void playback_error(const QString& error_message, const QString& detail);

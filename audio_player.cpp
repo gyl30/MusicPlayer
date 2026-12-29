@@ -6,6 +6,7 @@
 
 constexpr int kProgressUpdateIntervalMs = 50;
 constexpr int kDrainCheckIntervalMs = 3;
+constexpr int kConfirmLeadMs = 80;
 constexpr int kFastDrainWindowMs = 2 * kProgressUpdateIntervalMs;
 constexpr int kPacketEnqueueRetryDelayMs = 2;
 constexpr int kPacketEnqueueMaxWaitMs = 2000;
@@ -79,6 +80,8 @@ void audio_player::clear_queue()
 {
     packet_queue_.consume_all([](const std::shared_ptr<audio_packet>&) {});
     current_packet_.reset();
+    continuation_.reset();
+    continuation_requested_ = false;
     played_packets_.consume_all([](const std::shared_ptr<audio_packet>&) {});
     approx_buffered_bytes_.store(0);
 }
@@ -86,7 +89,6 @@ void audio_player::clear_queue()
 void audio_player::set_normalization_gain(float factor)
 {
     normalization_gain_ = factor;
-    set_volume(volume_percent_);
 }
 
 void audio_player::set_volume(int volume_percent)
@@ -94,8 +96,7 @@ void audio_player::set_volume(int volume_percent)
     int clamped_percent = qBound(0, volume_percent, 100);
     float gain = std::pow(static_cast<float>(clamped_percent) / 100.0F, 3.0F);
 
-    volume_percent_ = clamped_percent;
-    gain_.store(gain * normalization_gain_);
+    volume_gain_.store(gain);
     LOG_DEBUG("设置音量 percent {} gain {}", volume_percent, gain);
 }
 
@@ -110,7 +111,7 @@ void audio_player::on_playback_completed_internal()
 
     progress_timer_->stop();
 
-    if (device_id_ != 0)
+    if (device_id_ != 0 && !continuation_)
     {
         SDL_PauseAudioDevice(device_id_, 1);
     }
@@ -166,19 +167,38 @@ bool audio_player::open_device(const QAudioFormat& format)
     return true;
 }
 
+bool audio_player::compatible(const QAudioFormat& format) const
+{
+    return device_id_ != 0 && audio_spec_.freq == format.sampleRate() && audio_spec_.channels == format.channelCount();
+}
+
+void audio_player::set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization)
+{
+    if (session != session_id_ || device_id_ == 0) return;
+    if (first && (!compatible(format) || !decoder_finished_ || !progress_timer_->isActive())) return;
+    SDL_LockAudioDevice(device_id_);
+    if (!first || !playback_drained_)
+    {
+        continuation_ = first;
+        continuation_normalization_ = normalization;
+    }
+    SDL_UnlockAudioDevice(device_id_);
+}
+
 void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
 {
-    const bool reuse = first && device_id_ != 0 && playback_drained_ &&
-                       audio_spec_.freq == format.sampleRate() && audio_spec_.channels == format.channelCount() &&
-                       SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED;
+    const bool continuing = first && first == continuation_;
+    const bool reuse = first && compatible(format) && playback_drained_ &&
+                       (continuing || SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED);
     if (!reuse) stop_playback();
     session_id_ = session_id;
     if (!reuse && !open_device(format)) return;
 
+    if (continuing) SDL_LockAudioDevice(device_id_);
     clear_queue();
 
     playback_start_offset_ms_ = 0;
-    bytes_processed_by_device_ = 0;
+    bytes_processed_by_device_ = first ? first->bytes_played : 0;
     decoder_finished_ = false;
     playback_drained_ = false;
     underrun_count_ = 0;
@@ -193,7 +213,13 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
     LOG_DEBUG("缓冲区水位线 low_bytes {} high_bytes {}", buffer_low_water_mark_, buffer_high_water_mark_);
 
-    if (first) enqueue_packet(session_id_, first);
+    if (first && first->bytes_played < first->data.size())
+    {
+        current_packet_ = first;
+        approx_buffered_bytes_ = first->data.size() - first->bytes_played;
+        low_water_mark_triggered_ = false;
+    }
+    if (continuing) SDL_UnlockAudioDevice(device_id_);
     progress_timer_->start(kProgressUpdateIntervalMs);
     SDL_PauseAudioDevice(device_id_, 0);
 
@@ -288,7 +314,7 @@ void audio_player::handle_seek(qint64 session_id, qint64 actual_seek_ms)
     emit seek_handled(session_id_);
 }
 
-void audio_player::pause_feeding(qint64 session_id) const
+void audio_player::pause_feeding(qint64 session_id)
 {
     if (session_id != session_id_ || device_id_ == 0)
     {
@@ -296,6 +322,11 @@ void audio_player::pause_feeding(qint64 session_id) const
     }
     progress_timer_->stop();
     SDL_PauseAudioDevice(device_id_, 1);
+    if (!playback_drained_)
+    {
+        continuation_.reset();
+        continuation_requested_ = false;
+    }
     LOG_DEBUG("音频设备已暂停 session {}", session_id_);
 }
 
@@ -323,7 +354,8 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 
     Uint8* stream_ptr = stream;
     int bytes_to_fill = len;
-    const float current_gain = gain_.load(std::memory_order_relaxed);
+    const float volume = volume_gain_.load(std::memory_order_relaxed);
+    const float current_gain = volume * normalization_gain_.load(std::memory_order_relaxed);
 
     while (bytes_to_fill > 0)
     {
@@ -368,7 +400,16 @@ void audio_player::fill_audio_buffer(Uint8* stream, int len)
 
     bool queue_empty = (packet_queue_.read_available() == 0) && (!current_packet_);
 
-    if (queue_empty && bytes_to_fill == len && decoder_finished_.load(std::memory_order_acquire))
+    if (!queue_empty || !bytes_to_fill || !decoder_finished_.load(std::memory_order_acquire)) return;
+    if (continuation_)
+    {
+        auto& packet = *continuation_;
+        const auto count = std::min<size_t>(bytes_to_fill, packet.data.size() - packet.bytes_played);
+        apply_gain(stream_ptr, packet.data.data() + packet.bytes_played, count, volume * continuation_normalization_);
+        packet.bytes_played += count;
+        playback_drained_ = true;
+    }
+    else if (bytes_to_fill == len)
     {
         playback_drained_ = true;
     }
@@ -381,6 +422,11 @@ void audio_player::schedule_drain_check()
     const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     if (bytes_per_second == 0) return;
     const auto remaining_ms = approx_buffered_bytes_.load(std::memory_order_relaxed) * 1000 / bytes_per_second;
+    if (!continuation_requested_ && remaining_ms <= kConfirmLeadMs)
+    {
+        continuation_requested_ = true;
+        emit approaching_end(session_id_);
+    }
     const auto delay = std::max<qint64>(kDrainCheckIntervalMs, remaining_ms);
     if (delay >= kProgressUpdateIntervalMs) return;
     if (!fast_drain_checks_.isValid()) fast_drain_checks_.start();

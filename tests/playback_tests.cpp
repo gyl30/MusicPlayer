@@ -4981,14 +4981,23 @@ private slots:
         controller.stop();
     }
 
+    void prepared_song_handoff_data()
+    {
+        QTest::addColumn<int>("frames");
+        QTest::newRow("short by one") << 24575;
+        QTest::newRow("aligned") << 24576;
+        QTest::newRow("one over") << 24577;
+    }
+
     void prepared_song_handoff()
     {
+        QFETCH(int, frames);
         const auto restore_audio = use_disk_audio();
         const auto pcm = temp_.filePath("handoff.raw");
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
         const auto first = temp_.filePath("one.wav");
         const auto next = temp_.filePath("two.wav");
-        encode({"-f", "lavfi", "-i", "aevalsrc=0.125:s=48000:d=0.6", first});
+        encode({"-f", "lavfi", "-i", "aevalsrc=0.125:s=48000:d=0.6", "-af", QString("atrim=end_sample=%1").arg(frames), first});
         encode({"-f", "lavfi", "-i", "aevalsrc=-0.25:s=48000:d=0.4", "-metadata", "title=Second", next});
         write_file(temp_.filePath("two.lrc"), "[00:00.00]Second");
         playback_controller controller;
@@ -5007,6 +5016,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
         lyrics.clear();
         metadata.clear();
+        connect(&controller, &playback_controller::approaching_end, this, [&] { controller.confirm_next(next, 0.5F); });
         controller.prepare_next(next);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
         QCOMPARE(started.count(), 1);
@@ -5015,6 +5025,7 @@ private slots:
 
         const auto reopened = temp_.filePath("unexpected.raw");
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(reopened));
+        QThread::msleep(150);
         controller.play_file(next);
         QThread::msleep(220);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
@@ -5038,9 +5049,9 @@ private slots:
             const auto sample = qFromLittleEndian<qint16>(data.constData() + i);
             if (sample == 4096 && negative == 0) ++positive;
             else if (sample == -4096) ++negative;
-            else QVERIFY(sample == 0 && (negative == 0 || negative == 19200));
+            else QVERIFY(sample == 0 && (positive == 0 || negative == 19200));
         }
-        QCOMPARE(positive, 28800);
+        QCOMPARE(positive, frames);
         QCOMPARE(negative, 19200);
     }
 
