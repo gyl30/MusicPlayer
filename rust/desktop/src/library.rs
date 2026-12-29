@@ -2,7 +2,7 @@
 use player_core::{Command, Grouping, PlaylistId, Snapshot, Track, TrackId, clock};
 use std::{collections::HashSet, sync::Arc};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Row {
     pub list: Option<PlaylistId>,
     song: Option<Arc<Track>>,

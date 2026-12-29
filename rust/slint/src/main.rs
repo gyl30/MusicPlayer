@@ -4,10 +4,37 @@ mod frame;
 use player_core::*;
 use player_desktop::{
     Tray, TrayEvent,
-    library::{Choice, Entries, Library, ListKey, Menu},
+    library::{Choice, Entries, Library, ListKey, Menu, Row},
 };
-use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelExt, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+#[derive(Clone, PartialEq)]
+struct SongRow {
+    row: Row,
+    active: bool,
+    selected: bool,
+}
+
+impl SongRow {
+    fn into_song(self) -> Song {
+        let row = self.row;
+        Song {
+            title: row.title().into(),
+            group: row.group_name().unwrap_or_default().into(),
+            hint: row.tooltip().unwrap_or_default().into(),
+            artist: row.artist().into(),
+            album: row.album().into(),
+            duration: row.duration.as_str().into(),
+            header: row.id().is_none(),
+            striped: row.striped,
+            expanded: row.expanded,
+            expandable: row.expandable,
+            active: self.active,
+            selected: self.selected,
+        }
+    }
+}
 
 #[derive(Default)]
 struct View {
@@ -15,7 +42,7 @@ struct View {
     initialized: bool,
     lyric_layout: player_desktop::lyrics::Layout,
     library: Library,
-    model: Rc<VecModel<Song>>,
+    model: Rc<VecModel<SongRow>>,
     selected_rows: Vec<usize>,
     menu: Entries,
     parent: Entries,
@@ -296,37 +323,22 @@ impl View {
 
     fn rows(&mut self, ui: &PlayerWindow) {
         self.selected_rows.clear();
-        let rows = self
-            .library
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| Song {
-                title: r.title().into(),
-                group: r.group_name().unwrap_or_default().into(),
-                hint: r.tooltip().unwrap_or_default().into(),
-                artist: r.artist().into(),
-                album: r.album().into(),
-                duration: r.duration.as_str().into(),
-                header: r.id().is_none(),
-                striped: r.striped,
-                expanded: r.expanded,
-                expandable: r.expandable,
-                active: r.is_current(&self.snapshot),
-                selected: {
-                    let selected = self.library.selected(i);
-                    if selected {
-                        self.selected_rows.push(i);
-                    }
-                    selected
-                },
-            })
-            .collect::<Vec<_>>();
+        let rows = self.library.rows.iter().enumerate().map(|(i, row)| {
+            let selected = self.library.selected(i);
+            if selected {
+                self.selected_rows.push(i);
+            }
+            SongRow {
+                row: row.clone(),
+                active: row.is_current(&self.snapshot),
+                selected,
+            }
+        });
         if rows.len() != self.model.row_count() {
-            self.model.set_vec(rows);
+            self.model.set_vec(rows.collect::<Vec<_>>());
         } else {
             // 保留行控件，确保两次按下之间的选中状态更新不会中断双击。
-            for (i, row) in rows.into_iter().enumerate() {
+            for (i, row) in rows.enumerate() {
                 if self.model.row_data(i).as_ref() != Some(&row) {
                     self.model.set_row_data(i, row);
                 }
@@ -563,7 +575,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
     let mut view = View::default();
-    ui.set_songs(view.model.clone().into());
+    ui.set_songs(ModelRc::new(view.model.clone().map(SongRow::into_song)));
     view.update(&ui, &player);
     let view = Rc::new(RefCell::new(view));
     let model = view.clone();
