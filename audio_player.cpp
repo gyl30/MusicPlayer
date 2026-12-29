@@ -107,7 +107,6 @@ void audio_player::on_playback_completed_internal()
 
     LOG_DEBUG("缓冲区已播完 session {}", session_id_);
 
-    is_playing_ = false;
     progress_timer_->stop();
 
     if (device_id_ != 0)
@@ -290,7 +289,7 @@ void audio_player::resume_feeding(qint64 session_id) const
     {
         return;
     }
-    SDL_PauseAudioDevice(device_id_, 0);
+    if (!playback_drained_) SDL_PauseAudioDevice(device_id_, 0);
     progress_timer_->start(kProgressUpdateIntervalMs);
     schedule_drain_check();
     LOG_DEBUG("音频设备已恢复 session {}", session_id_);
@@ -377,7 +376,7 @@ void audio_player::update_progress_ui()
     }
 
     played_packets_.consume_all([](const std::shared_ptr<audio_packet>&) {});
-    if (playback_drained_.exchange(false))
+    if (playback_drained_)
     {
         on_playback_completed_internal();
         return;

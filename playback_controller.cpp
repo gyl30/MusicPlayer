@@ -311,6 +311,7 @@ void playback_controller::on_playback_completed(qint64 session_id)
         LOG_DEBUG("忽略过期会话的播放结束 session {} current {}", session_id, current_session_id_);
         return;
     }
+    if (!is_media_loaded_ || is_seeking_) return;
     if (pending_error_)
     {
         is_playing_ = false;
@@ -321,6 +322,7 @@ void playback_controller::on_playback_completed(qint64 session_id)
         }
         return;
     }
+    if (is_paused_) return;
     LOG_INFO("播放完成 session {} position_ms {} duration_ms {}", session_id, last_position_ms_, total_duration_ms_);
     is_playing_ = false;
     is_media_loaded_ = false;
