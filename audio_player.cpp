@@ -10,6 +10,7 @@ constexpr int kPacketEnqueueMaxWaitMs = 2000;
 constexpr auto kBufferLowWatermarkSeconds = 2L;
 constexpr auto kBufferHighWatermarkSeconds = 5L;
 constexpr Uint16 kDeviceBufferSamples = 2048;
+constexpr Uint16 kShortBufferSamples = 512;
 constexpr int kDeviceBufferBaseRate = 44100;
 
 // 关闭设备要等缓冲播完，低采样率时按比例减小，使其时长不超过 44.1 kHz 时的；SDL 建议取 2 的幂。
@@ -123,11 +124,18 @@ void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
     desired_spec.channels = static_cast<uint8_t>(format.channelCount());
     desired_spec.format = AUDIO_S16LSB;
     desired_spec.silence = 0;
-    desired_spec.samples = device_buffer_samples(desired_spec.freq);
+    const Uint16 fallback_samples = device_buffer_samples(desired_spec.freq);
+    desired_spec.samples = desired_spec.freq >= kDeviceBufferBaseRate && desired_spec.freq <= 48000
+                               ? kShortBufferSamples : fallback_samples;
     desired_spec.callback = audio_callback;
     desired_spec.userdata = this;
 
     device_id_ = SDL_OpenAudioDevice(nullptr, 0, &desired_spec, &audio_spec_, 0);
+    if (device_id_ == 0 && desired_spec.samples != fallback_samples)
+    {
+        desired_spec.samples = fallback_samples;
+        device_id_ = SDL_OpenAudioDevice(nullptr, 0, &desired_spec, &audio_spec_, 0);
+    }
 
     if (device_id_ == 0)
     {
