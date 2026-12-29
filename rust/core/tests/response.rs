@@ -117,6 +117,48 @@ fn library_search() {
 
 #[test]
 #[ignore = "手动运行 release 响应基准"]
+fn playlist_search() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Player::open(dir.path(), "bench").unwrap());
+    let db = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+    db.execute_batch(include_str!("../../../tests/playlist_edit.sql"))
+        .unwrap();
+    let player = Player::open(dir.path(), "bench").unwrap();
+    measure(&player, Command::RefreshFolders, |s| {
+        s.status.starts_with("已刷新音乐库")
+    });
+    let mut samples = [("artist", Vec::new()), ("artist 9", Vec::new())];
+    for turn in 0..=15 {
+        for (query, times) in &mut samples {
+            let elapsed = measure(&player, Command::Search((*query).into()), |s| {
+                s.query == *query
+            });
+            let state = player.snapshot();
+            assert_eq!(state.playlist, Some(1));
+            assert_eq!(state.tree.len(), 40);
+            for (i, branch) in state.tree.iter().enumerate() {
+                assert_eq!(branch.id, i as i64 + 1);
+                let start = (i as i64 % 10) * 1000;
+                let expected = (start + 1..=start + 1000)
+                    .filter(|id| *query == "artist" || id % 100 == 9 || id % 100 >= 90);
+                assert!(
+                    branch.tracks.iter().map(|t| t.id).eq(expected),
+                    "{query} {i}"
+                );
+            }
+            if turn > 0 {
+                times.push(elapsed.as_micros());
+            }
+        }
+    }
+    for (query, mut times) in samples {
+        times.sort_unstable();
+        println!("歌单搜索 {query} 中位微秒 {}", times[times.len() / 2]);
+    }
+}
+
+#[test]
+#[ignore = "手动运行 release 响应基准"]
 fn playlist_edit() {
     let dir = tempfile::tempdir().unwrap();
     drop(Player::open(dir.path(), "bench").unwrap());
