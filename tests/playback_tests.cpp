@@ -5055,6 +5055,54 @@ private slots:
         QCOMPARE(negative, 19200);
     }
 
+    void manual_song_switch_data()
+    {
+        QTest::addColumn<bool>("preload");
+        QTest::newRow("direct") << false;
+        QTest::newRow("prepared") << true;
+    }
+
+    void manual_song_switch()
+    {
+        QFETCH(bool, preload);
+        const auto restore_audio = use_disk_audio();
+        const auto pcm = temp_.filePath("manual.raw");
+        const auto reopened = temp_.filePath("manual-reopened.raw");
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
+        const auto first = temp_.filePath("manual-first.wav");
+        const auto next = temp_.filePath("manual-next.wav");
+        encode({"-f", "lavfi", "-i", "aevalsrc=0.125:s=48000:d=1.5", first});
+        encode({"-f", "lavfi", "-i", "aevalsrc=-0.25:s=48000:d=0.45", next});
+        playback_controller controller;
+        controller.set_volume(100);
+        QSignalSpy finished(&controller, &playback_controller::playback_finished);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        QSignalSpy errors(&controller, &playback_controller::playback_error);
+        controller.play_file(first);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
+        if (preload) controller.prepare_next(next);
+        QTest::qWait(150);
+        controller.pause_resume();
+        qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(reopened));
+        controller.play_file(next);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
+        controller.stop();
+        QVERIFY(errors.isEmpty());
+        QVERIFY(!QFile::exists(reopened));
+        const auto data = read_file(pcm);
+        int previous = 0;
+        int current = 0;
+        for (qsizetype i = 0; i + 1 < data.size(); i += 2)
+        {
+            const auto sample = qFromLittleEndian<qint16>(data.constData() + i);
+            if (sample == 4096 && !current) ++previous;
+            else if (sample == -8192) ++current;
+            else QVERIFY(sample == 0 && (current == 0 || current == 21600));
+        }
+        QVERIFY(previous > 0 && previous < 72000);
+        QCOMPARE(current, 21600);
+    }
+
     void changed_prepared_song()
     {
         const auto first = temp_.filePath("start.wav");

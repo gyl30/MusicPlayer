@@ -188,8 +188,7 @@ void audio_player::set_continuation(qint64 session, const QAudioFormat& format, 
 void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
 {
     const bool continuing = first && first == continuation_;
-    const bool reuse = first && compatible(format) && playback_drained_ &&
-                       (continuing || SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED);
+    const bool reuse = compatible(format) && (continuing || SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED);
     if (!reuse) stop_playback();
     session_id_ = session_id;
     if (!reuse && !open_device(format)) return;
@@ -224,6 +223,15 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
     SDL_PauseAudioDevice(device_id_, 0);
 
     if (!first) emit playback_ready(session_id_);
+}
+
+void audio_player::retire_stream()
+{
+    progress_timer_->stop();
+    is_playing_ = false;
+    if (device_id_ != 0) SDL_PauseAudioDevice(device_id_, 1);
+    session_id_ = 0;
+    clear_queue();
 }
 
 void audio_player::stop_playback()

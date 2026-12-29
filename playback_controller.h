@@ -75,6 +75,8 @@ class playback_controller : public QObject
     void connect_stream();
     void activate_prepared();
     void cancel_preparation();
+    void reset_session();
+    void create_player();
     void cleanup_player();
     void resume_decoding(qint64 session_id);
     // source 是出错的组件名，只用于日志。

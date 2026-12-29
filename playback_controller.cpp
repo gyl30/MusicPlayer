@@ -183,30 +183,39 @@ void playback_controller::activate_prepared()
 void playback_controller::play_file(const QString& file_path, qint64 start_position_ms)
 {
     const QFileInfo file_info(file_path);
-    if (start_position_ms == 0 && !is_media_loaded_ && player_ && next_ && next_->first && next_->matches(file_info))
-    {
-        activate_prepared();
-        return;
-    }
-    stop();
     if (!file_info.isFile())
     {
+        stop();
         LOG_WARN("文件不存在 file {}", file_path.toStdString());
         emit file_unavailable(file_path);
         return;
     }
-    is_paused_ = false;
+
+    if (player_ && player_->driver_changed()) stop();
+    const bool prepared = start_position_ms == 0 && player_ && next_ && next_->first && next_->matches(file_info);
+    if (player_ && (is_media_loaded_ || !prepared))
+    {
+        player_->request_stop();
+        QMetaObject::invokeMethod(player_, &audio_player::retire_stream, Qt::QueuedConnection);
+    }
+    if (!prepared) cancel_preparation();
+    reset_session();
+    if (prepared)
+    {
+        activate_prepared();
+        return;
+    }
     playback_start_position_ms_ = qMax<qint64>(0, start_position_ms);
     current_session_id_ = ++session_id_counter_;
     LOG_INFO("开始播放 session {} file {} start_ms {}", current_session_id_, file_path.toStdString(), playback_start_position_ms_);
 
+    const auto session = current_session_id_;
     emit playback_started(file_path, file_info.fileName());
-
-    QMetaObject::invokeMethod(decoder_,
-                              "start_decoding",
-                              Qt::QueuedConnection,
-                              Q_ARG(qint64, current_session_id_),
-                              Q_ARG(QString, file_path));
+    if (session != current_session_id_) return;
+    QMetaObject::invokeMethod(decoder_, [this, decoder = decoder_, session, file_path]
+    {
+        if (session == session_id_counter_.load()) decoder->start_decoding(session, file_path);
+    }, Qt::QueuedConnection);
 }
 
 void playback_controller::load_track_info(const QString& file_path)
@@ -230,10 +239,6 @@ void playback_controller::stop()
         return;
     }
     LOG_INFO("停止播放 session {}", current_session_id_);
-    is_playing_ = false;
-    is_media_loaded_ = false;
-    is_paused_ = false;
-
     if (player_ != nullptr)
     {
         player_->request_stop();
@@ -241,7 +246,14 @@ void playback_controller::stop()
     QMetaObject::invokeMethod(decoder_, "shutdown", Qt::BlockingQueuedConnection);
 
     cleanup_player();
+    reset_session();
+}
 
+void playback_controller::reset_session()
+{
+    is_playing_ = false;
+    is_media_loaded_ = false;
+    is_paused_ = false;
     total_duration_ms_ = 0;
     last_position_ms_ = 0;
     is_seeking_ = false;
@@ -345,8 +357,14 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
     is_media_loaded_ = true;
     emit track_info_ready(duration_ms);
 
-    cleanup_player();
+    if (session_id != current_session_id_) return;
+    if (!player_) create_player();
+    QMetaObject::invokeMethod(player_, "start_playback", Qt::QueuedConnection,
+                              Q_ARG(qint64, session_id), Q_ARG(QAudioFormat, format));
+}
 
+void playback_controller::create_player()
+{
     player_thread_ = new QThread(this);
     player_ = new audio_player();
     player_->set_normalization_gain(normalization_gain_);
@@ -370,9 +388,6 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
 
     player_thread_->start();
     player_thread_->setPriority(QThread::TimeCriticalPriority);
-
-    QMetaObject::invokeMethod(player_, "start_playback", Qt::QueuedConnection,
-                              Q_ARG(qint64, session_id), Q_ARG(QAudioFormat, format));
 }
 
 void playback_controller::on_player_ready(qint64 session_id)

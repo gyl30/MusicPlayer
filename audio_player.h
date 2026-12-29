@@ -19,6 +19,7 @@ class audio_player : public QObject
    public:
     explicit audio_player(QObject* parent = nullptr);
     ~audio_player() override;
+    bool driver_changed() const { return driver_ != qgetenv("SDL_AUDIODRIVER"); }
     void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
 
     void set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization);
@@ -38,6 +39,7 @@ class audio_player : public QObject
 
    public slots:
     void start_playback(qint64 session_id, const QAudioFormat& format);
+    void retire_stream();
     void stop_playback();
     void enqueue_packet(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void handle_seek(qint64 session_id, qint64 actual_seek_ms);
@@ -60,6 +62,7 @@ class audio_player : public QObject
 
    private:
     static constexpr size_t kPacketCapacity = 1024;
+    const QByteArray driver_ = qgetenv("SDL_AUDIODRIVER");
     SDL_AudioDeviceID device_id_ = 0;
     SDL_AudioSpec audio_spec_;
 
