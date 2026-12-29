@@ -104,7 +104,8 @@ enum Message {
     Cancel,
     Name(String),
     Confirm,
-    Slider(f64),
+    Slider { value: f64, start: bool },
+    CancelSeek,
     HoverSeek(f32),
     Seek,
 }
@@ -460,8 +461,8 @@ impl App {
                     self.art = Art::new(&next);
                     self.fade.update(&next);
                 }
-                if next.current.as_ref().map(|t| t.id) != self.state.current.as_ref().map(|t| t.id)
-                {
+                if next.current_id() != self.state.current_id() {
+                    self.seek = None;
                     self.title_start = Instant::now();
                 }
                 if let Some((label, cmd)) =
@@ -519,10 +520,13 @@ impl App {
                     self.focus = None;
                 }
             }
+            Message::CancelSeek => self.seek = None,
             Message::HoverSeek(ratio) => self.hover_seek = ratio,
-            Message::Slider(value) => {
+            Message::Slider { value, start } => {
                 self.focus = None;
-                self.seek = Some(value);
+                if start || self.seek.is_some() {
+                    self.seek = Some(value);
+                }
             }
             Message::Seek => {
                 if let Some(ms) = self.seek.take()

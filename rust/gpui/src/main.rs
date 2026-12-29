@@ -19,7 +19,7 @@ use widgets::{Palette, row};
 
 #[derive(Clone, Copy)]
 enum SliderDrag {
-    Seek(u64),
+    Seek(Bounds<Pixels>, u64),
     Volume(Bounds<Pixels>),
 }
 
@@ -124,8 +124,8 @@ impl View {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let next = self.player.snapshot();
         let last = &self.state;
-        let changed = last.current.as_ref().map(|t| t.id) != next.current.as_ref().map(|t| t.id)
-            || last.playing_list != next.playing_list;
+        let changed =
+            last.current_id() != next.current_id() || last.playing_list != next.playing_list;
         if let Some(i) = self.library.sync(Some(last), &next).reveal {
             self.songs.scroll_to_item(i, ScrollStrategy::Center);
         }
@@ -135,6 +135,10 @@ impl View {
             self.editor = Editor::new(Purpose::Search, String::new());
         }
         if changed {
+            if matches!(self.dragging, Some(SliderDrag::Seek(..))) {
+                self.dragging = None;
+            }
+            self.seek_hover = None;
             self.started = Instant::now();
             self.lyric_scroll.reset(next.line);
         }
@@ -545,6 +549,13 @@ impl Render for View {
             .font(font)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(SliderDrag::Seek(bounds, ref mut ms)) = s.dragging
+                    && e.pressed_button == Some(MouseButton::Left)
+                    && let Some(value) = widgets::slider_position(bounds, e.position.x)
+                {
+                    *ms = (value * s.state.duration_ms as f32) as u64;
+                    cx.notify();
+                }
                 if let Some((start, offset, scale)) = s.bar_drag
                     && e.pressed_button == Some(MouseButton::Left)
                 {
@@ -559,7 +570,13 @@ impl Render for View {
                 MouseButton::Left,
                 cx.listener(|s, e: &gpui::MouseUpEvent, _, _| {
                     match s.dragging.take() {
-                        Some(SliderDrag::Seek(ms)) => s.player.send(Command::Seek(ms)),
+                        Some(SliderDrag::Seek(bounds, _)) => {
+                            if let Some(ratio) = widgets::slider_position(bounds, e.position.x) {
+                                s.player.send(Command::Seek(
+                                    (ratio * s.state.duration_ms as f32) as u64,
+                                ));
+                            }
+                        }
                         Some(SliderDrag::Volume(bounds)) => {
                             let ratio =
                                 ((e.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);

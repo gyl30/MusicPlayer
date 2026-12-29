@@ -11,8 +11,15 @@ use player_desktop::{
 };
 use std::{cell::Cell, rc::Rc};
 
-fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<bool>> {
-    let dragging = Rc::new(Cell::new(false));
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Idle,
+    Active,
+    Cancelled,
+}
+
+fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<Drag>> {
+    let dragging = Rc::new(Cell::new(Drag::Idle));
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     let pressed = dragging.clone();
@@ -24,13 +31,15 @@ fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<boo
             return glib::Propagation::Proceed;
         }
         match event.event_type() {
-            EventType::ButtonPress | EventType::TouchBegin => pressed.set(true),
-            EventType::ButtonRelease | EventType::TouchEnd if pressed.replace(false) => {
+            EventType::ButtonPress | EventType::TouchBegin => pressed.set(Drag::Active),
+            EventType::ButtonRelease | EventType::TouchEnd
+                if pressed.replace(Drag::Idle) == Drag::Active =>
+            {
                 if let Some(scale) = source.widget().and_downcast::<gtk::Scale>() {
                     commit(scale.value());
                 }
             }
-            EventType::TouchCancel | EventType::GrabBroken => pressed.set(false),
+            EventType::TouchCancel | EventType::GrabBroken => pressed.set(Drag::Idle),
             _ => {}
         }
         glib::Propagation::Proceed
@@ -58,7 +67,7 @@ fn volume_control(player: &Player) -> gtk::Scale {
     let controller = player.clone();
     volume.connect_change_value(move |_, _, value| {
         let value = value.clamp(0., 100.) as u8;
-        controller.send(if dragging.get() {
+        controller.send(if dragging.get() == Drag::Active {
             Command::PreviewVolume(value)
         } else {
             Command::Volume(value)
@@ -240,10 +249,10 @@ pub fn mount(
     let controller = player.clone();
     seek.connect_change_value(move |scale, _, value| {
         let ms = value.clamp(0., scale.adjustment().upper()) as u64;
-        if pressed.get() {
-            preview.set_label(&clock(ms));
-        } else {
-            controller.send(Command::Seek(ms));
+        match pressed.get() {
+            Drag::Active => preview.set_label(&clock(ms)),
+            Drag::Idle => controller.send(Command::Seek(ms)),
+            Drag::Cancelled => return glib::Propagation::Stop,
         }
         glib::Propagation::Proceed
     });
@@ -393,7 +402,12 @@ pub fn mount(
         });
         seek.set_range(0., state.duration_ms.max(1) as f64);
         seek.set_sensitive(state.duration_ms != 0);
-        if !dragging.get() {
+        if dragging.get() == Drag::Active
+            && last.is_some_and(|old| old.current_id() != state.current_id())
+        {
+            dragging.set(Drag::Cancelled);
+        }
+        if dragging.get() != Drag::Active {
             start.set_label(&clock(state.position_ms));
             seek.set_value(state.position_ms as f64);
         }

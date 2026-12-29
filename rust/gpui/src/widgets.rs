@@ -189,7 +189,7 @@ pub fn gradient(angle: f32, a: u32, b: u32) -> gpui::Background {
     )
 }
 
-fn slider_position(bounds: Bounds<Pixels>, x: Pixels) -> Option<f32> {
+pub(super) fn slider_position(bounds: Bounds<Pixels>, x: Pixels) -> Option<f32> {
     (bounds.size.width > px(0.)).then(|| ((x - bounds.left()) / bounds.size.width).clamp(0., 1.))
 }
 
@@ -205,6 +205,7 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
             if seek {
                 if s.state.duration_ms > 0 {
                     s.dragging = Some(SliderDrag::Seek(
+                        bounds,
                         (value * s.state.duration_ms as f32) as u64,
                     ));
                     cx.notify();
@@ -342,10 +343,8 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
                 s.seek_hover = slider_position(hover_bounds.get(), e.position.x);
                 cx.notify();
             } else if e.pressed_button == Some(MouseButton::Left)
-                && matches!(
-                    (s.dragging, seek),
-                    (Some(SliderDrag::Seek(_)), true) | (Some(SliderDrag::Volume(_)), false)
-                )
+                && !seek
+                && matches!(s.dragging, Some(SliderDrag::Volume(_)))
             {
                 drag(s, e.position.x, cx)
             }

@@ -166,7 +166,7 @@ impl App {
         } else {
             clock(s.duration_ms)
         };
-        let seek_id = ui.id().with(("meter", false));
+        let seek_id = ui.id().with(("seek", s.current_id()));
         let preview = ui.data(|data| data.get_temp::<f32>(seek_id));
         let elapsed = preview.map_or(s.position_ms, |value| (value * s.duration_ms as f32) as u64);
         let pos = label(
@@ -197,6 +197,7 @@ impl App {
             rect,
             s.position_ms as f32 / s.duration_ms.max(1) as f32,
             Some(s.duration_ms),
+            seek_id,
         ) && s.duration_ms > 0
         {
             self.player
@@ -273,6 +274,7 @@ impl App {
             area(right - vol_width - 1., y - 12., vol_width, 24.),
             s.volume as f32 / 100.,
             None,
+            ui.id().with("volume"),
         ) {
             self.player.send(Command::Volume((v * 100.).round() as u8));
         }
@@ -286,6 +288,7 @@ impl App {
         r: Rect,
         frac: f32,
         duration: Option<u64>,
+        id: egui::Id,
     ) -> Option<f32> {
         let volume = duration.is_none();
         let sense = if volume {
@@ -293,7 +296,7 @@ impl App {
         } else {
             Sense::CLICK | Sense::DRAG
         };
-        let response = ui.interact(r, ui.id().with(("meter", volume)), sense);
+        let response = ui.interact(r, id, sense);
         let fraction = |p: egui::Pos2| ((p.x - r.left()) / r.width()).clamp(0., 1.);
         if let Some(ms) = duration.filter(|&ms| ms > 0)
             && let Some(p) = response.hover_pos()

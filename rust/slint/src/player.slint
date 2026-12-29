@@ -136,6 +136,8 @@ export component PlayerWindow inherits Window {
         else { root.searching = false; root.name = ""; root.search(""); }
         keys.focus();
     }
+    public function cancel-seek() { progress-meter.cancel-drag(); }
+
     public function show-current() {
         if root.searching { root.searching = false; root.name = ""; }
         if root.lyrics && !root.beside { root.lyrics = false; }

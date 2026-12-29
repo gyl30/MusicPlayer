@@ -92,6 +92,7 @@ impl Widget<Message, Theme, Renderer> for Bar {
         {
             shell.publish(Message::HoverSeek(position.x / bounds.width));
         }
+        let start = !*dragging;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. }) => {
@@ -104,7 +105,7 @@ impl Widget<Message, Theme, Renderer> for Bar {
                 *dragging = true;
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            | Event::Touch(touch::Event::FingerLifted { .. }) => {
                 if std::mem::take(dragging) {
                     shell.publish(match self.1 {
                         Meter::Seek { .. } => Message::Seek,
@@ -113,8 +114,11 @@ impl Widget<Message, Theme, Renderer> for Bar {
                 }
                 return;
             }
-            Event::Window(iced::window::Event::Unfocused) => {
-                *dragging = false;
+            Event::Window(iced::window::Event::Unfocused)
+            | Event::Touch(touch::Event::FingerLost { .. }) => {
+                if std::mem::take(dragging) && matches!(self.1, Meter::Seek { .. }) {
+                    shell.publish(Message::CancelSeek);
+                }
                 return;
             }
             Event::Mouse(mouse::Event::CursorMoved { .. })
@@ -133,7 +137,10 @@ impl Widget<Message, Theme, Renderer> for Bar {
             let ratio = ((p.x - bounds.x) / bounds.width).clamp(0., 1.);
             shell.publish(match self.1 {
                 Meter::Volume { .. } => Message::Volume((ratio * 100.) as u8),
-                Meter::Seek { duration, .. } => Message::Slider(ratio as f64 * duration as f64),
+                Meter::Seek { duration, .. } => Message::Slider {
+                    value: ratio as f64 * duration as f64,
+                    start,
+                },
             });
             shell.capture_event();
         }

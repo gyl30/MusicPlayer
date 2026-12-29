@@ -153,8 +153,13 @@ document.querySelectorAll("[data-act]").forEach(button => button.onclick = () =>
 $("mode").oncontextmenu = () => dropdown($("mode"), options(modes, state.mode, "SetMode"));
 $("theme").onclick = () => dropdown($("theme"), options(themes, state.theme, "SetTheme"));
 const seek = $("seek"), preview = $("seek-preview");
-seek.onchange = () => send({ Seek: seek.valueAsNumber });
+let seekCancelled = false;
+seek.onpointerdown = seek.onkeydown = () => { seekCancelled = false; };
+seek.onchange = () => {
+  if (!seekCancelled) send({ Seek: seek.valueAsNumber });
+};
 seek.oninput = () => {
+  if (seekCancelled) seek.value = state.position_ms;
   range(seek, seek.value);
   $("position").textContent = clock(seek.valueAsNumber);
 };
@@ -316,7 +321,9 @@ function render(frame) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
   }
-  if (!seek.matches(":active")) $("position").textContent = clock(state.position_ms);
+  if (previous?.current?.id !== current?.id && seek.matches(":active")) seekCancelled = true;
+  if (seekCancelled) seek.value = state.position_ms;
+  if (seekCancelled || !seek.matches(":active")) $("position").textContent = clock(state.position_ms);
   $("duration").textContent = state.duration_ms ? clock(state.duration_ms) : "--:--";
   if (previous?.duration_ms !== state.duration_ms || previous?.current?.id !== current?.id) preview.hidden = true;
   seek.max = state.duration_ms || 1;

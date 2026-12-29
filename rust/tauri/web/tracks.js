@@ -545,6 +545,8 @@ document.onkeydown = event => {
     if (submittedSearch === state.query) focusFirstMatch();
   } else if (ctrl && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z" && event.target !== search) {
     if (!event.repeat) send("UndoRemove");
+  } else if (event.target === seek && ctrl && ["ArrowRight", "ArrowLeft"].includes(event.key)) {
+    send(event.key === "ArrowRight" ? "Next" : "Previous");
   } else if (event.target.matches("input")) return;
   else if (event.key === " " && !event.target.closest("button")) send("Toggle");
   else if (event.key === "Delete" && !ctrl && !event.shiftKey && !event.altKey) {

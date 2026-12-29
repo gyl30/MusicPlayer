@@ -127,8 +127,11 @@ impl View {
         let next = player.snapshot();
         let last = &self.snapshot;
         let update = self.library.sync(Some(last), &next);
-        let active = last.playing_list != next.playing_list
-            || last.current.as_ref().map(|t| t.id) != next.current.as_ref().map(|t| t.id);
+        let changed_track = last.current_id() != next.current_id();
+        if changed_track {
+            ui.invoke_cancel_seek();
+        }
+        let active = last.playing_list != next.playing_list || changed_track;
         let new_lyrics = !Arc::ptr_eq(&last.lyrics, &next.lyrics);
         if last.analysis_hint != next.analysis_hint {
             ui.set_analysis_hint(next.analysis_hint.as_str().into());

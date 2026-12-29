@@ -336,7 +336,7 @@ def check_follow(window):
             wait_for(lambda: body() == centered, "手动滚动后没有自动回到当前行")
 
 
-def check_seek(window, database):
+def check_seek(window, database, switch):
     click(22, 290)
     click(120, 370, 2)
     time.sleep(.8)
@@ -373,6 +373,14 @@ def check_seek(window, database):
             state = wait_for(lambda: (s := saved()) and s["current"] and s, "未保存暂停位置", 8)
             if state["position_ms"] > 3000:
                 raise AssertionError("拖动未松手就改变了实际播放位置")
+            if switch:
+                title = capture(window).crop((190, 55, 434, 128))
+                xdo("key", "ctrl+Right")
+                wait_for(lambda: capture(window).crop((190, 55, 434, 128)) != title,
+                         "拖动时切歌未更新标题")
+                time.sleep(.3)
+                xdo("mousemove", 390, 154)
+                time.sleep(.2)
     finally:
         xdo("mouseup", 1, "mousemove", 1100, 800)
     time.sleep(.4)
@@ -656,8 +664,8 @@ def check(ui, binary, case):
                 check_locate(window, db)
         elif case == "follow":
             check_follow(window)
-        elif case == "seek":
-            check_seek(window, root / "rust/library.sqlite3")
+        elif case in ("seek", "seek-switch"):
+            check_seek(window, root / "rust/library.sqlite3", case == "seek-switch")
         elif case == "pages":
             check_pages(window)
         elif case == "boundaries":
@@ -693,6 +701,12 @@ def check(ui, binary, case):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
                 assert saved["position_ms"] < 3000, "回到当前时误点了下层歌词"
+        if case == "seek-switch":
+            with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
+                saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
+                current = db.execute("SELECT path FROM tracks WHERE id=?", (saved["current"],)).fetchone()
+                assert current == (str(paths[2]),), current
+                assert saved["position_ms"] < 4000, f"旧拖动改变了下一首的位置 {saved['position_ms']} ms"
         if case == "seek":
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 saved = json.loads(db.execute("SELECT state FROM sessions").fetchone()[0])
@@ -733,7 +747,7 @@ def main():
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"]
         if ui != "qt":
-            cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "seek", "cleanup", "import-target"])
+            cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "seek", "seek-switch", "cleanup", "import-target"])
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")

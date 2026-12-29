@@ -168,7 +168,9 @@ export enum VolumeStep { up, down, home, end }
 export component Meter inherits Rectangle {
     in property <float> value;
     in property <bool> seek;
-    out property <bool> dragging: hit.pressed;
+    private property <bool> cancelled;
+    public function cancel-drag() { root.cancelled = true; }
+    out property <bool> dragging: hit.pressed && !cancelled;
     out property <float> preview: fraction;
     out property <bool> hovering: hit.has-hover && !hit.pressed;
     callback changed-value(float);
@@ -176,7 +178,7 @@ export component Meter inherits Rectangle {
     callback adjust(VolumeStep);
     height: 22px;
     private property <float> fraction: clamp(hit.mouse-x / max(1px, self.width), 0, 1);
-    private property <float> current: hit.pressed ? fraction : clamp(value, 0, 1);
+    private property <float> current: dragging ? fraction : clamp(value, 0, 1);
     private property <bool> classic: Colors.classic && root.seek;
     accessible-role: slider;
     accessible-label: seek ? "播放进度" : "音量";
@@ -239,10 +241,11 @@ export component Meter inherits Rectangle {
         }
         pointer-event(e) => {
             if e.button != PointerEventButton.left { return; }
+            if e.kind == PointerEventKind.down {root.cancelled = false;}
             if e.kind == PointerEventKind.down && !root.seek {
                 keyboard.focus(); root.preview-volume(root.fraction);
             }
-            if e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
+            if e.kind == PointerEventKind.up && !root.cancelled {root.changed-value(root.fraction);}
         }
     }
 }

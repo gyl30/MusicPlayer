@@ -157,6 +157,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn current_id(&self) -> Option<TrackId> {
+        self.current.as_ref().map(|track| track.id)
+    }
+
     /// 封面在快照间共享，播放进度更新不需要重新解码或取色。
     pub fn cover_changed(&self, previous: Option<&Self>) -> bool {
         match (previous.map(|s| &s.cover), &self.cover) {
