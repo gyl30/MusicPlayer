@@ -1,9 +1,10 @@
 use super::{button, dialogs, gtk, icon, label, set_icon};
-use gtk::{gdk, pango, prelude::*};
-use player_core::{Command, Grouping, Player, Snapshot, Theme};
+use gtk::{gdk, glib::BoxedAnyObject, pango, prelude::*};
+use player_core::{Command, Grouping, Player, PlaylistId, Snapshot, Theme, TrackId};
 use player_desktop::library::{Choice, Library, ListKey, Menu, Row};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
@@ -124,7 +125,12 @@ impl Tracks {
         let visible = self.visible.clone();
         factory.connect_setup(move |_, item| visible.borrow_mut().push(item.downgrade()));
         let visible = self.visible.clone();
-        factory.connect_teardown(move |_, item| visible.borrow_mut().retain(|weak| weak != item));
+        let bindings = Rc::new(RefCell::new(HashMap::new()));
+        let bound = bindings.clone();
+        factory.connect_teardown(move |_, item| {
+            bound.borrow_mut().remove(item);
+            visible.borrow_mut().retain(|weak| weak != item);
+        });
         let tracks = self.clone();
         let playback = player.clone();
         factory.connect_bind(move |_, item| {
@@ -132,14 +138,25 @@ impl Tracks {
             let state = tracks.state.borrow();
             let model = tracks.library.borrow();
             let row = &model.rows[index];
+            let value = item.item().unwrap();
+            if bindings.borrow().get(item) == Some(&value)
+                && let Some(widget) = item.child()
+            {
+                stripe(&widget, row.striped);
+                return;
+            }
+            bindings.borrow_mut().insert(item.clone(), value.clone());
+            let weak = item.downgrade();
+            let position = move || {
+                let item = weak.upgrade()?;
+                (item.item().as_ref() == Some(&value)).then(|| item.position())
+            };
             let widget = if row.id().is_some() {
                 song(&state, row, tracks.columns.get())
             } else {
                 branch(&state, row)
             };
-            if row.striped {
-                widget.add_css_class("striped");
-            }
+            stripe(&widget, row.striped);
             let click = gtk::GestureClick::builder().button(0).build();
             let tracks = tracks.clone();
             let model = tracks.clone();
@@ -147,7 +164,11 @@ impl Tracks {
             let controller = player.clone();
             let list = row.list;
             let expandable = row.expandable;
+            let clicked = position.clone();
             click.connect_pressed(move |g, count, x, y| {
+                let Some(index) = clicked().map(|i| i as usize) else {
+                    return;
+                };
                 if let Some(id) = list
                     && player.snapshot().playlist != list
                 {
@@ -181,27 +202,44 @@ impl Tracks {
             if list.is_some() {
                 widget.add_controller(super::file_drop(&playback, list));
             }
-            if list.is_some() && state.query.is_empty() {
-                if row.id().is_some() {
+            if let Some(list) = list
+                && state.query.is_empty()
+            {
+                if let Some(id) = row.id() {
                     let drag = gtk::DragSource::builder()
                         .actions(gdk::DragAction::MOVE)
                         .build();
                     drag.connect_prepare(move |_, _, _| {
-                        Some(gdk::ContentProvider::for_value(&(index as u32).to_value()))
+                        Some(gdk::ContentProvider::for_value(
+                            &BoxedAnyObject::new((list, id)).to_value(),
+                        ))
                     });
                     widget.add_controller(drag);
                 }
-                let drop = gtk::DropTarget::new(u32::static_type(), gdk::DragAction::MOVE);
+                let drop =
+                    gtk::DropTarget::new(BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
                 drop.connect_drop(move |target, value, _, y| {
-                    let Ok(from) = value.get::<u32>() else {
+                    let (Some(index), Ok(source)) = (position(), value.get::<BoxedAnyObject>())
+                    else {
                         return false;
                     };
-                    let from = from as usize;
+                    let Ok(source) = source.try_borrow::<(PlaylistId, TrackId)>() else {
+                        return false;
+                    };
+                    let Some(from) = tracks
+                        .library
+                        .borrow()
+                        .rows
+                        .iter()
+                        .position(|row| row.list.zip(row.id()) == Some(*source))
+                    else {
+                        return false;
+                    };
                     tracks.sync_selection(from);
                     let lib = tracks.library.borrow();
                     let Some(command) = lib.reorder(
                         from,
-                        index,
+                        index as usize,
                         y > f64::from(target.widget().unwrap().height()) / 2.,
                     ) else {
                         return false;
@@ -288,7 +326,7 @@ impl Tracks {
         let expanded = model.rows.len() != self.items.n_items() as usize;
         drop(model);
         if expanded {
-            self.replace();
+            self.replace(&[]);
         }
         self.focus_row(view, index, false);
     }
@@ -315,15 +353,14 @@ impl Tracks {
         self.library
             .borrow_mut()
             .toggle(index, &self.state.borrow());
-        self.replace();
+        self.replace(&[]);
     }
 
-    fn replace(&self) {
+    fn replace(&self, previous: &[Row]) {
         let model = self.library.borrow();
-        let titles = model.rows.iter().map(|row| row.title()).collect::<Vec<_>>();
         // 原生列表替换模型时会先清空选区，不能把这个临时状态写回。
         self.selection.block_signal(&self.changed);
-        self.items.splice(0, self.items.n_items(), &titles);
+        self.splice(previous, &model.rows);
         let selected = gtk::Bitset::new_empty();
         for i in 0..model.rows.len() {
             if model.selected(i) {
@@ -333,6 +370,37 @@ impl Tracks {
         self.selection
             .set_selection(&selected, &gtk::Bitset::new_range(0, self.items.n_items()));
         self.selection.unblock_signal(&self.changed);
+    }
+
+    fn splice(&self, previous: &[Row], rows: &[Row]) {
+        let mut headers = Vec::new();
+        let mut start = 0;
+        for (a, b) in previous.iter().zip(rows) {
+            if !a.same_content(b) {
+                if a.list.is_none() || a.list != b.list || a.id().is_some() || b.id().is_some() {
+                    break;
+                }
+                headers.push(start);
+            }
+            start += 1;
+        }
+        let suffix = previous[start..]
+            .iter()
+            .rev()
+            .zip(rows[start..].iter().rev())
+            .take_while(|(a, b)| a.same_content(b))
+            .count();
+        let titles = rows[start..rows.len() - suffix]
+            .iter()
+            .map(Row::title)
+            .collect::<Vec<_>>();
+        let removed = self.items.n_items() - (start + suffix) as u32;
+        if removed > 0 || !titles.is_empty() {
+            self.items.splice(start as u32, removed, &titles);
+        }
+        for i in headers {
+            self.items.splice(i as u32, 1, &[rows[i].title()]);
+        }
     }
 
     pub fn update(
@@ -356,11 +424,26 @@ impl Tracks {
         let redraw = self.columns.replace(columns) != columns || old.theme != state.theme;
         let active = old_id != new_id || old.playing_list != state.playing_list;
         if changed || redraw {
+            let reuse =
+                !redraw && !active && old.query == state.query && old.grouping == state.grouping;
             drop(old);
             self.state.replace(state.clone());
             if changed {
-                self.library.borrow_mut().rebuild(state);
-                self.replace();
+                let mut model = self.library.borrow_mut();
+                let previous = if reuse {
+                    std::mem::take(&mut model.rows)
+                } else {
+                    Vec::new()
+                };
+                model.rebuild(state);
+                let keep_top = !previous.is_empty()
+                    && previous.len() < model.rows.len()
+                    && view.vadjustment().is_some_and(|a| a.value() <= a.lower());
+                drop(model);
+                self.replace(&previous);
+                if keep_top {
+                    let _ = view.activate_action("list.scroll-to-item", Some(&0u32.to_variant()));
+                }
             } else {
                 let factory = view.factory();
                 view.set_factory(None::<&gtk::ListItemFactory>);
@@ -400,6 +483,14 @@ impl Tracks {
             }
         }
         self.library.borrow().empty_hint(state)
+    }
+}
+
+fn stripe(widget: &impl IsA<gtk::Widget>, striped: bool) {
+    if striped {
+        widget.add_css_class("striped");
+    } else {
+        widget.remove_css_class("striped");
     }
 }
 

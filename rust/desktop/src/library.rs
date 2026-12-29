@@ -31,6 +31,16 @@ impl Row {
         }
     }
 
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.list == other.list
+            && self.song == other.song
+            && self.header == other.header
+            && self.duration == other.duration
+            && self.expanded == other.expanded
+            && self.expandable == other.expandable
+            && self.group == other.group
+    }
+
     pub fn id(&self) -> Option<TrackId> {
         self.song.as_ref().map(|song| song.id)
     }

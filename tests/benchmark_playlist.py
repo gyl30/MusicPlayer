@@ -20,24 +20,24 @@ def measure(binary):
     data = profile_root() / "rust"
     app = subprocess.Popen([binary], env=player_env(data))
 
-    def row():
-        return window.get_image(48, 359, 55, 22, X.ZPixmap, 0xffffffff).data
+    def row(number=2):
+        return window.get_image(48, 319 + (number - 1) * 40, 55, 22, X.ZPixmap, 0xffffffff).data
 
-    def change(undo, expected):
+    def change(undo, expected, track=1):
         keys = ["Control_L", "z"] if undo else ["Delete"]
         codes = [screen.keysym_to_keycode(XK.string_to_keysym(key)) for key in keys]
-        if row() == expected:
-            raise AssertionError("操作前第二行已是目标歌曲")
+        if row(track + 1) == expected:
+            raise AssertionError("操作前下一行已是目标歌曲")
         start = time.monotonic_ns()
         for code in codes:
             xtest.fake_input(screen, X.KeyPress, code)
         for code in reversed(codes):
             xtest.fake_input(screen, X.KeyRelease, code)
         screen.sync()
-        wait_for(lambda: row() == expected, "第二行没有显示预期歌曲", interval=.0005)
+        wait_for(lambda: row(track + 1) == expected, "下一行没有显示预期歌曲", interval=.0005)
         elapsed = (time.monotonic_ns() - start) / 1e6
         tracks = db.execute("SELECT track FROM entries WHERE list=1 ORDER BY position").fetchall()
-        if tracks != [(i,) for i in range(1 if undo else 2, 1001)]:
+        if tracks != [(i,) for i in range(1, 1001) if undo or i != track]:
             raise AssertionError("歌单顺序与预期不符")
         return elapsed
 
@@ -51,7 +51,7 @@ def measure(binary):
             collapsed = wait_for(lambda: (pixels := row()) != blank and pixels, "歌单尚未载入")
             click(22, 290)
             second = wait_for(lambda: (pixels := row()) != collapsed and pixels, "未展开默认歌单")
-            third = window.get_image(48, 399, 55, 22, X.ZPixmap, 0xffffffff).data
+            third = row(3)
             if second == third:
                 raise AssertionError("无法区分第二、三首歌")
             remove, undo = [], []
@@ -60,6 +60,13 @@ def measure(binary):
                 remove.append(change(False, third))
                 time.sleep(.12)
                 undo.append(change(True, second))
+            fifth, sixth = row(5), row(6)
+            click(125, 450)
+            change(False, sixth, track=4)
+            time.sleep(.12)
+            change(True, fifth, track=4)
+            if row() != second:
+                raise AssertionError("撤销后列表顶部发生跳动")
             if db.execute("SELECT count(*) FROM entries").fetchone() != (40000,):
                 raise AssertionError("歌单条目数量不符")
         close_player(screen, window)
