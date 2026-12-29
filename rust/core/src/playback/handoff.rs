@@ -208,10 +208,10 @@ mod tests {
         handoff.prepare(&loader, format(), 2, path, 0.5);
         assert_eq!(handoff.promote(2, path, &mut current), None);
         let mut head = 0;
-        while stream.next_if_eq(&0.25).is_some() {
+        while stream.next_if(|s| (*s - 0.25).abs() < 0.00001).is_some() {
             head += 1;
         }
-        assert!((3196..=3200).contains(&head), "{head}");
+        assert_eq!(head, 3200);
         handoff.ended.try_recv().unwrap();
         assert_eq!(handoff.promote(1, path, &mut current), None);
         assert_eq!(handoff.promote(2, path, &mut current), Some(Some(200)));
@@ -271,7 +271,9 @@ mod tests {
         let sound = format()
             .render(input(1, 8000, samples), control.clone(), 100)
             .unwrap();
-        assert!(sound.take(32).eq([-0.5; 32]));
+        let first: Vec<_> = sound.take(32).collect();
+        assert_eq!(first.len(), 32);
+        assert!(first.iter().all(|s| (*s + 0.5).abs() < 0.00001));
         assert!(matches!(
             control.lock().unwrap().position,
             Position::Current(100)
@@ -299,5 +301,69 @@ mod tests {
         control.lock().unwrap().position = Position::Seek(100);
         let remaining = sound.skip(159).collect::<Vec<_>>();
         assert_eq!(remaining, vec![-0.5; 3200]);
+    }
+
+    #[test]
+    fn resampling_keeps_short_and_partial_blocks() {
+        for (input_rate, output_rate) in [
+            (8000, 16000),
+            (32000, 48000),
+            (44100, 48000),
+            (96000, 44100),
+            (384000, 24000),
+        ] {
+            let format = Format {
+                channels: ChannelCount::new(2).unwrap(),
+                rate: SampleRate::new(output_rate).unwrap(),
+            };
+            for frames in [
+                1, 2, 31, 64, 65, 129, 255, 256, 257, 999, 1023, 1024, 1025, 2051,
+            ] {
+                let sound = format
+                    .render(
+                        input(2, input_rate, [0.25, -0.5].repeat(frames)),
+                        Control::new(0, 1.),
+                        0,
+                    )
+                    .unwrap();
+                let pcm = sound.collect::<Vec<_>>();
+                let expected = (frames * output_rate as usize).div_ceil(input_rate as usize);
+                assert_eq!(
+                    pcm.len(),
+                    expected * 2,
+                    "{input_rate} → {output_rate}，{frames} 帧"
+                );
+                assert!(
+                    pcm.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .all(|[l, r]| (*l - 0.25).abs() < 0.0001 && (*r + 0.5).abs() < 0.0001)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seek_resets_filter_history_at_a_stereo_frame_boundary() {
+        let format = Format {
+            channels: ChannelCount::new(2).unwrap(),
+            rate: SampleRate::new(44100).unwrap(),
+        };
+        let control = Control::new(0, 1.);
+        let samples = [[0.25, -0.5].repeat(9600), [-0.25, 0.5].repeat(9600)].concat();
+        let mut sound = format
+            .render(input(2, 96000, samples), control.clone(), 0)
+            .unwrap();
+        assert!(sound.next().unwrap() > 0.);
+        control.lock().unwrap().position = Position::Seek(100);
+        let remaining = sound.skip(439).collect::<Vec<_>>();
+        assert_eq!(remaining.len(), 8820);
+        assert!(
+            remaining
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|[l, r]| (*l + 0.25).abs() < 0.0001 && (*r - 0.5).abs() < 0.0001)
+        );
     }
 }

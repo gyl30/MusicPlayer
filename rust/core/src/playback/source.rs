@@ -1,3 +1,5 @@
+mod resample;
+
 use anyhow::{Context, Result, ensure};
 use rodio::{
     ChannelCount, Decoder, SampleRate, Source,
@@ -91,13 +93,20 @@ pub(super) struct Format {
     pub rate: SampleRate,
 }
 
+// Rodio 向下取整到采样数。保留半个采样的舍入余量，确保 44.1 kHz 等频率下的更新落在帧边界。
+fn control_period(rate: SampleRate, channels: ChannelCount) -> Duration {
+    let frames = (rate.get() / 200).max(1) as f64;
+    Duration::from_secs_f64((frames + 0.5 / f64::from(channels.get())) / f64::from(rate.get()))
+}
+
 impl Format {
     pub fn render(
         self,
-        mut input: Sound,
+        input: Sound,
         control: Arc<Mutex<Control>>,
         position: u64,
     ) -> Result<Sound> {
+        let mut input = resample::convert(input, self.rate)?;
         let mut prefix = Vec::new();
         if position == 0 {
             let count = (1024 * input.channels().get() as usize).min(32768);
@@ -113,7 +122,7 @@ impl Format {
             source.try_seek(Duration::from_millis(position))?;
         }
         let clock = control.clone();
-        let period = Duration::from_millis(5);
+        let period = control_period(source.sample_rate(), source.channels());
         // 设备断开后可能再无音频回调，控制线程不能同步等待 Player::try_seek。
         let controlled = source.periodic_access(period, move |track| {
             let Ok(mut state) = clock.try_lock() else {
@@ -141,7 +150,7 @@ impl Format {
         let converted = UniformSourceIterator::new(controlled, self.channels, self.rate);
         let gain = control.lock().unwrap().gain;
         Ok(Box::new(converted.amplify(gain).periodic_access(
-            period,
+            control_period(self.rate, self.channels),
             move |source| {
                 if let Ok(state) = control.try_lock() {
                     source.set_factor(state.gain);
@@ -194,5 +203,36 @@ mod tests {
             assert!(error < 0.005, "从 {start} ms 跳转后波形偏差 {error}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn downsampling_preserves_audible_tones_and_rejects_aliasing() {
+        use rodio::buffer::SamplesBuffer;
+        for target in [44100, 48000] {
+            let rms = |hz: f64| {
+                let mono = ChannelCount::new(1).unwrap();
+                let samples = (0..9600)
+                    .map(|i| (std::f64::consts::TAU * hz * i as f64 / 96000.).sin() as f32 * 0.5)
+                    .collect::<Vec<_>>();
+                let input = SamplesBuffer::new(mono, SampleRate::new(96000).unwrap(), samples);
+                let format = Format {
+                    channels: mono,
+                    rate: SampleRate::new(target).unwrap(),
+                };
+                let pcm: Vec<_> = format
+                    .render(Box::new(input), Control::new(0, 1.), 0)
+                    .unwrap()
+                    .collect();
+                assert_eq!(pcm.len(), target as usize / 10);
+                let middle = &pcm[pcm.len() / 10..pcm.len() * 9 / 10];
+                (middle.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / middle.len() as f64)
+                    .sqrt()
+            };
+            let pass = rms(1000.);
+            let stop = rms(30000.);
+            eprintln!("{target} Hz 通带 {pass} 阻带 {stop}");
+            assert!((pass - 0.5 / 2_f64.sqrt()).abs() < 0.001);
+            assert!(stop < 0.001 * pass, "{target} Hz 输出发生混叠，RMS {stop}");
+        }
     }
 }

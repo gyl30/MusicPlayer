@@ -50,18 +50,42 @@ fn fixture(
     assert_eq!(pcm.len(), frames * channels, "{name} 单曲解码长度");
     assert!(pcm.iter().any(|v| v.abs() > 0.05));
 
-    // 直接按时间坐标插值，独立于播放链的预读、重采样及声道转换。
-    let mut reference = Vec::new();
-    for frame in 0..(frames * OUTPUT_RATE).div_ceil(rate) {
-        let pos = frame * rate;
-        let left = pos / OUTPUT_RATE;
-        let right = (left + 1).min(frames - 1);
-        let t = (pos % OUTPUT_RATE) as f64 / OUTPUT_RATE as f64;
-        for channel in 0..2 {
-            let sample = |i| pcm[i * channels + channel % channels] as f64;
-            reference.push((sample(left) * (1. - t) + sample(right) * t) as f32);
-        }
-    }
+    // 用独立的 FFmpeg 进程做整段重采样，对照播放器分块转换、预读与尾帧处理。
+    let raw = path.with_extension("f32le");
+    std::fs::write(
+        &raw,
+        pcm.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let output = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            &rate.to_string(),
+            "-ac",
+            &channels.to_string(),
+            "-i",
+        ])
+        .arg(raw)
+        .args(["-ar", &OUTPUT_RATE.to_string(), "-f", "f32le", "-"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{name}");
+    let mono_or_stereo = output
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes);
+    let reference: Vec<_> = mono_or_stereo
+        .flat_map(|s| std::iter::repeat_n(s, 2 / channels))
+        .collect();
+    assert_eq!(reference.len(), (frames * OUTPUT_RATE).div_ceil(rate) * 2);
     (path, reference)
 }
 
