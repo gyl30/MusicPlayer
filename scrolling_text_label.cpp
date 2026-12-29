@@ -116,6 +116,14 @@ void scrolling_text_label::showEvent(QShowEvent* event)
     refresh_scroll_state();
 }
 
+void scrolling_text_label::hideEvent(QHideEvent* event)
+{
+    if (intro_delay_.isActive() || scroll_timer_.isActive()) intro_pending_ = true;
+    intro_delay_.stop();
+    scroll_timer_.stop();
+    QLabel::hideEvent(event);
+}
+
 void scrolling_text_label::enterEvent(QEnterEvent* event)
 {
     QLabel::enterEvent(event);
@@ -142,9 +150,10 @@ void scrolling_text_label::refresh_scroll_state()
         return;
     }
     // 文本在布局完成、可见后才能确定是否溢出，此时再开始开场停留。
-    if (intro_pending_ && isVisible())
+    if (intro_pending_ && isVisible() && !window()->isMinimized())
     {
         intro_pending_ = false;
-        intro_delay_.start();
+        if (scroll_offset_px_ > 0) scroll_timer_.start(kScrollIntervalMs);
+        else intro_delay_.start();
     }
 }

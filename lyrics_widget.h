@@ -79,6 +79,7 @@ class lyrics_widget : public QWidget
     void on_animation_timer();
 
    private:
+    void start_animation();
     void update_fonts();
     void update_layout();
     void draw_active(QPainter& painter, const QRectF& rect);

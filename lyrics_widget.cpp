@@ -39,10 +39,7 @@ lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
     manual_scroll_hold_ = new QTimer(this);
     manual_scroll_hold_->setSingleShot(true);
     manual_scroll_hold_->setInterval(kManualScrollHoldMs);
-    connect(manual_scroll_hold_, &QTimer::timeout, this, [this]
-    {
-        if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
-    });
+    connect(manual_scroll_hold_, &QTimer::timeout, this, &lyrics_widget::start_animation);
     setMouseTracking(true);
 
     setAttribute(Qt::WA_OpaquePaintEvent, false);
@@ -70,7 +67,7 @@ void lyrics_widget::set_lyrics(const QList<LyricLine>& lyrics)
     layout_dirty_ = true;
     setAccessibleDescription({});
     if (lyrics_.isEmpty()) animation_timer_->stop();
-    else if (isVisible()) animation_timer_->start();
+    else start_animation();
     update();
 }
 
@@ -109,7 +106,7 @@ void lyrics_widget::set_current_time(qint64 time_ms)
             highlights_ = lyrics_parser::highlights(lyrics_[current_index_], end);
         }
         setAccessibleDescription(current_index_ >= 0 ? lyrics_[current_index_].text : QString());
-        if (isVisible()) animation_timer_->start();
+        start_animation();
         update();
     }
     const auto next = std::upper_bound(highlights_.cbegin(), highlights_.cend(), time_ms,
@@ -157,7 +154,7 @@ void lyrics_widget::changeEvent(QEvent* event)
     QWidget::changeEvent(event);
     if (event->type() != QEvent::FontChange) return;
     update_fonts();
-    if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
+    start_animation();
     update();
 }
 
@@ -168,13 +165,13 @@ void lyrics_widget::resizeEvent(QResizeEvent* event)
     // 当前行以垂直中心为准，高度变化时先随中心平移，避免歌词短暂移出可见区域。
     scroll_clock_.invalidate();
     if (event->oldSize().isValid()) current_scroll_y_ += (height() - event->oldSize().height()) / 2.0;
-    if (isVisible() && !lyrics_.isEmpty()) animation_timer_->start();
+    start_animation();
 }
 
 void lyrics_widget::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
-    if (!lyrics_.isEmpty()) animation_timer_->start();
+    start_animation();
 }
 
 void lyrics_widget::hideEvent(QHideEvent* event)
@@ -275,6 +272,13 @@ void lyrics_widget::update_layout()
     }
 
     layout_dirty_ = false;
+}
+
+void lyrics_widget::start_animation()
+{
+    // Qt 最小化时仍可能报告子控件可见，进度更新不能重新启动动画。
+    if (isVisible() && !window()->isMinimized() && !lyrics_.isEmpty() && !manual_scroll_hold_->isActive())
+        animation_timer_->start();
 }
 
 void lyrics_widget::on_animation_timer()
