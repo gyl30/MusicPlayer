@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, bounded};
 use handoff::{Handoff, Loader};
 use rodio::{
-    CpalError, CpalErrorKind, DeviceSinkBuilder, DeviceTrait, MixerDeviceSink, Source,
+    CpalError, CpalErrorKind, DeviceSinkBuilder, DeviceSinkError, DeviceTrait, MixerDeviceSink,
+    Source,
     cpal::{self, traits::HostTrait},
 };
 use source::{Control, Format, Position, Sound, decode};
@@ -71,6 +72,18 @@ impl DeviceErrors {
     }
 }
 
+fn short_period(config: &cpal::SupportedStreamConfig) -> Option<cpal::FrameCount> {
+    const FRAMES: cpal::FrameCount = 768;
+    match *config.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max }
+            if config.sample_rate() <= cpal::SAMPLE_RATE_48K && (min..=max).contains(&FRAMES) =>
+        {
+            Some(FRAMES)
+        }
+        _ => None,
+    }
+}
+
 impl Device {
     fn format(&self) -> Format {
         Format {
@@ -79,30 +92,41 @@ impl Device {
         }
     }
 
-    fn open() -> Result<Self> {
-        let connect = |builder: DeviceSinkBuilder| {
-            let (errors, report) = DeviceErrors::channel();
-            let mut stream = builder
-                .with_buffer_size(cpal::BufferSize::Fixed(1024))
-                .with_error_callback(report)
-                .open_sink_or_fallback()?;
-            stream.log_on_drop(false);
-            Ok(Self { stream, errors })
+    fn connect(device: cpal::Device) -> Result<Self, DeviceSinkError> {
+        let config = device
+            .default_output_config()
+            .map_err(DeviceSinkError::DefaultSinkConfigError)?;
+        let (errors, report) = DeviceErrors::channel();
+        let builder = |frames| {
+            DeviceSinkBuilder::default()
+                .with_device(device.clone())
+                .with_supported_config(&config)
+                .with_buffer_size(cpal::BufferSize::Fixed(frames))
+                .with_error_callback(report.clone())
         };
-        DeviceSinkBuilder::from_default_device()
-            .and_then(connect)
+        let fallback = || builder(1024).open_sink_or_fallback();
+        let mut stream = match short_period(&config) {
+            Some(frames) => builder(frames).open_stream().or_else(|_| fallback())?,
+            None => fallback()?,
+        };
+        stream.log_on_drop(false);
+        Ok(Self { stream, errors })
+    }
+
+    fn open() -> Result<Self> {
+        let host = cpal::default_host();
+        host.default_output_device()
+            .ok_or(DeviceSinkError::NoDevice)
+            .and_then(Self::connect)
             .or_else(|original| {
-                cpal::default_host()
-                    .output_devices()
+                host.output_devices()
                     .ok()
                     .and_then(|mut devices| {
                         devices.find_map(|device| {
                             if device.description().ok()?.driver()? == "null" {
                                 return None;
                             }
-                            DeviceSinkBuilder::from_device(device)
-                                .and_then(connect)
-                                .ok()
+                            Self::connect(device).ok()
                         })
                     })
                     .ok_or(original)
@@ -265,6 +289,38 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_period_requires_a_supported_size_and_standard_output_rate() {
+        use cpal::SupportedBufferSize::{Range, Unknown};
+        let period = |rate, sizes| {
+            short_period(&cpal::SupportedStreamConfig::new(
+                2,
+                rate,
+                sizes,
+                cpal::SampleFormat::F32,
+            ))
+        };
+        let supported = Range {
+            min: 256,
+            max: 2048,
+        };
+        assert_eq!(period(44100, supported), Some(768));
+        assert_eq!(period(48000, supported), Some(768));
+        assert_eq!(period(96000, supported), None);
+        assert_eq!(
+            period(
+                48000,
+                Range {
+                    min: 1024,
+                    max: 2048
+                }
+            ),
+            None
+        );
+        assert_eq!(period(48000, Range { min: 256, max: 512 }), None);
+        assert_eq!(period(48000, Unknown), None);
+    }
 
     #[test]
     fn transient_error_does_not_mask_a_single_disconnect() {
