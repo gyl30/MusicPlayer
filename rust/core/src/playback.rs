@@ -1,3 +1,4 @@
+mod fade;
 mod handoff;
 mod source;
 use crate::{Playback, Snapshot, TrackId};
@@ -11,7 +12,7 @@ use rodio::{
 use source::{Control, Format, Position, decode};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
@@ -104,7 +105,7 @@ impl Device {
 }
 
 struct TrackOutput {
-    player: rodio::Player,
+    level: Arc<fade::Level>,
     control: Arc<Mutex<Control>>,
     handoff: Arc<Handoff>,
     format: Format,
@@ -138,15 +139,11 @@ impl Output {
         };
         let control = Control::new(position, self.gain.unwrap_or(1.));
         let source = format.render(decoder, control.clone(), position)?;
-        let player = rodio::Player::connect_new(stream.mixer());
-        player.set_volume(volume as f32 / 100.);
-        if paused {
-            player.pause();
-        }
+        let level = fade::Level::new(volume, paused);
         let handoff = Arc::new(Handoff::default());
-        player.append(handoff.chain(source));
+        stream.mixer().add(level.apply(handoff.chain(source)));
         self.sink = Some(TrackOutput {
-            player,
+            level,
             control,
             handoff,
             format,
@@ -186,7 +183,9 @@ impl Output {
 
     pub fn stop(&mut self) {
         self.cancel_preload();
-        self.sink = None;
+        if let Some(sink) = self.sink.take() {
+            sink.level.retired.store(true, Relaxed);
+        }
     }
 
     pub fn disconnect(&mut self) {
@@ -196,11 +195,7 @@ impl Output {
 
     pub fn pause(&self, paused: bool) {
         if let Some(sink) = &self.sink {
-            if paused {
-                sink.player.pause();
-            } else {
-                sink.player.play();
-            }
+            sink.level.paused.store(paused, Relaxed);
         }
     }
 
@@ -214,7 +209,7 @@ impl Output {
 
     pub fn volume(&self, volume: u8) {
         if let Some(sink) = &self.sink {
-            sink.player.set_volume(volume as f32 / 100.);
+            sink.level.volume.store(volume, Relaxed);
         }
     }
 

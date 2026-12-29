@@ -66,6 +66,33 @@ def samples(pipe):
     raise RuntimeError("虚拟声卡录音中断")
 
 
+def measure_fades(audio):
+    def transition(target):
+        last = None
+        peak = stable = 0
+        deadline = time.monotonic() + 4
+        for received, value in audio:
+            if received > deadline:
+                raise AssertionError(f"未到达目标电平 {target}，最后样本为 {value}")
+            if last is not None:
+                peak = max(peak, abs(value - last))
+            last = value
+            stable = stable + 1 if abs(value - target) < 70 else 0
+            if stable >= 1000:
+                return peak
+
+    transition(4000)
+    xdo("key", "space")
+    pause = transition(0)
+    xdo("key", "space")
+    resume = transition(4000)
+    click(125, 370, 2)
+    switch = transition(8000)
+    print("暂停、恢复、手动切歌最大相邻采样差", pause, resume, switch, flush=True)
+    if max(pause, resume, switch) >= 200:
+        raise AssertionError("电平跳变达到首段信号幅度的 5%")
+
+
 def measure(screen, audio):
     def transition(source, target, start, timeout=5):
         silent = longest = stable = unexpected = 0
@@ -203,12 +230,12 @@ def soak_playback(app, pipe, database, seconds):
     raise RuntimeError("连续播放过程中音频流中断")
 
 
-def check(binary, strict, mixed, soak, env):
+def check(binary, args, env):
     root = profile_root()
     screen = display.Display()
     app = recorder = None
     try:
-        tracks = mixed_signals(root) if mixed or soak else signals(root)
+        tracks = mixed_signals(root) if args.mixed or args.soak else signals(root)
         app = subprocess.Popen([binary, *tracks], env=env)
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
@@ -218,16 +245,18 @@ def check(binary, strict, mixed, soak, env):
                                      "--channels=1", f"--rate={RATE}", "--latency-msec=5"],
                                     stdout=subprocess.PIPE, env=env)
         click(125, 330, 2)
-        if soak:
-            soak_playback(app, recorder.stdout, root / "rust/library.sqlite3", soak)
+        if args.soak:
+            soak_playback(app, recorder.stdout, root / "rust/library.sqlite3", args.soak)
+        elif args.fades:
+            measure_fades(samples(recorder.stdout))
         else:
             audio = samples(recorder.stdout)
-            gap = measure_mixed(audio) if mixed else measure(screen, audio)
+            gap = measure_mixed(audio) if args.mixed else measure(screen, audio)
+            if args.strict and gap > RATE / 1000:
+                raise AssertionError(f"自然衔接静音超过 1 毫秒，共 {gap} 帧")
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
-        if not soak and strict and gap > RATE / 1000:
-            raise AssertionError(f"自然衔接静音超过 1 毫秒，共 {gap} 帧")
     finally:
         for process in (app, recorder):
             if process and process.poll() is None:
@@ -240,17 +269,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--strict", action="store_true", help="检查自动切歌静音不超过 1 毫秒")
-    parser.add_argument("--mixed", action="store_true", help="用 FFmpeg 生成不同格式的信号，检查连续播放波形")
-    parser.add_argument("--soak", type=int, metavar="秒", help="循环播放混合格式信号并记录资源占用")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fades", action="store_true", help="检查手动切歌与暂停恢复的电平变化")
+    mode.add_argument("--mixed", action="store_true", help="用 FFmpeg 生成不同格式的信号，检查连续播放波形")
+    mode.add_argument("--soak", type=int, metavar="秒", help="循环播放混合格式信号并记录资源占用")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.soak is not None and (args.soak < 10 or args.mixed or args.strict):
-        parser.error("--soak 至少为 10 秒，并且需单独使用")
+    if args.soak is not None and args.soak < 10:
+        parser.error("--soak 至少为 10 秒")
+    if args.strict and (args.soak or args.fades):
+        parser.error("--strict 仅用于自然衔接检查")
     if args.child:
         with audio_server(profile_root()) as env:
-            check(args.binary, args.strict, args.mixed, args.soak, env)
+            check(args.binary, args, env)
     else:
-        flags = [flag for flag, enabled in [("--strict", args.strict), ("--mixed", args.mixed)] if enabled]
+        flags = [f"--{name}" for name in ("strict", "mixed", "fades") if getattr(args, name)]
         if args.soak:
             flags.extend(["--soak", args.soak])
         run_isolated(__file__, args.binary.resolve(strict=True), *flags, timeout=60 + (args.soak or 0))
