@@ -34,12 +34,18 @@ impl Control {
 
 pub(super) fn decode(path: &Path) -> Result<Sound> {
     ensure!(path.is_file(), "找不到音频文件");
-    match Decoder::try_from(File::open(path)?) {
-        Ok(source) => Ok(Box::new(source)),
-        Err(_) => Ok(Box::new(
-            crate::av::Audio::open(path).context("无法解码此文件")?,
-        )),
+    let rodio = || -> Result<Sound> { Ok(Box::new(Decoder::try_from(File::open(path)?)?)) };
+    let ffmpeg = || -> Result<Sound> { Ok(Box::new(crate::av::Audio::open(path)?)) };
+    // MP4 的编辑列表记录了 AAC 编码器预卷，交给 FFmpeg 跳过。
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("m4a") || ext.eq_ignore_ascii_case("mp4"))
+    {
+        ffmpeg().or_else(|_| rodio())
+    } else {
+        rodio().or_else(|_| ffmpeg())
     }
+    .context("无法解码此文件")
 }
 
 struct Primed {
@@ -142,5 +148,51 @@ impl Format {
                 }
             },
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "需要 FFmpeg 生成带编码填充的 AAC 样本"]
+    fn aac_respects_audio_end_after_seeking() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mono.m4a");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:r=44100:d=1",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path)
+            .status()?;
+        assert!(status.success());
+        let mut source = decode(&path)?;
+        let channels = source.channels().get() as usize;
+        let original: Vec<_> = source.by_ref().collect();
+        assert_eq!(original.len(), 44100 * channels);
+        for start in [900, 200, 0] {
+            source.try_seek(Duration::from_millis(start))?;
+            let offset = start as usize * 44100 / 1000 * channels;
+            let expected = &original[offset..];
+            let pcm: Vec<_> = source.by_ref().collect();
+            assert_eq!(pcm.len(), expected.len(), "从 {start} ms 开始");
+            let error = pcm
+                .iter()
+                .zip(expected)
+                .take(1024 * channels)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(error < 0.005, "从 {start} ms 跳转后波形偏差 {error}");
+        }
+        Ok(())
     }
 }

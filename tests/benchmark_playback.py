@@ -6,7 +6,6 @@ from pathlib import Path
 import select
 import struct
 import subprocess
-import sys
 import time
 import wave
 
@@ -18,6 +17,24 @@ from x11_session import close_player, player_env, profile_root, run_isolated, vi
 
 
 RATE = 44100
+MIXED = [
+    (300, 44100, 2, "flac", "flac"),
+    (350, 48000, 1, "mp3", "libmp3lame"),
+    (400, 32000, 2, "m4a", "aac"),
+    (450, 44100, 1, "mp4", "aac"),
+    (500, 96000, 2, "flac", "flac"),
+]
+
+
+def mixed_signals(root):
+    paths = []
+    for i, (hz, rate, channels, ext, encoder) in enumerate(MIXED):
+        path = root / f"{i}.{ext}"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        f"sine=f={hz}:r={rate}:d=1", "-ac", str(channels), "-c:a", encoder, path],
+                       check=True, timeout=10)
+        paths.append(path)
+    return paths
 
 
 def signals(root):
@@ -95,7 +112,38 @@ def measure(screen, audio):
     return max(first, second)
 
 
-def check(binary, strict):
+def measure_mixed(audio):
+    signal = []
+    deadline = time.monotonic() + 10
+    for received, sample in audio:
+        if received > deadline:
+            raise AssertionError("未录到完整的混合格式序列")
+        if signal or abs(sample) >= 120:
+            signal.append(sample)
+        if len(signal) >= RATE * len(MIXED) - RATE // 10:
+            break
+
+    # 每段中间半秒的上升过零次数可以区分曲目，避开有损编码的首尾振铃。
+    for i, (hz, *_) in enumerate(MIXED):
+        start = i * RATE + RATE // 4
+        part = signal[start:start + RATE // 2]
+        cycles = sum(a <= 0 < b for a, b in zip(part, part[1:]))
+        if abs(2 * cycles - hz) > 4:
+            raise AssertionError(f"第 {i + 1} 段应为 {hz} Hz，实测约 {2 * cycles} Hz")
+    silent = longest = jump = 0
+    for left, right in zip(signal, signal[1:]):
+        silent = silent + 1 if abs(right) < 40 else 0
+        longest = max(longest, silent)
+        jump = max(jump, abs(left - right))
+    peak = max(map(abs, signal))
+    print("最长近静音帧", longest, "最大相邻采样差", jump, "峰值", peak, flush=True)
+    # 最高 500 Hz 的正弦每帧变化不到峰值的 8%，为编码失真留出余量。
+    if jump > peak / 4:
+        raise AssertionError("混合格式连播出现异常波形跳变")
+    return longest
+
+
+def check(binary, strict, mixed):
     root = profile_root()
     native = root / "native"
     config = root / "asound.conf"
@@ -111,7 +159,8 @@ def check(binary, strict):
     app = recorder = None
     try:
         wait_for(native.exists, "私有音频服务启动失败")
-        app = subprocess.Popen([binary, *signals(root)], env=env)
+        tracks = mixed_signals(root) if mixed else signals(root)
+        app = subprocess.Popen([binary, *tracks], env=env)
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
         time.sleep(.6)
@@ -120,7 +169,8 @@ def check(binary, strict):
                                      "--channels=1", f"--rate={RATE}", "--latency-msec=5"],
                                     stdout=subprocess.PIPE, env=env)
         click(125, 330, 2)
-        gap = measure(screen, samples(recorder.stdout))
+        audio = samples(recorder.stdout)
+        gap = measure_mixed(audio) if mixed else measure(screen, audio)
         close_player(screen, window)
         if app.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
@@ -138,9 +188,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--strict", action="store_true", help="检查自动切歌静音不超过 1 毫秒")
+    parser.add_argument("--mixed", action="store_true", help="用 FFmpeg 生成不同格式的信号，检查连续播放波形")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.child:
-        check(args.binary, args.strict)
+        check(args.binary, args.strict, args.mixed)
     else:
-        run_isolated(__file__, args.binary.resolve(strict=True), *(["--strict"] if args.strict else []))
+        flags = [flag for flag, enabled in [("--strict", args.strict), ("--mixed", args.mixed)] if enabled]
+        run_isolated(__file__, args.binary.resolve(strict=True), *flags)

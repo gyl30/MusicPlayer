@@ -131,6 +131,8 @@ pub struct Audio {
     decoder: codec::decoder::Audio,
     converter: Option<resampling::Context>,
     rate: SampleRate,
+    layout: ChannelLayout,
+    aac_end: Option<i64>,
     samples: Vec<f32>,
     offset: usize,
     origin_us: Option<i64>,
@@ -146,7 +148,18 @@ impl Audio {
         context.set_packet_time_base(input.time_base);
         let decoder = context.audio()?;
         let rate = SampleRate::new(decoder.rate()).context("无效采样率")?;
+        let layout = if decoder.channels() == 1 {
+            ChannelLayout::MONO
+        } else {
+            ChannelLayout::STEREO
+        };
+        let aac_end = (decoder.id() == codec::Id::AAC
+            && stream.duration() > 0
+            && stream.start_time() != ffmpeg::ffi::AV_NOPTS_VALUE)
+            .then(|| stream.start_time().saturating_add(stream.duration()));
         let mut audio = Self {
+            layout,
+            aac_end,
             input,
             decoder,
             rate,
@@ -216,7 +229,7 @@ impl Audio {
                     decoded.channel_layout(),
                     rate,
                     format::Sample::F32(format::sample::Type::Packed),
-                    ChannelLayout::STEREO,
+                    self.layout,
                     rate,
                 )?);
             }
@@ -225,10 +238,20 @@ impl Audio {
                 .as_mut()
                 .unwrap()
                 .run(&decoded, &mut output)?;
-            if output.samples() > skip {
+            // AAC 尾包可能只用到一部分采样。只在音轨声明的终点裁掉填充。
+            let mut frames = output.samples();
+            if let (Some(end), Some(pts)) = (self.aac_end, decoded.timestamp()) {
+                let remaining = end.saturating_sub(pts);
+                if remaining > 0 && remaining == decoded.packet().duration {
+                    let valid = remaining.rescale(self.input.time_base, Rational(1, rate as i32));
+                    frames = frames.min(valid as usize);
+                }
+            }
+            if frames > skip {
+                let channels = self.channels().get() as usize;
                 self.samples.clear();
                 self.samples
-                    .extend_from_slice(&output.plane::<f32>(0)[skip * 2..]);
+                    .extend_from_slice(&output.plane::<f32>(0)[skip * channels..frames * channels]);
                 self.offset = 0;
                 return Ok(());
             }
@@ -250,7 +273,7 @@ impl Iterator for Audio {
 
 impl Source for Audio {
     fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
+        ChannelCount::new(self.layout.channels() as u16).unwrap()
     }
     fn sample_rate(&self) -> SampleRate {
         self.rate
@@ -264,9 +287,16 @@ impl Source for Audio {
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         let relative = pos.as_micros().min(i64::MAX as u128) as i64;
         let target = relative.saturating_add(self.origin_us.unwrap_or_default());
+        // AAC 解码需要上一帧参与重叠相加，refill 再丢弃目标位置之前的采样。
+        let seek = if self.decoder.id() == codec::Id::AAC {
+            let frame = i64::from(self.decoder.frame_size());
+            target.saturating_sub(frame.rescale(Rational(1, self.rate.get() as i32), MICROS))
+        } else {
+            target
+        };
         self.input
             .file
-            .seek(target, ..target)
+            .seek(seek, ..target)
             .map_err(|e| SeekError::Other(Arc::new(e)))?;
         self.decoder.flush();
         self.draining = false;

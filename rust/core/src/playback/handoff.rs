@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod formats;
+
 use super::source::{Control, Format, Sound, decode};
 use crate::{TrackId, analysis::Stamp};
 use crossbeam_channel::{Receiver, Sender, bounded};
