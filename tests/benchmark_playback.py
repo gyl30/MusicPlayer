@@ -82,6 +82,14 @@ def measure_fades(audio):
                 return peak
 
     transition(4000)
+    click(425, 191)
+    mute = transition(0)
+    click(425, 191)
+    restore = transition(4000)
+    xdo("mousemove", 483, 191, "click", 5)
+    down = transition(3750)
+    xdo("click", 4)
+    up = transition(4000)
     xdo("key", "space")
     pause = transition(0)
     xdo("key", "space")
@@ -89,7 +97,8 @@ def measure_fades(audio):
     click(125, 370, 2)
     switch = transition(8000)
     print("暂停、恢复、手动切歌最大相邻采样差", pause, resume, switch, flush=True)
-    if max(pause, resume, switch) >= 200:
+    print("静音、取消静音、滚轮减小和增大音量最大相邻采样差", mute, restore, down, up, flush=True)
+    if max(pause, resume, switch, mute, restore, down, up) >= 200:
         raise AssertionError("电平跳变达到首段信号幅度的 5%")
 
 
@@ -270,7 +279,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--strict", action="store_true", help="检查自动切歌静音不超过 1 毫秒")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--fades", action="store_true", help="检查手动切歌与暂停恢复的电平变化")
+    mode.add_argument("--fades", action="store_true", help="检查音量、静音、手动切歌与暂停恢复的电平变化")
     mode.add_argument("--mixed", action="store_true", help="用 FFmpeg 生成不同格式的信号，检查连续播放波形")
     mode.add_argument("--soak", type=int, metavar="秒", help="循环播放混合格式信号并记录资源占用")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
