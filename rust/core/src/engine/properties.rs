@@ -316,6 +316,13 @@ fn duplicate_addition_in_library_reports_no_change_but_playlist_copy_selects_tar
     engine.apply(Command::AddTo(second, vec![ids[1]]), &mut audio)?;
     engine.apply(Command::AddTo(second, ids.clone()), &mut audio)?;
     assert!(engine.state.status.is_empty());
+    assert!(
+        engine
+            .state
+            .tracks
+            .iter()
+            .all(|t| t.playlist_names.as_deref() == Some("默认列表、接收"))
+    );
     engine.apply(Command::AddTo(second, ids.clone()), &mut audio)?;
     assert_eq!(engine.state.status, "所选歌曲都已在该歌单中。");
     assert!(engine.state.transfer.is_none());
@@ -512,10 +519,74 @@ fn undo_is_single_use_and_expires_without_a_playback_tick() -> Result<()> {
     engine.apply(Command::UndoRemove, &mut audio)?;
     assert!(!engine.db.contains(list, 1)? && engine.db.contains(list, 2)?);
     engine.apply(Command::Remove(None, vec![3]), &mut audio)?;
-    engine.undo_until = Some(Instant::now());
+    engine.removal.as_mut().unwrap().until = Instant::now();
     engine.apply(Command::UndoRemove, &mut audio)?;
     assert!(engine.db.get(3)?.is_none());
     engine.maintain(&mut audio)?;
-    assert!(engine.undo_until.is_none());
+    assert!(engine.removal.is_none());
+    Ok(())
+}
+
+#[test]
+fn filtered_playlist_edits_keep_both_branches_in_order_after_undo() -> Result<()> {
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let first = db.playlists()?[0].id;
+    let second = db.create("另一歌单")?;
+    let tracks = ["Blue 3", "Red", "Blue 1", "Blue 2"].map(|title| Track {
+        path: format!("{title}.wav"),
+        title: title.into(),
+        ..Track::default()
+    });
+    db.import(Some(first), &tracks)?;
+    let mut engine = Engine::new(db, "edit".into())?;
+    let mut audio = Output::default();
+    let visible =
+        |s: &Snapshot, i: usize| s.tree[i].tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    engine.apply(Command::Search("blue".into()), &mut audio)?;
+    let ids = visible(&engine.state, 0);
+    engine.apply(
+        Command::MoveTo {
+            from: first,
+            to: second,
+            ids: ids[..2].to_vec(),
+            before: None,
+        },
+        &mut audio,
+    )?;
+    assert_eq!(visible(&engine.state, 0), [ids[2]]);
+    assert_eq!(visible(&engine.state, 1), ids[..2]);
+    engine.apply(Command::Sort(second), &mut audio)?;
+    assert_eq!(visible(&engine.state, 1), [ids[1], ids[0]]);
+    engine.apply(Command::Remove(Some(second), vec![ids[1]]), &mut audio)?;
+    assert_eq!(visible(&engine.state, 1), [ids[0]]);
+    engine.apply(Command::UndoRemove, &mut audio)?;
+    assert_eq!(visible(&engine.state, 1), [ids[1], ids[0]]);
+    assert_eq!(engine.state.tree[0].total, 2);
+    Ok(())
+}
+
+#[test]
+fn local_edit_picks_up_external_changes_before_the_next_maintenance_tick() -> Result<()> {
+    let dir = tempdir()?;
+    let db = Library::open(dir.path())?;
+    let first = db.playlists()?[0].id;
+    let mut engine = Engine::new(db, "edit".into())?;
+    let mut other = Library::open(dir.path())?;
+    let second = other.create("其他窗口")?;
+    other.import(
+        Some(second),
+        &[Track {
+            path: "other.wav".into(),
+            ..Track::default()
+        }],
+    )?;
+    let id = other.tracks(Some(second), Grouping::None)?[0].id;
+    engine.apply(Command::AddTo(first, vec![id]), &mut Output::default())?;
+    assert_eq!(engine.state.tree.len(), 2);
+    assert_eq!(engine.state.tree[1].name, "其他窗口");
+    for branch in engine.state.tree.iter() {
+        assert_eq!(branch.tracks[0].id, id);
+    }
     Ok(())
 }

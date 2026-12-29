@@ -1,4 +1,3 @@
-//! 未过滤的歌单与音乐库。搜索、切换页面和播放时只访问内存，写入后统一失效。
 use crate::{
     Branch, Grouping, Playlist, PlaylistId, Snapshot, Track, TrackId, TrackList, library::Library,
 };
@@ -14,20 +13,38 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    fn branch(db: &Library, id: PlaylistId, name: &str) -> Result<Branch> {
+        let tracks = db.tracks(Some(id), Grouping::None)?;
+        Ok(Branch {
+            id,
+            name: name.into(),
+            total: tracks.len(),
+            tracks: tracks.into_iter().map(Arc::new).collect(),
+        })
+    }
+
     pub fn refresh(&mut self, db: &Library, lists: &[Playlist]) -> Result<()> {
-        let mut tree = Vec::with_capacity(lists.len());
-        for list in lists {
-            let tracks = db.tracks(Some(list.id), Grouping::None)?;
-            tree.push(Branch {
-                id: list.id,
-                name: list.name.clone(),
-                total: tracks.len(),
-                tracks: tracks.into_iter().map(Arc::new).collect(),
-            });
-        }
+        let tree = lists
+            .iter()
+            .map(|list| Self::branch(db, list.id, &list.name))
+            .collect::<Result<_>>()?;
         self.lists = Arc::new(tree);
         self.library = None;
         self.search.clear();
+        Ok(())
+    }
+
+    pub fn refresh_playlists(&mut self, db: &Library, changed: &[PlaylistId]) -> Result<()> {
+        let mut tree = self.lists.as_ref().clone();
+        for branch in &mut tree {
+            if changed.contains(&branch.id) {
+                *branch = Self::branch(db, branch.id, &branch.name)?;
+            }
+        }
+        self.lists = Arc::new(tree);
+        self.library = None;
+        self.search
+            .retain(|list, _| list.is_some_and(|id| !changed.contains(&id)));
         Ok(())
     }
 

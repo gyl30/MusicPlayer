@@ -51,12 +51,18 @@ enum Start {
     Repeat,
 }
 
+#[derive(Clone, Copy)]
+struct PendingRemoval {
+    list: Option<PlaylistId>,
+    until: Instant,
+}
+
 pub struct Engine {
     pub state: Snapshot,
     db: Library,
     cleanup: Option<library::CleanupPlan>,
     cleanup_id: u64,
-    undo_until: Option<Instant>,
+    removal: Option<PendingRemoval>,
     catalog: catalog::Catalog,
     version: i64,
     ui: String,
@@ -123,7 +129,7 @@ impl Engine {
             db,
             cleanup: None,
             cleanup_id: 0,
-            undo_until: None,
+            removal: None,
             catalog: catalog::Catalog::default(),
             ui,
             state,
@@ -198,6 +204,27 @@ impl Engine {
 
     fn refresh_tracks_and_order(&mut self) -> Result<()> {
         self.catalog.refresh(&self.db, &self.state.playlists)?;
+        self.update_order_and_display()
+    }
+
+    fn refresh_playlists(&mut self, changed: &[PlaylistId], audio: &mut Output) -> Result<()> {
+        if self.maintain(audio)? {
+            return Ok(());
+        }
+        self.catalog.refresh_playlists(&self.db, changed)?;
+        self.update_order_and_display()
+    }
+
+    fn refresh_removal(&mut self, list: Option<PlaylistId>, audio: &mut Output) -> Result<()> {
+        if let Some(id) = list {
+            self.sync_current(audio)?;
+            self.refresh_playlists(&[id], audio)
+        } else {
+            self.reload(audio)
+        }
+    }
+
+    fn update_order_and_display(&mut self) -> Result<()> {
         let s = &mut self.state;
         if let (Some(list), Some(track)) = (s.playing_list, &s.current) {
             if s.playback != Playback::Stopped
@@ -388,11 +415,11 @@ impl Engine {
 
     fn maintain(&mut self, audio: &mut Output) -> Result<bool> {
         if self
-            .undo_until
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .removal
+            .is_some_and(|removal| Instant::now() >= removal.until)
         {
             self.db.forget_removal()?;
-            self.undo_until = None;
+            self.removal = None;
         }
         let version = self.db.version()?;
         if self.version == version {
@@ -887,7 +914,7 @@ impl Engine {
                 let (transfer, added) = self.db.append(to, ids)?;
                 s.transfer = s.playlist.map(|_| Arc::new(transfer));
                 if added > 0 {
-                    self.refresh_tracks_and_order()?;
+                    self.refresh_playlists(&[to], audio)?;
                 } else if s.playlist.is_none() {
                     self.set_status("所选歌曲都已在该歌单中。".into());
                 }
@@ -902,8 +929,11 @@ impl Engine {
                     && s.current.as_ref().is_some_and(|t| ids.contains(&t.id));
                 let transfer = self.db.move_tracks(from, to, ids, before)?;
                 s.transfer = Some(Arc::new(transfer));
-                self.refresh_tracks_and_order()?;
-                if moving_current {
+                self.refresh_playlists(&[from, to], audio)?;
+                if moving_current
+                    && let Some(track) = &self.state.current
+                    && self.db.contains(to, track.id)?
+                {
                     self.state.manual_step = false;
                     self.state.playing_list = Some(to);
                     self.reset_order()?;
@@ -911,15 +941,17 @@ impl Engine {
             }
             Sort(list) => {
                 self.db.sort(list)?;
-                self.refresh_tracks_and_order()?;
+                self.refresh_playlists(&[list], audio)?;
             }
             Remove(list, ids) => {
                 ensure!(!s.review, "请通过右键菜单选择保留的版本");
                 let count = self.db.remove(list, &ids)?;
                 if count > 0 {
-                    self.undo_until = Some(Instant::now() + UNDO_WINDOW);
-                    self.sync_current(audio)?;
-                    self.refresh_tracks_and_order()?;
+                    self.removal = Some(PendingRemoval {
+                        list,
+                        until: Instant::now() + UNDO_WINDOW,
+                    });
+                    self.refresh_removal(list, audio)?;
                     self.set_status(format!(
                         "已移除 {count} 首，{} 秒内按 Ctrl+Z 撤销",
                         UNDO_WINDOW.as_secs()
@@ -927,15 +959,14 @@ impl Engine {
                 }
             }
             UndoRemove => {
-                if self
-                    .undo_until
-                    .is_some_and(|deadline| Instant::now() < deadline)
+                if let Some(removal) = self.removal
+                    && Instant::now() < removal.until
                 {
                     self.db
                         .undo_remove()
                         .context("音乐库已更改，无法撤销移除")?;
-                    self.undo_until = None;
-                    self.reload(audio)?;
+                    self.removal = None;
+                    self.refresh_removal(removal.list, audio)?;
                     self.set_status("已撤销移除".into());
                 }
             }
