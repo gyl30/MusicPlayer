@@ -6,10 +6,10 @@ mod widgets;
 
 use editor::{Editor, Purpose};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle, Image,
-    ImageFormat, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, QuitMode, Render,
-    RenderImage, ScrollHandle, ScrollStrategy, StyledImage, UniformListScrollHandle, Window,
-    WindowBounds, WindowDecorations, WindowOptions, div, img, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, Pixels, Point, QuitMode, Render, RenderImage, ScrollHandle,
+    ScrollStrategy, UniformListScrollHandle, Window, WindowBounds, WindowDecorations,
+    WindowOptions, div, prelude::*, px, size,
 };
 use player_core::*;
 use player_desktop::library::{Choice, Entries, Library, ListKey};
@@ -26,7 +26,7 @@ enum SliderDrag {
 struct View {
     player: Player,
     state: Snapshot,
-    cover: Arc<Image>,
+    cover: Option<Arc<RenderImage>>,
     focus: FocusHandle,
     editor: Editor,
     editing: bool,
@@ -40,9 +40,7 @@ struct View {
     started: Instant,
     dragging: Option<SliderDrag>,
     seek_hover: Option<f32>,
-    background: Option<Arc<RenderImage>>,
     fade: player_desktop::tint::Fade,
-    tint: Option<[u8; 3]>,
     saved: (u32, u32, bool),
     bounds: WindowBounds,
     lyrics: bool,
@@ -53,22 +51,15 @@ struct View {
     songs: UniformListScrollHandle,
 }
 
-fn cover(state: &Snapshot) -> Arc<Image> {
-    Arc::new(match &state.cover {
-        Some(bytes) => Image::from_bytes(ImageFormat::Png, bytes.as_ref().clone()),
-        None => Image::from_bytes(
-            ImageFormat::Svg,
-            include_bytes!("../../../icons/app_icon.svg").to_vec(),
-        ),
-    })
-}
-
-fn background(state: &Snapshot, color: [u8; 3]) -> Option<Arc<RenderImage>> {
-    let mut ramp = player_desktop::tint::cover_gradient(state.theme, color)?;
-    for pixel in ramp.pixels_mut() {
+// 使用核心已限制尺寸的缩略图，封面和标题在同一帧替换。
+fn cover(state: &Snapshot) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::load_from_memory(state.cover.as_ref()?)
+        .ok()?
+        .into_rgba8();
+    for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Arc::new(RenderImage::new([image::Frame::new(ramp)])))
+    Some(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
 }
 
 impl View {
@@ -103,9 +94,7 @@ impl View {
             dragging: None,
             seek_hover: None,
             started: Instant::now(),
-            background: None,
             fade: player_desktop::tint::Fade::new(&state),
-            tint: None,
             saved: state.window_size,
             bounds: if zoom {
                 WindowBounds::Maximized(bounds)
@@ -147,12 +136,13 @@ impl View {
         }
         let cover_changed = next.cover_changed(Some(last));
         if cover_changed {
-            self.cover.clone().remove_asset(cx);
+            if let Some(previous) = self.cover.take() {
+                cx.drop_image(previous, None);
+            }
             self.cover = cover(&next);
         }
         if cover_changed || last.theme != next.theme {
             self.fade.update(&next);
-            self.tint = None;
         }
         if let Some((label, cmd)) = player_desktop::library::cleanup_prompt(Some(last), &next) {
             self.menu = vec![(label, Choice::Send(cmd))];
@@ -443,13 +433,7 @@ impl Render for View {
         let p = Palette::new(self.state.theme, window.is_window_hovered());
         let now = Instant::now();
         let top = self.fade.color(now);
-        if self.tint != Some(top) {
-            self.tint = Some(top);
-            if let Some(previous) = self.background.take() {
-                cx.drop_image(previous, Some(window));
-            }
-            self.background = background(&self.state, top);
-        }
+        let base = player_desktop::tint::cover_tint(self.state.theme, &[]);
         if self.fade.running(now) {
             window.request_animation_frame();
         }
@@ -537,10 +521,12 @@ impl Render for View {
             .border(px(if p.xp { 3. } else { 1. }))
             .border_color(p.border)
             .bg(p.bg)
-            .when_some(self.background.clone(), |d, ramp| {
+            // 直接插值两端颜色，避免淡入期间每帧上传和回收纹理。
+            .when(top != base, |d| {
+                let rgb = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
                 d.child(
-                    img(ramp)
-                        .object_fit(ObjectFit::Fill)
+                    div()
+                        .bg(widgets::gradient(180., rgb(top), rgb(base)))
                         .absolute()
                         .top_0()
                         .left_0()

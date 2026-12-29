@@ -265,7 +265,7 @@ def check(binary, args, env):
                 raise AssertionError(f"自然衔接静音超过 1 毫秒，共 {gap} 帧")
         close_player(screen, window)
         if app.wait(timeout=8):
-            raise RuntimeError("播放器退出异常")
+            raise RuntimeError(f"播放器退出异常，返回码 {app.returncode}")
     finally:
         for process in (app, recorder):
             if process and process.poll() is None:

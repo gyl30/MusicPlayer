@@ -213,11 +213,12 @@ function centerLine(smooth = false) {
   cancelAnimationFrame(lyricFrame);
   if (!line) return;
   const target = line.offsetTop - (lyrics.clientHeight - line.offsetHeight) / 2;
-  if (!smooth) {
+  if (!smooth || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     lyrics.scrollTop = target;
     return;
   }
   const from = lyrics.scrollTop;
+  if (Math.abs(from - target) < 0.5) return;
   const start = performance.now();
   function step(now) {
     const t = Math.max(0, Math.min(1, (now - start) / 380));
@@ -313,28 +314,43 @@ function render(frame) {
     $("title").classList.remove("scroll");
     marquee();
   }
-  $("artist").textContent = current ? current.artist.trim() || "未知歌手" : "本地音乐";
-  $("artist").title = current?.artist || "";
-  $("album").textContent = state.album_label;
-  $("album").title = state.album_label;
+  if (!previous || previous.current?.artist !== current?.artist) {
+    $("artist").textContent = current ? current.artist.trim() || "未知歌手" : "本地音乐";
+    $("artist").title = current?.artist || "";
+  }
+  if (previous?.album_label !== state.album_label) {
+    $("album").textContent = state.album_label;
+    $("album").title = state.album_label;
+  }
   if (frame.cover !== undefined || (frame.icons && !current)) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
   }
   if (previous?.current?.id !== current?.id && seek.matches(":active")) seekCancelled = true;
   if (seekCancelled) seek.value = state.position_ms;
-  if (seekCancelled || !seek.matches(":active")) $("position").textContent = clock(state.position_ms);
-  $("duration").textContent = state.duration_ms ? clock(state.duration_ms) : "--:--";
-  if (previous?.duration_ms !== state.duration_ms || previous?.current?.id !== current?.id) preview.hidden = true;
-  seek.max = state.duration_ms || 1;
-  seek.disabled = !state.duration_ms;
+  if (seekCancelled || !seek.matches(":active")) {
+    const elapsed = clock(state.position_ms);
+    if ($("position").textContent !== elapsed) $("position").textContent = elapsed;
+  }
+  if (previous?.duration_ms !== state.duration_ms || previous?.current?.id !== current?.id) {
+    preview.hidden = true;
+    $("duration").textContent = state.duration_ms ? clock(state.duration_ms) : "--:--";
+    seek.max = state.duration_ms || 1;
+    seek.disabled = !state.duration_ms;
+  }
   range(seek, state.position_ms);
-  range($("volume"), state.volume);
-  $("volume").title = state.volume + "%";
-  icon("mute", state.volume ? "volume" : "volume-muted", state.volume ? "静音" : "取消静音");
-  icon("mode", modeIcons[state.mode], modes[state.mode]);
-  const playing = state.playback === "Playing";
-  icon("toggle", playing ? "pause" : "play", playing ? "暂停" : "播放");
+  if (frame.icons || previous?.volume !== state.volume) {
+    range(volume, state.volume);
+    volume.title = state.volume + "%";
+    icon("mute", state.volume ? "volume" : "volume-muted", state.volume ? "静音" : "取消静音");
+  }
+  if (frame.icons || previous?.mode !== state.mode) {
+    icon("mode", modeIcons[state.mode], modes[state.mode]);
+  }
+  if (frame.icons || previous?.playback !== state.playback) {
+    const playing = state.playback === "Playing";
+    icon("toggle", playing ? "pause" : "play", playing ? "暂停" : "播放");
+  }
   if (previous?.analysis_hint !== state.analysis_hint) {
     document.querySelector("header").title = state.analysis_hint;
   }
@@ -361,7 +377,7 @@ function render(frame) {
     for (const line of lines) lyrics.append(line);
     lyrics.dataset.available = String(lines.length > 0);
   }
-  updateLyricsButton();
+  if (frame.icons || frame.lyrics_changed) updateLyricsButton();
   if (frame.lyrics_changed || previous?.line !== state.line) {
     const old = lyrics.querySelector(".active");
     if (old) {

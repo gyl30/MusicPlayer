@@ -28,6 +28,17 @@ impl Art {
             icons: RefCell::default(),
         }
     }
+    pub fn update(&mut self, state: &Snapshot) {
+        if state.theme != self.skin.theme {
+            *self = Self::new(state);
+        } else {
+            self.cover = state
+                .cover
+                .as_ref()
+                .and_then(|bytes| artwork(bytes, self.skin.classic));
+        }
+    }
+
     pub fn icon(&self, name: &'static str, size: u32) -> Element<'static, Message> {
         let handle = self
             .icons

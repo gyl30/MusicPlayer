@@ -10,7 +10,7 @@ import sys
 import time
 import wave
 
-from PIL import ImageChops
+from PIL import Image, ImageChops
 from Xlib import display
 from check_ui_layout import capture, click, wait_for
 from fuzz_ui import MENU
@@ -336,6 +336,53 @@ def check_follow(window):
             wait_for(lambda: body() == centered, "手动滚动后没有自动回到当前行")
 
 
+COVERS = [(196, 50, 42), (38, 112, 206)]
+
+
+def switch_samples(paths):
+    songs = []
+    for i, path in enumerate(paths[1:4]):
+        album = path.parent / str(min(i, 1))
+        album.mkdir(exist_ok=True)
+        Image.new("RGB", (80, 80), COVERS[min(i, 1)]).save(album / "cover.png")
+        songs.append(path.rename(album / path.name))
+    songs[1].with_suffix(".lrc").write_text("[00:00.00]测试第二首的歌词", encoding="utf-8")
+    return songs
+
+
+def check_switch(window):
+    click(22, 290)
+    click(120, 330, 2)
+    click(475, 245)
+    wait_for(lambda: capture(window).width == 900, "歌词未展开")
+    time.sleep(.6)
+
+    def cover(frame):
+        pixel = frame.getpixel((95, 120))
+        return next((rgb for rgb in COVERS if all(abs(a - b) <= 2 for a, b in zip(pixel, rgb))), pixel)
+
+    def title(frame):
+        return frame.crop((190, 55, 405, 90)).convert("L").point(lambda x: 255 if x < 140 else 0)
+
+    def active(frame):
+        return sum(pixel == (227, 238, 252) for pixel in frame.crop((560, 340, 865, 440)).getdata()) > 5000
+
+    frame = capture(window)
+    assert cover(frame) == COVERS[0] and not active(frame), "第一首封面或歌词状态异常"
+    for i in (1, 2):
+        previous = title(frame)
+        xdo("key", "ctrl+Right")
+
+        def switched():
+            frame = capture(window)
+            assert cover(frame) in COVERS, f"换曲中出现空白封面 {cover(frame)}"
+            if title(frame) != previous and cover(frame) == COVERS[1] and active(frame) == (i == 1):
+                return frame
+            return None
+
+        frame = wait_for(switched, f"第 {i+1} 首的标题、歌词和封面未同步", interval=.01)
+
+
 def check_seek(window, database, switch):
     click(22, 290)
     click(120, 370, 2)
@@ -639,6 +686,8 @@ def check(ui, binary, case):
     root = profile_root()
     removal = case in REMOVAL_CASES
     paths = [] if case in ("notice", "names") else samples(root)
+    if case == "artwork":
+        paths = switch_samples(paths)
     if case == "follow":
         paths[1].with_suffix(".lrc").write_text(
             "\n".join(f"[00:{i:02}.00]滚动测试第 {i} 行" for i in range(30)), encoding="utf-8")
@@ -662,6 +711,8 @@ def check(ui, binary, case):
         elif case == "locate":
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 check_locate(window, db)
+        elif case == "artwork":
+            check_switch(window)
         elif case == "follow":
             check_follow(window)
         elif case in ("seek", "seek-switch"):
@@ -747,7 +798,7 @@ def main():
             parser.error("Qt 需要 --qt 指定可执行文件")
         cases = ["list"]
         if ui != "qt":
-            cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "seek", "seek-switch", "cleanup", "import-target"])
+            cases.extend(["notice", *REMOVAL_CASES, "locate", "follow", "artwork", "seek", "seek-switch", "cleanup", "import-target"])
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "gpui":
             cases.append("clipboard")

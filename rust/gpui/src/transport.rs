@@ -180,19 +180,19 @@ impl View {
             .justify_center()
             .overflow_hidden()
             .when(!p.classic, |d| d.rounded(px(12.)))
-            .when(state.cover.is_none(), |d| {
+            .when(self.cover.is_none(), |d| {
                 d.bg(if p.theme == player_core::Theme::Dark {
                     rgb(0x282a2e)
                 } else {
                     rgb(0xeceef1)
                 })
             })
-            .when(state.cover.is_none(), |d| {
+            .when(self.cover.is_none(), |d| {
                 d.child(p.image("song", (side * 0.4) as u32))
             })
-            .when(state.cover.is_some(), |d| {
+            .when_some(self.cover.clone(), |d, cover| {
                 d.child(
-                    img(self.cover.clone())
+                    img(cover)
                         .size_full()
                         .when(!p.classic, |d| d.rounded(px(12.)))
                         .object_fit(ObjectFit::Cover),

@@ -472,7 +472,7 @@ impl App {
                 }
                 let next = self.player.snapshot();
                 if next.theme != self.state.theme || next.cover_changed(Some(&self.state)) {
-                    self.art = Art::new(&next);
+                    self.art.update(&next);
                     self.fade.update(&next);
                 }
                 if next.current_id() != self.state.current_id() {

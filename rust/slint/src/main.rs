@@ -12,6 +12,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 #[derive(Default)]
 struct View {
     snapshot: Snapshot,
+    initialized: bool,
     lyric_layout: player_desktop::lyrics::Layout,
     library: Library,
     model: Rc<VecModel<Song>>,
@@ -125,6 +126,8 @@ impl View {
 
     fn update(&mut self, ui: &PlayerWindow, player: &Player) {
         let next = player.snapshot();
+        let first = !self.initialized;
+        self.initialized = true;
         let last = &self.snapshot;
         let update = self.library.sync(Some(last), &next);
         let changed_track = last.current_id() != next.current_id();
@@ -177,32 +180,42 @@ impl View {
         ui.set_show_album(next.playlist.is_some() || next.grouping != Grouping::Album);
         ui.set_grouped(next.grouping != Grouping::None);
         ui.set_line(next.line.map_or(-1, |i| i as i32));
-        ui.set_theme(next.theme as i32);
-        let track = next.current.as_ref();
-        ui.set_has_current(track.is_some());
-        ui.set_song_title(track.map_or("欢迎使用", |t| t.title.as_str()).into());
-        ui.set_artist(next.artist_label().into());
-        ui.set_album(next.album_label.as_str().into());
+        if first || last.current != next.current || last.album_label != next.album_label {
+            let track = next.current.as_ref();
+            ui.set_has_current(track.is_some());
+            ui.set_song_title(track.map_or("欢迎使用", |t| t.title.as_str()).into());
+            ui.set_artist(next.artist_label().into());
+            ui.set_album(next.album_label.as_str().into());
+        }
         ui.set_playing(next.playback == Playback::Playing);
-        let transport = player_desktop::transport::Transport::from(&next);
-        ui.set_mode(transport.mode.icon.into());
-        ui.set_mode_label(transport.mode.label.into());
-        let palette = player_desktop::theme::Palette::new(next.theme, |v| {
-            slint::Color::from_argb_encoded(v | 0xff000000)
-        });
-        ui.global::<Colors>()
-            .set_match_background(palette.match_background);
-        ui.set_row_selection(palette.row_selection);
-        ui.set_playing_selection(palette.selected);
-        ui.set_lyric_text(palette.lyric_text);
-        ui.set_lyric_background(palette.lyric_background);
+        if first || last.mode != next.mode {
+            let transport = player_desktop::transport::Transport::from(&next);
+            ui.set_mode(transport.mode.icon.into());
+            ui.set_mode_label(transport.mode.label.into());
+        }
+        if first || last.theme != next.theme {
+            ui.set_theme(next.theme as i32);
+            let palette = player_desktop::theme::Palette::new(next.theme, |v| {
+                slint::Color::from_argb_encoded(v | 0xff000000)
+            });
+            ui.global::<Colors>()
+                .set_match_background(palette.match_background);
+            ui.set_row_selection(palette.row_selection);
+            ui.set_playing_selection(palette.selected);
+            ui.set_lyric_text(palette.lyric_text);
+            ui.set_lyric_background(palette.lyric_background);
+        }
         ui.set_volume(next.volume as f32 / 100.);
-        ui.set_elapsed(clock(next.position_ms).into());
-        ui.set_duration(if next.duration_ms == 0 {
-            "--:--".into()
-        } else {
-            clock(next.duration_ms).into()
-        });
+        if first || last.position_ms / 1000 != next.position_ms / 1000 {
+            ui.set_elapsed(clock(next.position_ms).into());
+        }
+        if first || last.duration_ms != next.duration_ms {
+            ui.set_duration(if next.duration_ms == 0 {
+                "--:--".into()
+            } else {
+                clock(next.duration_ms).into()
+            });
+        }
         ui.set_progress(next.position_ms as f32 / next.duration_ms.max(1) as f32);
         if active && !update.rebuilt {
             for state in [last, &next] {
