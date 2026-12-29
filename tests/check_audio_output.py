@@ -56,13 +56,24 @@ def monitor_rms(env, sink):
                                 stdout=subprocess.PIPE, env=env)
     try:
         audio = bytearray()
+        started = False
         deadline = time.monotonic() + 4
         while len(audio) < 44100:
-            if not select.select([recorder.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([recorder.stdout], [], [], remaining)[0]:
                 raise AssertionError(f"{sink} 录音超时")
             chunk = recorder.stdout.read1(44100 - len(audio))
             assert chunk, f"{sink} 录音中断"
             audio.extend(chunk)
+            if not started:
+                # 忽略监视器刚接入时的前导静音，起音后保留完整半秒，包括中途静音。
+                offset = 0
+                while offset + 2 <= len(audio):
+                    if abs(struct.unpack_from("<h", audio, offset)[0]) > 300:
+                        started = True
+                        break
+                    offset += 2
+                del audio[:offset]
         return math.sqrt(sum(x*x for x, in struct.iter_unpack("<h", audio)) / 22050)
     finally:
         recorder.terminate()
