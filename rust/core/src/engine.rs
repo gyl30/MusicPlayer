@@ -299,7 +299,10 @@ impl Engine {
             };
             let result = select! {
                 recv(rx) -> msg => match msg {
-                    Ok(command) => self.apply(command, &mut audio).map(|()| true),
+                    Ok(command) => {
+                        self.dispatch(command, &rx, &mut audio);
+                        Ok(true)
+                    }
                     Err(_) => break,
                 },
                 recv(theme_changes) -> event => match event {
@@ -485,9 +488,10 @@ impl Engine {
         self.state.manual_step = false;
         self.state.current = Some(track.clone());
         self.state.duration_ms = track.duration_ms;
-        self.load_artwork();
         self.update_gain(audio);
-        let duration = match audio.start(Path::new(&track.path), self.state.volume, ms) {
+        let started = audio.start(Path::new(&track.path), self.state.volume, ms);
+        self.load_artwork();
+        let duration = match started {
             Ok(duration) => duration,
             Err(err) => return self.failed(audio, err),
         };
@@ -584,6 +588,16 @@ impl Engine {
         let Some(current) = self.state.current.as_ref().map(|t| t.id) else {
             return self.play_first(audio);
         };
+        self.follow_steps(current, action, std::iter::empty(), audio)
+    }
+
+    fn follow_steps(
+        &mut self,
+        current: TrackId,
+        action: Advance,
+        rest: impl Iterator<Item = Advance>,
+        audio: &mut Output,
+    ) -> Result<()> {
         if self.state.playing_list.is_none() {
             self.order.update_library(
                 self.catalog.queue(&self.db, None, self.state.grouping)?,
@@ -591,7 +605,16 @@ impl Engine {
                 self.state.mode,
             );
         }
-        if let Some(next) = self.order.adjacent(current, self.state.mode, action) {
+        let mut target = None;
+        for step in std::iter::once(action).chain(rest) {
+            if let Some(next) =
+                self.order
+                    .adjacent(target.unwrap_or(current), self.state.mode, step)
+            {
+                target = Some(next);
+            }
+        }
+        if let Some(next) = target {
             let start = if action == Advance::Finished
                 && self.state.mode == Mode::SingleLoop
                 && next == current
@@ -719,6 +742,41 @@ impl Engine {
             self.analyze(self.want_review && self.state.analysis_progress.is_some())?;
         }
         Ok(())
+    }
+
+    fn dispatch(&mut self, first: Command, rx: &Receiver<Command>, audio: &mut Output) {
+        use Command::*;
+        let mut pending = std::iter::once(first)
+            .chain(rx.try_iter().take(63))
+            .peekable();
+        while let Some(command) = pending.next() {
+            let result = match (&command, pending.peek()) {
+                (Seek(_), Some(Seek(_))) | (Play(_), Some(Play(_))) => continue,
+                (PlayIn(a, _), Some(PlayIn(b, _))) if a == b => continue,
+                (Next | Previous, Some(Next | Previous)) if self.state.current.is_some() => {
+                    let current = self.state.current.as_ref().unwrap().id;
+                    let direction = |cmd: Command| {
+                        if matches!(cmd, Next) {
+                            Advance::Next
+                        } else {
+                            Advance::Previous
+                        }
+                    };
+                    let steps = std::iter::from_fn(|| {
+                        pending
+                            .next_if(|c| matches!(c, Next | Previous))
+                            .map(direction)
+                    });
+                    let result = self.follow_steps(current, direction(command), steps, audio);
+                    self.state.manual_step = self.state.current.is_some();
+                    result
+                }
+                _ => self.apply(command, audio),
+            };
+            if let Err(err) = result {
+                self.set_status(format!("{err:#}"));
+            }
+        }
     }
 
     fn apply(&mut self, command: Command, audio: &mut Output) -> Result<()> {
