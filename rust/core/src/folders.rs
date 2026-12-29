@@ -2,12 +2,13 @@
 use crate::media;
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, bounded};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -77,11 +78,38 @@ fn read(
     Ok((folder, children))
 }
 
-pub(crate) struct Request {
-    pub before: String,
-    pub paths: Vec<PathBuf>,
-    pub roots: HashSet<PathBuf>,
-    pub manual: bool,
+#[derive(Default)]
+enum Pending {
+    #[default]
+    Idle,
+    File(PathBuf),
+    Full,
+}
+
+impl Pending {
+    fn record(&mut self, event: notify::Result<Event>) {
+        if let Ok(event) = event
+            && !event.need_rescan()
+            && matches!(
+                event.kind,
+                EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+            )
+            && let [path] = event.paths.as_slice()
+            && (matches!(self, Self::Idle) || matches!(self, Self::File(p) if p == path))
+        {
+            *self = Self::File(path.clone());
+        } else {
+            *self = Self::Full;
+        }
+    }
+}
+
+struct Request {
+    update: Option<(PathBuf, HashSet<PathBuf>)>,
+    before: String,
+    paths: Vec<PathBuf>,
+    roots: HashSet<PathBuf>,
+    manual: bool,
 }
 
 #[derive(Default)]
@@ -116,6 +144,21 @@ impl Changes {
     }
 }
 
+fn update_file(folders: &mut BTreeMap<PathBuf, Folder>, path: &Path) -> Option<bool> {
+    let dir = path.parent()?;
+    let folder = folders.get_mut(dir)?;
+    let previous = folder.files.get_mut(path)?;
+    let meta = path.symlink_metadata().ok()?;
+    let parent = dir.symlink_metadata().ok()?;
+    if !meta.is_file() || !parent.is_dir() || identity(&parent) != folder.identity {
+        return None;
+    }
+    let current = stamp(&meta).ok()?;
+    let changed = *previous != current;
+    *previous = current;
+    Some(changed)
+}
+
 fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
     let mut folders: BTreeMap<PathBuf, Folder> = serde_json::from_str(&req.before)?;
     let mut diff = Changes {
@@ -123,6 +166,22 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
         manual: req.manual,
         ..Default::default()
     };
+    // 新路径、失效文件和目录身份变化都需要回到全量比较，避免拆散跨目录移动。
+    if let Some((path, mut unavailable)) = req.update
+        && let Some(changed) = update_file(&mut folders, &path)
+    {
+        unavailable.remove(&path);
+        diff.unavailable = unavailable;
+        if changed && req.paths.contains(&path) {
+            diff.modified.push(path);
+        }
+        diff.after = if changed {
+            serde_json::to_string(&folders)?
+        } else {
+            diff.before.clone()
+        };
+        return Ok(diff);
+    }
     let songs: HashSet<_> = req.paths.into_iter().collect();
     diff.unavailable = songs.clone();
     let mut pending: Vec<_> = songs
@@ -220,27 +279,26 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
     Ok(diff)
 }
 
-fn watcher(changed: Sender<()>) -> Option<RecommendedWatcher> {
+fn watcher(changed: Sender<()>, pending: Arc<Mutex<Pending>>) -> Option<RecommendedWatcher> {
     notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if let Ok(event) = event {
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
-            }
-            if !event.need_rescan()
-                && !event
+        if let Ok(event) = &event
+            && !event.need_rescan()
+            && (matches!(event.kind, EventKind::Access(_))
+                || !event
                     .paths
                     .iter()
-                    .any(|p| media::supported(p) || p.is_dir())
-            {
-                return;
-            }
+                    .any(|p| media::supported(p) || p.is_dir()))
+        {
+            return;
         }
+        pending.lock().unwrap().record(event);
         let _ = changed.try_send(());
     })
     .ok()
 }
 
 pub(crate) struct Monitor {
+    pending: Arc<Mutex<Pending>>,
     pub changed: Receiver<()>,
     pub results: Receiver<Result<Changes>>,
     requests: Option<Sender<Request>>,
@@ -254,13 +312,15 @@ pub(crate) struct Monitor {
 
 impl Monitor {
     pub fn new() -> Result<Self> {
+        let pending = Arc::new(Mutex::new(Pending::Full));
+        let updates = pending.clone();
         let (tx, changed) = bounded(1);
         let (requests, rx) = bounded::<Request>(1);
         let (output, results) = bounded(1);
         let worker = thread::Builder::new()
             .name("music-folders".into())
             .spawn(move || {
-                let mut watcher = watcher(tx.clone());
+                let mut watcher = watcher(tx.clone(), updates);
                 let mut registered = HashSet::new();
                 for req in rx {
                     let result = compare(req, |dir| {
@@ -281,6 +341,7 @@ impl Monitor {
                 }
             })?;
         Ok(Self {
+            pending,
             changed,
             results,
             requests: Some(requests),
@@ -294,18 +355,36 @@ impl Monitor {
     }
 
     pub fn schedule(&mut self, manual: bool) {
+        *self.pending.lock().unwrap() = Pending::Full;
         self.manual |= manual;
+        self.schedule_change();
+    }
+
+    pub fn after_import(&mut self) {
+        *self.pending.lock().unwrap() = Pending::Full;
+        self.due = crossbeam_channel::after(Duration::ZERO);
+    }
+
+    pub fn schedule_change(&mut self) {
         self.due = crossbeam_channel::after(if self.manual && !self.busy {
             Duration::ZERO
         } else {
             Duration::from_millis(350)
         });
     }
+
     pub fn scan(&mut self, before: String, paths: Vec<PathBuf>) -> Result<()> {
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        let update = match pending {
+            Pending::File(path) => Some((path, self.unavailable.clone())),
+            Pending::Full => None,
+            Pending::Idle => return Ok(()),
+        };
         self.requests
             .as_ref()
             .expect("monitor is active")
             .try_send(Request {
+                update,
                 before,
                 paths,
                 roots: self.roots.clone(),
@@ -332,6 +411,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn modified_file_matches_full_scan_without_reading_other_albums() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = (0..32)
+            .map(|i| {
+                let dir = tmp.path().join(i.to_string());
+                fs::create_dir(&dir).unwrap();
+                let song = dir.join("song.wav");
+                fs::write(&song, []).unwrap();
+                song
+            })
+            .collect::<Vec<_>>();
+        let request = |before| Request {
+            update: None,
+            before,
+            paths: paths.clone(),
+            roots: HashSet::new(),
+            manual: false,
+        };
+        let mut before = compare(request("{}".into()), |_| {}).unwrap().after;
+        for n in 1..=5 {
+            fs::write(&paths[0], vec![0; n]).unwrap();
+            let mut all = 0;
+            let full = compare(request(before.clone()), |_| all += 1).unwrap();
+            let mut reads = 0;
+            let mut notified = request(before);
+            notified.update = Some((paths[0].clone(), HashSet::new()));
+            let update = compare(notified, |_| reads += 1).unwrap();
+            assert_eq!(full.modified, [paths[0].clone()]);
+            assert_eq!(update.modified, full.modified);
+            assert_eq!(update.after, full.after);
+            assert_eq!(update.unavailable, full.unavailable);
+            assert_eq!(all, paths.len());
+            assert_eq!(reads, 0);
+            before = update.after;
+        }
+    }
+
+    #[test]
+    fn full_scan_requests_survive_later_write_notifications() {
+        use notify::event::{DataChange, Flag, RenameMode};
+        let write = Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any)))
+            .add_path("a.wav".into());
+        let mut pending = Pending::Idle;
+        for _ in 0..2 {
+            pending.record(Ok(write.clone()));
+        }
+        assert!(matches!(pending, Pending::File(_)));
+        for event in [
+            write.clone().set_flag(Flag::Rescan),
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both))),
+            Event::new(write.kind).add_path("b.wav".into()),
+        ] {
+            let mut pending = Pending::File("a.wav".into());
+            pending.record(Ok(event));
+            pending.record(Ok(write.clone()));
+            assert!(matches!(pending, Pending::Full));
+        }
+    }
+
+    #[test]
+    fn moving_a_file_after_a_write_still_matches_across_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let album = tmp.path().join("album");
+        fs::create_dir(&album).unwrap();
+        let path = tmp.path().join("song.wav");
+        let target = album.join("song.wav");
+        fs::write(&path, []).unwrap();
+        let scan = |before, update| {
+            compare(
+                Request {
+                    before,
+                    update,
+                    paths: vec![path.clone()],
+                    roots: HashSet::from([tmp.path().to_owned()]),
+                    manual: false,
+                },
+                |_| {},
+            )
+            .unwrap()
+        };
+        let first = scan("{}".to_owned(), None);
+        fs::rename(&path, &target).unwrap();
+        let second = scan(first.after, Some((path.clone(), HashSet::new())));
+        assert_eq!(second.renamed, [(path, target)]);
+        assert!(second.added.is_empty() && second.removed.is_empty());
+    }
+
+    #[test]
     fn a_missing_song_requires_a_previous_sighting_and_the_same_directory_at_commit() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("album");
@@ -340,6 +507,7 @@ mod tests {
         let scan = |before| {
             compare(
                 Request {
+                    update: None,
                     before,
                     paths: vec![track.clone()],
                     roots: HashSet::new(),

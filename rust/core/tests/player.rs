@@ -952,6 +952,11 @@ fn folders_watch_renames_and_keep_manual_removals() {
     until(&player, |s| {
         s.status.contains("已刷新音乐库") && s.tracks.len() == 1
     });
+    common::silence_frames(&old, 16_000);
+    let updated = until(&player, |s| {
+        s.tracks.len() == 1 && s.tracks[0].duration_ms == 2000
+    });
+    assert_eq!(updated.tracks[0].id, id);
     fs::rename(&old, &new).unwrap();
     silence(&added);
     let state = until(&player, |s| {

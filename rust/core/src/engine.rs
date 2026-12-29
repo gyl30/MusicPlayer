@@ -330,7 +330,7 @@ impl Engine {
                     }
                 },
                 recv(self.folders.changed) -> _ => {
-                    self.folders.schedule(false);
+                    self.folders.schedule_change();
                     Ok(false)
                 },
                 recv(fallback) -> _ => {
@@ -545,7 +545,7 @@ impl Engine {
         if batch.finished {
             self.pending -= 1;
             if matches!(batch.kind, ScanKind::Import(_)) {
-                self.folders.due = crossbeam_channel::after(Duration::ZERO);
+                self.folders.after_import();
             }
         }
         self.state.scanning = self.pending > 0;
