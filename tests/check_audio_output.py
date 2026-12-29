@@ -14,7 +14,7 @@ import time
 
 from Xlib import display
 from check_ui_interaction import confirm_remove, import_qt, samples
-from check_ui_layout import click, wait_for
+from check_ui_layout import capture, click, wait_for
 from fuzz_ui import MENU
 from x11_session import close_player, player_env, profile_root, run_isolated, visible_player, xdo
 
@@ -154,6 +154,12 @@ def check(binary, analysis_ui=None):
             close_player(screen, window)
             assert player.wait(timeout=8) == 0
             return
+
+        def toggle_center():
+            # 播放三角形中央实心，暂停双竖线中央透出随封面变化的背景。
+            return capture(window).crop((287, 189, 291, 193))
+
+        play_icon = toggle_center()
         click(22, 290)
         click(120, 330, 2)
         wait_for(streams, "第一首未打开音频输出")
@@ -163,8 +169,9 @@ def check(binary, analysis_ui=None):
         time.sleep(.5)
         xdo("key", "Right")
         time.sleep(1.3)
+        wait_for(lambda: toggle_center() != play_icon, "播放时未显示暂停图标")
         xdo("key", "space")
-        time.sleep(.4)
+        wait_for(lambda: toggle_center() == play_icon, "按空格后未恢复播放图标")
         disconnect()
         time.sleep(1.8)
         assert not streams(), "暂停时断流不应自动开始播放"
