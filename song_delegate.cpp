@@ -1,8 +1,10 @@
 #include <QApplication>
 #include <QPainter>
+#include <QSet>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QWidget>
+#include <utility>
 
 #include "app_theme.h"
 #include "song_delegate.h"
@@ -178,10 +180,15 @@ void update_duration_column_width(QTreeWidget* tree)
     duration_font.setPointSize(11);
     duration_font.setBold(true);
     const QFontMetrics metrics(duration_font);
-    int text_width = metrics.horizontalAdvance(QStringLiteral("--:--"));
+    QSet<QString> durations{QStringLiteral("--:--")};
     for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it)
     {
-        text_width = qMax(text_width, metrics.horizontalAdvance((*it)->text(1)));
+        durations.insert((*it)->text(1));
+    }
+    int text_width = 0;
+    for (const auto& text : std::as_const(durations))
+    {
+        text_width = qMax(text_width, metrics.horizontalAdvance(text));
     }
     tree->setColumnWidth(1, qMax(text_width + 24, 64));
 }

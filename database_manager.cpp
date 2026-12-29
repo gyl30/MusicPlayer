@@ -343,8 +343,9 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
     playlist.name = query_playlist.value(0).toString();
 
     QSqlQuery query_songs;
+    query_songs.setForwardOnly(true);
     const bool prepared = query_songs.prepare(R"(
-        SELECT s.song_id, s.file_path, s.file_name, s.duration_ms, s.title, s.artist, s.album
+        SELECT s.file_path, s.file_name, s.duration_ms, s.title, s.artist, s.album
         FROM PlaylistSongs ps
         JOIN Songs s ON ps.song_id = s.song_id
         WHERE ps.playlist_id = :id
@@ -360,13 +361,13 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
     while (query_songs.next())
     {
         Song song;
-        song.file_path = query_songs.value(1).toString();
-        song.file_name = query_songs.value(2).toString();
-        const QVariant duration_value = query_songs.value(3);
+        song.file_path = query_songs.value(0).toString();
+        song.file_name = query_songs.value(1).toString();
+        const QVariant duration_value = query_songs.value(2);
         song.duration_ms = duration_value.isNull() ? 0 : qMax<qint64>(0, duration_value.toLongLong());
-        song.title = query_songs.value(4).toString();
-        song.artist = query_songs.value(5).toString();
-        song.album = query_songs.value(6).toString();
+        song.title = query_songs.value(3).toString();
+        song.artist = query_songs.value(4).toString();
+        song.album = query_songs.value(5).toString();
         playlist.songs.append(song);
     }
     if (!read_completed(query_songs, "读取播放列表歌曲"))
