@@ -69,6 +69,7 @@ pub struct Engine {
     system_dark: bool,
     order: Order,
     preload: Preload,
+    seeking: bool,
     retries: usize,
     retry: Receiver<std::time::Instant>,
     dismiss: Receiver<std::time::Instant>,
@@ -146,6 +147,7 @@ impl Engine {
 
             order: Order::default(),
             preload: Preload::Refresh,
+            seeking: false,
             retries: 0,
             retry: crossbeam_channel::never(),
             dismiss: crossbeam_channel::never(),
@@ -724,6 +726,13 @@ impl Engine {
                     audio,
                 )?;
                 self.state.manual_step = self.state.current.is_some();
+            }
+            BeginSeek => self.seeking = s.playback != Playback::Stopped,
+            CommitSeek(fraction) => {
+                if std::mem::take(&mut self.seeking) && fraction.is_finite() {
+                    let ms = (fraction.clamp(0., 1.) * s.duration_ms as f64).round() as u64;
+                    return self.apply(Seek(ms), audio);
+                }
             }
             Seek(ms) => {
                 if s.playback != Playback::Stopped {

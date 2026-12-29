@@ -1012,6 +1012,32 @@ fn folders_detect_subdirectories_and_preserve_offline_drives() {
 
 #[test]
 #[ignore = "需要可用的音频输出设备"]
+fn seek_drag_belongs_to_the_playback_at_press_even_before_the_next_snapshot() {
+    let dir = tempdir().unwrap();
+    let files = [dir.path().join("a.wav"), dir.path().join("b.wav")];
+    silence(&files[0]);
+    common::silence_frames(&files[1], 8_000 * 8);
+    let player = Player::open(dir.path(), "seek-drag").unwrap();
+    player.send(Import(files.to_vec()));
+    let tracks = until(&player, |s| !s.scanning && s.tracks.len() == 2).tracks;
+    for (i, commands, expected) in [
+        (0, vec![BeginSeek, Next, Toggle, CommitSeek(0.75)], 0),
+        (1, vec![Next, BeginSeek, Toggle, CommitSeek(0.75)], 6000),
+    ] {
+        player.send(Play(tracks[0].id));
+        for command in commands {
+            player.send(command);
+        }
+        player.send(PreviewVolume(50 + i));
+        let state = until(&player, |s| s.volume == 50 + i);
+        assert_eq!(state.current_id(), Some(tracks[1].id));
+        assert_eq!(state.playback, Playback::Paused);
+        assert!(state.position_ms.abs_diff(expected) < 300);
+    }
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
 fn rapid_navigation_keeps_every_step_and_the_last_seek() {
     let dir = tempdir().unwrap();
     let files: Vec<_> = (0..7)

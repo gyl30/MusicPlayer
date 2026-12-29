@@ -199,7 +199,9 @@ impl View {
                 )
             });
         let elapsed = match self.dragging {
-            Some(SliderDrag::Seek(_, ms)) => ms,
+            Some(SliderDrag::Seek(_, fraction)) => {
+                (f64::from(fraction) * duration as f64).round() as u64
+            }
             _ => state.position_ms,
         };
         let progress = slider("seek", p, elapsed as f32 / duration.max(1) as f32, cx).when_some(

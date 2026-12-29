@@ -168,9 +168,8 @@ export enum VolumeStep { up, down, home, end }
 export component Meter inherits Rectangle {
     in property <float> value;
     in property <bool> seek;
-    private property <bool> cancelled;
-    public function cancel-drag() { root.cancelled = true; }
-    out property <bool> dragging: hit.pressed && !cancelled;
+    callback begin-seek();
+    out property <bool> dragging: hit.pressed;
     out property <float> preview: fraction;
     out property <bool> hovering: hit.has-hover && !hit.pressed;
     callback changed-value(float);
@@ -186,8 +185,8 @@ export component Meter inherits Rectangle {
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
     accessible-value-step: seek ? 1 : 5;
-    accessible-action-increment => { if root.seek { root.changed-value(min(1, root.value + 0.01)); } else { root.adjust(up); } }
-    accessible-action-decrement => { if root.seek { root.changed-value(max(0, root.value - 0.01)); } else { root.adjust(down); } }
+    accessible-action-increment => { if root.seek { root.begin-seek(); root.changed-value(min(1, root.value + 0.01)); } else { root.adjust(up); } }
+    accessible-action-decrement => { if root.seek { root.begin-seek(); root.changed-value(max(0, root.value - 0.01)); } else { root.adjust(down); } }
     border-width: keyboard.has-focus ? 1px : 0px;
     border-color: Colors.accent;
     border-radius: 3px;
@@ -241,11 +240,11 @@ export component Meter inherits Rectangle {
         }
         pointer-event(e) => {
             if e.button != PointerEventButton.left { return; }
-            if e.kind == PointerEventKind.down {root.cancelled = false;}
+            if e.kind == PointerEventKind.down && root.seek { root.begin-seek(); }
             if e.kind == PointerEventKind.down && !root.seek {
                 keyboard.focus(); root.preview-volume(root.fraction);
             }
-            if e.kind == PointerEventKind.up && !root.cancelled {root.changed-value(root.fraction);}
+            if e.kind == PointerEventKind.up {root.changed-value(root.fraction);}
         }
     }
 }

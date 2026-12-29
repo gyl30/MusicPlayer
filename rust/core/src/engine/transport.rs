@@ -41,6 +41,7 @@ impl Engine {
         self.state.playback = Playback::Stopped;
         self.state.position_ms = 0;
         self.state.manual_step = false;
+        self.seeking = false;
         self.state.current = Some(track.clone());
         self.state.duration_ms = track.duration_ms;
         self.update_gain(audio);
@@ -123,6 +124,7 @@ impl Engine {
         self.order = Order::default();
         let s = &mut self.state;
         s.playback = Playback::Stopped;
+        self.seeking = false;
         s.current = None;
         s.manual_step = false;
         s.position_ms = 0;

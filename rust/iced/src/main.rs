@@ -476,7 +476,6 @@ impl App {
                     self.fade.update(&next);
                 }
                 if next.current_id() != self.state.current_id() {
-                    self.seek = None;
                     self.title_start = Instant::now();
                 }
                 if let Some((label, cmd)) =
@@ -538,15 +537,14 @@ impl App {
             Message::HoverSeek(ratio) => self.hover_seek = ratio,
             Message::Slider { value, start } => {
                 self.focus = None;
-                if start || self.seek.is_some() {
-                    self.seek = Some(value);
+                if start {
+                    self.player.send(Command::BeginSeek);
                 }
+                self.seek = Some(value);
             }
             Message::Seek => {
-                if let Some(ms) = self.seek.take()
-                    && self.state.duration_ms > 0
-                {
-                    return self.send(Command::Seek(ms as u64));
+                if let Some(fraction) = self.seek.take() {
+                    return self.send(Command::CommitSeek(fraction));
                 }
             }
             Message::Send(cmd) => return self.send(cmd),

@@ -143,7 +143,9 @@ impl App {
             )
         ]
         .width(width);
-        let position = self.seek.unwrap_or(s.position_ms as f64);
+        let position = self.seek.map_or(s.position_ms as f64, |fraction| {
+            (fraction * s.duration_ms as f64).round()
+        });
         let progress = Element::new(Bar(
             k,
             Meter::Seek {

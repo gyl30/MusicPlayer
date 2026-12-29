@@ -119,6 +119,7 @@ export component PlayerWindow inherits Window {
     }
     callback set-volume(float);
     callback preview-volume(float);
+    callback begin-seek();
     callback seek(float);
     pure callback preview-time(float) -> string;
     callback window-action(string);
@@ -136,8 +137,6 @@ export component PlayerWindow inherits Window {
         else { root.searching = false; root.name = ""; root.search(""); }
         keys.focus();
     }
-    public function cancel-seek() { progress-meter.cancel-drag(); }
-
     public function show-current() {
         if root.searching { root.searching = false; root.name = ""; }
         if root.lyrics && !root.beside { root.lyrics = false; }
@@ -307,6 +306,7 @@ export component PlayerWindow inherits Window {
                     x: root.compact ? 0px : start.width + 8px;
                     width: root.compact ? parent.width : end.x - self.x - 8px;
                     seek: true; value: root.progress;
+                    begin-seek => {root.begin-seek();}
                     changed-value(v) => {root.seek(v);}
                 }
                 if progress-meter.hovering && root.duration != "--:--": Rectangle {

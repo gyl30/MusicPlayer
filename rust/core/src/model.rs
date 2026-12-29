@@ -221,6 +221,9 @@ pub enum Command {
     Previous,
     Next,
     Seek(u64),
+    /// 与切歌命令共用同一队列，拖动的归属不受界面刷新延迟影响。
+    BeginSeek,
+    CommitSeek(f64),
     PreviewVolume(u8),
     Volume(u8),
     Mute,

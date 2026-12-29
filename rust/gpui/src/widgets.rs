@@ -204,10 +204,8 @@ pub fn slider(id: &'static str, p: Palette, value: f32, cx: &Context<View>) -> S
         if let Some(value) = slider_position(bounds, x) {
             if seek {
                 if s.state.duration_ms > 0 {
-                    s.dragging = Some(SliderDrag::Seek(
-                        bounds,
-                        (value * s.state.duration_ms as f32) as u64,
-                    ));
+                    s.player.send(Command::BeginSeek);
+                    s.dragging = Some(SliderDrag::Seek(bounds, value));
                     cx.notify();
                 }
             } else {

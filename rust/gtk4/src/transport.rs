@@ -11,15 +11,12 @@ use player_desktop::{
 };
 use std::{cell::Cell, rc::Rc};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Drag {
-    Idle,
-    Active,
-    Cancelled,
-}
-
-fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<Drag>> {
-    let dragging = Rc::new(Cell::new(Drag::Idle));
+fn track_drag(
+    scale: &gtk::Scale,
+    begin: impl Fn() + 'static,
+    commit: impl Fn(&gtk::Scale) + 'static,
+) -> Rc<Cell<bool>> {
+    let dragging = Rc::new(Cell::new(false));
     let pointer = gtk::EventControllerLegacy::new();
     pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
     let pressed = dragging.clone();
@@ -31,15 +28,16 @@ fn track_drag(scale: &gtk::Scale, commit: impl Fn(f64) + 'static) -> Rc<Cell<Dra
             return glib::Propagation::Proceed;
         }
         match event.event_type() {
-            EventType::ButtonPress | EventType::TouchBegin => pressed.set(Drag::Active),
-            EventType::ButtonRelease | EventType::TouchEnd
-                if pressed.replace(Drag::Idle) == Drag::Active =>
-            {
+            EventType::ButtonPress | EventType::TouchBegin => {
+                pressed.set(true);
+                begin();
+            }
+            EventType::ButtonRelease | EventType::TouchEnd if pressed.replace(false) => {
                 if let Some(scale) = source.widget().and_downcast::<gtk::Scale>() {
-                    commit(scale.value());
+                    commit(&scale);
                 }
             }
-            EventType::TouchCancel | EventType::GrabBroken => pressed.set(Drag::Idle),
+            EventType::TouchCancel | EventType::GrabBroken => pressed.set(false),
             _ => {}
         }
         glib::Propagation::Proceed
@@ -63,11 +61,15 @@ fn volume_control(player: &Player) -> gtk::Scale {
     volume.add_controller(press);
 
     let controller = player.clone();
-    let dragging = track_drag(&volume, move |v| controller.send(Command::Volume(v as u8)));
+    let dragging = track_drag(
+        &volume,
+        || {},
+        move |scale| controller.send(Command::Volume(scale.value() as u8)),
+    );
     let controller = player.clone();
     volume.connect_change_value(move |_, _, value| {
         let value = value.clamp(0., 100.) as u8;
-        controller.send(if dragging.get() == Drag::Active {
+        controller.send(if dragging.get() {
             Command::PreviewVolume(value)
         } else {
             Command::Volume(value)
@@ -243,16 +245,25 @@ pub fn mount(
     seek.update_property(&[gtk::accessible::Property::Label("播放进度")]);
     let timeline = seek_preview(&seek);
     let controller = player.clone();
-    let dragging = track_drag(&seek, move |v| controller.send(Command::Seek(v as u64)));
+    let release = player.clone();
+    let dragging = track_drag(
+        &seek,
+        move || controller.send(Command::BeginSeek),
+        move |scale| {
+            release.send(Command::CommitSeek(
+                scale.value() / scale.adjustment().upper(),
+            ))
+        },
+    );
     let pressed = dragging.clone();
     let preview = start.clone();
     let controller = player.clone();
     seek.connect_change_value(move |scale, _, value| {
         let ms = value.clamp(0., scale.adjustment().upper()) as u64;
-        match pressed.get() {
-            Drag::Active => preview.set_label(&clock(ms)),
-            Drag::Idle => controller.send(Command::Seek(ms)),
-            Drag::Cancelled => return glib::Propagation::Stop,
+        if pressed.get() {
+            preview.set_label(&clock(ms));
+        } else {
+            controller.send(Command::Seek(ms));
         }
         glib::Propagation::Proceed
     });
@@ -400,14 +411,9 @@ pub fn mount(
         } else {
             clock(state.duration_ms)
         });
-        seek.set_range(0., state.duration_ms.max(1) as f64);
         seek.set_sensitive(state.duration_ms != 0);
-        if dragging.get() == Drag::Active
-            && last.is_some_and(|old| old.current_id() != state.current_id())
-        {
-            dragging.set(Drag::Cancelled);
-        }
-        if dragging.get() != Drag::Active {
+        if !dragging.get() {
+            seek.set_range(0., state.duration_ms.max(1) as f64);
             start.set_label(&clock(state.position_ms));
             seek.set_value(state.position_ms as f64);
         }

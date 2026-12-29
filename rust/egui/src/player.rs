@@ -166,7 +166,7 @@ impl App {
         } else {
             clock(s.duration_ms)
         };
-        let seek_id = ui.id().with(("seek", s.current_id()));
+        let seek_id = ui.id().with("seek");
         let preview = ui.data(|data| data.get_temp::<f32>(seek_id));
         let elapsed = preview.map_or(s.position_ms, |value| (value * s.duration_ms as f32) as u64);
         let pos = label(
@@ -200,8 +200,7 @@ impl App {
             seek_id,
         ) && s.duration_ms > 0
         {
-            self.player
-                .send(Command::Seek((value * s.duration_ms as f32) as u64));
+            self.player.send(Command::CommitSeek(value.into()));
         }
         let y = top
             + if compact {
@@ -367,6 +366,12 @@ impl App {
             });
             ui.painter()
                 .rect_stroke(r, 3, (1., k.accent), egui::StrokeKind::Inside);
+        }
+        if !volume
+            && change.is_some()
+            && ui.data(|data| data.get_temp::<f32>(response.id)).is_none()
+        {
+            self.player.send(Command::BeginSeek);
         }
         let f = change.unwrap_or(frac).clamp(0., 1.);
         let change = if volume {

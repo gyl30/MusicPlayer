@@ -137,8 +137,8 @@ impl Widget<Message, Theme, Renderer> for Bar {
             let ratio = ((p.x - bounds.x) / bounds.width).clamp(0., 1.);
             shell.publish(match self.1 {
                 Meter::Volume { .. } => Message::Volume((ratio * 100.) as u8),
-                Meter::Seek { duration, .. } => Message::Slider {
-                    value: ratio as f64 * duration as f64,
+                Meter::Seek { .. } => Message::Slider {
+                    value: f64::from(ratio),
                     start,
                 },
             });

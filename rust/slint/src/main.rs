@@ -131,9 +131,6 @@ impl View {
         let last = &self.snapshot;
         let update = self.library.sync(Some(last), &next);
         let changed_track = last.current_id() != next.current_id();
-        if changed_track {
-            ui.invoke_cancel_seek();
-        }
         let active = last.playing_list != next.playing_list || changed_track;
         let new_lyrics = !Arc::ptr_eq(&last.lyrics, &next.lyrics);
         if last.analysis_hint != next.analysis_hint {
@@ -655,10 +652,11 @@ fn main() -> anyhow::Result<()> {
     let position = move |fraction: f32| {
         (controller.snapshot().duration_ms as f64 * f64::from(fraction)) as u64
     };
-    let preview = position.clone();
-    ui.on_preview_time(move |fraction| clock(preview(fraction)).into());
+    ui.on_preview_time(move |fraction| clock(position(fraction)).into());
     let controller = player.clone();
-    ui.on_seek(move |fraction| controller.send(Command::Seek(position(fraction))));
+    ui.on_begin_seek(move || controller.send(Command::BeginSeek));
+    let controller = player.clone();
+    ui.on_seek(move |fraction| controller.send(Command::CommitSeek(fraction.into())));
     frame::install(&ui, player.clone(), view.clone());
     let weak = ui.as_weak();
     let updates = player.updates();

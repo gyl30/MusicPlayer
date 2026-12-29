@@ -19,7 +19,7 @@ use widgets::{Palette, row};
 
 #[derive(Clone, Copy)]
 enum SliderDrag {
-    Seek(Bounds<Pixels>, u64),
+    Seek(Bounds<Pixels>, f32),
     Volume(Bounds<Pixels>),
 }
 
@@ -126,9 +126,6 @@ impl View {
             self.editor = Editor::new(Purpose::Search, String::new());
         }
         if changed {
-            if matches!(self.dragging, Some(SliderDrag::Seek(..))) {
-                self.dragging = None;
-            }
             self.seek_hover = None;
             self.started = Instant::now();
             self.lyric_wake = None;
@@ -539,11 +536,11 @@ impl Render for View {
             .font(font)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|s, e: &gpui::MouseMoveEvent, _, cx| {
-                if let Some(SliderDrag::Seek(bounds, ref mut ms)) = s.dragging
+                if let Some(SliderDrag::Seek(bounds, ref mut fraction)) = s.dragging
                     && e.pressed_button == Some(MouseButton::Left)
                     && let Some(value) = widgets::slider_position(bounds, e.position.x)
                 {
-                    *ms = (value * s.state.duration_ms as f32) as u64;
+                    *fraction = value;
                     cx.notify();
                 }
                 if let Some((start, offset, scale)) = s.bar_drag
@@ -562,9 +559,7 @@ impl Render for View {
                     match s.dragging.take() {
                         Some(SliderDrag::Seek(bounds, _)) => {
                             if let Some(ratio) = widgets::slider_position(bounds, e.position.x) {
-                                s.player.send(Command::Seek(
-                                    (ratio * s.state.duration_ms as f32) as u64,
-                                ));
+                                s.player.send(Command::CommitSeek(ratio.into()));
                             }
                         }
                         Some(SliderDrag::Volume(bounds)) => {

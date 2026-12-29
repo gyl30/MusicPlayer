@@ -153,13 +153,19 @@ document.querySelectorAll("[data-act]").forEach(button => button.onclick = () =>
 $("mode").oncontextmenu = () => dropdown($("mode"), options(modes, state.mode, "SetMode"));
 $("theme").onclick = () => dropdown($("theme"), options(themes, state.theme, "SetTheme"));
 const seek = $("seek"), preview = $("seek-preview");
-let seekCancelled = false;
-seek.onpointerdown = seek.onkeydown = () => { seekCancelled = false; };
+let seekPointer = false;
+seek.onpointerdown = event => {
+  if (event.button !== 0) return;
+  seekPointer = true;
+  send("BeginSeek");
+};
+seek.onpointercancel = () => { seekPointer = false; };
+seek.onkeydown = () => { if (!seek.matches(":active")) seekPointer = false; };
 seek.onchange = () => {
-  if (!seekCancelled) send({ Seek: seek.valueAsNumber });
+  send(seekPointer ? { CommitSeek: seek.valueAsNumber / seek.max } : { Seek: seek.valueAsNumber });
+  seekPointer = false;
 };
 seek.oninput = () => {
-  if (seekCancelled) seek.value = state.position_ms;
   range(seek, seek.value);
   $("position").textContent = clock(seek.valueAsNumber);
 };
@@ -326,9 +332,7 @@ function render(frame) {
     $("cover").src = frame.cover ? "data:image/png;base64," + frame.cover : icons.song;
     $("cover").classList.toggle("fallback", !frame.cover);
   }
-  if (previous?.current?.id !== current?.id && seek.matches(":active")) seekCancelled = true;
-  if (seekCancelled) seek.value = state.position_ms;
-  if (seekCancelled || !seek.matches(":active")) {
+  if (!seek.matches(":active")) {
     const elapsed = clock(state.position_ms);
     if ($("position").textContent !== elapsed) $("position").textContent = elapsed;
   }
