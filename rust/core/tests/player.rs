@@ -1,3 +1,6 @@
+mod common;
+
+use common::until;
 use player_core::{CleanupScope, Command::*, Mode, Playback, Player, Snapshot, Theme};
 use std::{
     fs,
@@ -8,34 +11,7 @@ use std::{
 use tempfile::tempdir;
 
 fn silence(path: &Path) {
-    let bytes = 8_000u32 * 2 * 12;
-    let mut wav = b"RIFF".to_vec();
-    wav.extend((bytes + 36).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    wav.extend(16u32.to_le_bytes());
-    wav.extend([1, 0, 1, 0]);
-    wav.extend(8000u32.to_le_bytes());
-    wav.extend(16000u32.to_le_bytes());
-    wav.extend([2, 0, 16, 0]);
-    wav.extend(b"data");
-    wav.extend(bytes.to_le_bytes());
-    wav.resize(bytes as usize + 44, 0);
-    fs::write(path, wav).unwrap();
-}
-
-fn until(player: &Player, check: impl Fn(&Snapshot) -> bool) -> Snapshot {
-    let start = Instant::now();
-    loop {
-        let s = player.snapshot();
-        if check(&s) {
-            return s;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(8),
-            "等待状态超时 {s:?}"
-        );
-        thread::sleep(Duration::from_millis(15));
-    }
+    common::silence_frames(path, 8_000 * 12);
 }
 
 #[test]
@@ -1136,4 +1112,35 @@ fn changing_mode_replaces_the_preloaded_track_without_counting_it() {
         s.current.is_none() && s.playback == Playback::Stopped
     });
     assert_eq!(counts(), [0, 1, 1]);
+}
+
+#[test]
+#[ignore = "需要可用的音频输出设备"]
+fn natural_advance_skips_empty_and_truncated_tracks_after_a_short_clip() {
+    let dir = tempdir().unwrap();
+    let files = ["1.wav", "2.wav", "3.wav", "4.wav"].map(|name| dir.path().join(name));
+    common::silence_frames(&files[0], 32);
+    for file in &files[1..] {
+        silence(file);
+    }
+    let player = Player::open(dir.path(), "short").unwrap();
+    player.send(Import(files.to_vec()));
+    let s = until(&player, |s| !s.scanning && s.tracks.len() == files.len());
+    fs::write(&files[1], []).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&files[2])
+        .unwrap()
+        .set_len(24)
+        .unwrap();
+    player.send(SetMode(Mode::Sequential));
+    player.send(Play(s.tracks[0].id));
+    let last = until(&player, |s| {
+        s.playback == Playback::Playing && s.position_ms > 100
+    });
+    assert_eq!(last.current.unwrap().id, s.tracks[3].id);
+    assert_eq!(
+        saved_session(dir.path(), "short")["current"],
+        s.tracks[3].id
+    );
 }
