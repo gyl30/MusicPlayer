@@ -62,7 +62,10 @@ pub fn inspect(track: &mut Track) -> Result<()> {
         track.duration_ms = audio.properties().duration().as_millis() as u64;
         if let Some(tag) = audio.primary_tag().or_else(|| audio.first_tag()) {
             let decode = |text: &str| tag_text::decode_tag(text, tag.tag_type()).into_owned();
-            if let Some(title) = tag.title().filter(|s| !s.trim().is_empty()) {
+            if let Some(title) = tag
+                .title()
+                .filter(|s| !tag_text::without_nuls(s).trim().is_empty())
+            {
                 track.title = decode(&title);
             }
             track.artist = decode(&tag.artist().unwrap_or_default());
@@ -78,7 +81,8 @@ pub fn inspect(track: &mut Track) -> Result<()> {
 }
 
 fn display_text(raw: &str) -> String {
-    raw.replace("&amp;", "&")
+    tag_text::without_nuls(raw)
+        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")

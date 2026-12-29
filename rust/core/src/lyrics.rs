@@ -13,7 +13,7 @@ pub fn parse(text: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut offset = 0;
     let mut budget = 4 * 1024 * 1024usize;
-    for row in text.split(['\r', '\n']) {
+    for row in crate::tag_text::without_nuls(text).split(['\r', '\n']) {
         if let Some(caps) = OFFSET.captures(row) {
             offset = caps[1]
                 .parse::<i64>()

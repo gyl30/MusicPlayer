@@ -20,6 +20,9 @@ const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(positi
     FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING";
 
 fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+    let tag = |index: usize| -> rusqlite::Result<String> {
+        Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?).into_owned())
+    };
     Ok(Track {
         id: row.get(0)?,
         path: row.get(1)?,
@@ -27,9 +30,9 @@ fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         group_total: None,
         review: None,
         unavailable: false,
-        title: row.get(2)?,
-        artist: row.get(3)?,
-        album: row.get(4)?,
+        title: tag(2)?,
+        artist: tag(3)?,
+        album: tag(4)?,
         duration_ms: row.get::<_, i64>(5)?.max(0) as u64,
     })
 }
