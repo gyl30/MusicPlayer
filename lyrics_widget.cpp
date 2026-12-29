@@ -2,6 +2,7 @@
 #include <limits>
 #include "lyrics_parser.h"
 #include <QPainter>
+#include <QPaintEvent>
 #include <QTextOption>
 #include <QFontMetrics>
 #include <QShowEvent>
@@ -117,7 +118,17 @@ void lyrics_widget::set_current_time(qint64 time_ms)
     if (sung != sung_)
     {
         sung_ = sung;
-        update();
+        if (!layout_dirty_ && current_index_ >= 0 && active_layout_.lineCount() > 0)
+        {
+            const auto& line = line_rects_.at(current_index_);
+            const qreal h = qMax(line.height(), active_layout_.boundingRect().height()) + line_spacing_;
+            const qreal y = line.center().y() + current_scroll_y_ - h / 2;
+            update(QRectF(0, y, width(), h).toAlignedRect());
+        }
+        else
+        {
+            update();
+        }
     }
 }
 
@@ -185,6 +196,12 @@ void lyrics_widget::wheelEvent(QWheelEvent* event)
     event->accept();
 }
 
+static auto first_row_at(const QList<QRectF>& rows, double y)
+{
+    return std::lower_bound(rows.cbegin(), rows.cend(), y,
+                            [](const QRectF& row, double top) { return row.bottom() < top; });
+}
+
 int lyrics_widget::line_at(const QPointF& position) const
 {
     if (layout_dirty_)
@@ -192,26 +209,30 @@ int lyrics_widget::line_at(const QPointF& position) const
         return -1;
     }
     const QPointF content = position - QPointF(kLineHorizontalPadding, current_scroll_y_);
-    for (int i = 0; i < line_rects_.size(); ++i)
-    {
-        // 行间空隙归相邻的行，与整行底色的范围一致。
-        if (line_rects_[i].adjusted(0, -line_spacing_ / 2.0, 0, line_spacing_ / 2.0).contains(content))
-        {
-            return i;
-        }
-    }
-    return -1;
+    const double margin = line_spacing_ / 2.0;
+    const auto row = first_row_at(line_rects_, content.y() - margin);
+    if (row == line_rects_.cend() || !row->adjusted(0, -margin, 0, margin).contains(content)) return -1;
+    return static_cast<int>(row - line_rects_.cbegin());
 }
 
 void lyrics_widget::mouseMoveEvent(QMouseEvent* event)
 {
-    setCursor(line_at(event->position()) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    update();
+    const int line = line_at(event->position());
+    const auto shape = line >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor;
+    if (cursor().shape() != shape) setCursor(shape);
+    // 悬停底色与绘制时的 QCursor::pos() 使用相同的整数坐标。
+    const int hovered = line_at(mapFromGlobal(event->globalPosition().toPoint()));
+    if (hovered != hovered_line_)
+    {
+        hovered_line_ = hovered;
+        update();
+    }
     QWidget::mouseMoveEvent(event);
 }
 
 void lyrics_widget::leaveEvent(QEvent* event)
 {
+    hovered_line_ = -1;
     update();
     QWidget::leaveEvent(event);
 }
@@ -312,7 +333,7 @@ void lyrics_widget::draw_active(QPainter& painter, const QRectF& rect)
                 {{0, static_cast<int>(sung_), sung}});
 }
 
-void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
+void lyrics_widget::paintEvent(QPaintEvent* event)
 {
     QPainter painter(this);
     QStyleOption option;
@@ -337,21 +358,24 @@ void lyrics_widget::paintEvent(QPaintEvent* /*event*/)
 
     // 歌词会自己滚动，每次绘制时按鼠标的实际位置确定所在行。
     const int hovered = underMouse() ? line_at(mapFromGlobal(QCursor::pos())) : -1;
+    if (event->rect() == rect()) hovered_line_ = hovered;
     const int inset = row_radius_ > 0 ? kRoundedRowInset : 0;
     painter.translate(kLineHorizontalPadding, current_scroll_y_);
 
-    const auto first = std::lower_bound(line_rects_.cbegin(), line_rects_.cend(), -current_scroll_y_,
-                                        [](const QRectF& row, double top) { return row.bottom() < top; });
+    const double margin = line_spacing_ / 2.0;
+    const QRect dirty = event->rect();
+    const double top = qMax(0.0, dirty.top() - margin) - current_scroll_y_;
+    const double bottom = qMin<qreal>(height(), dirty.bottom() + 1.0 + margin) - current_scroll_y_;
+    const auto first = first_row_at(line_rects_, top);
     for (auto i = first - line_rects_.cbegin(); i < line_rects_.size(); ++i)
     {
         const QRectF& line_rect = line_rects_[i];
-        if (line_rect.top() + current_scroll_y_ > height()) break;
+        if (line_rect.top() > bottom) break;
 
         bool is_active = (i == current_index_);
 
         if (is_active || i == hovered)
         {
-            const double margin = line_spacing_ / 2.0;
             const QRectF row(inset - kLineHorizontalPadding, line_rect.y() - margin, width() - 2 * inset, line_rect.height() + line_spacing_);
             painter.setPen(Qt::NoPen);
             painter.setBrush(is_active ? active_background_ : hover_background_);

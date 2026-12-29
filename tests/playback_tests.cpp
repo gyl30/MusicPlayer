@@ -66,6 +66,17 @@ class playback_tests : public QObject
     Q_OBJECT
 
 private:
+    class paint_recorder : public QObject
+    {
+    public:
+        QRegion painted;
+        bool eventFilter(QObject*, QEvent* event) override
+        {
+            if (event->type() == QEvent::Paint) painted += static_cast<QPaintEvent*>(event)->region();
+            return false;
+        }
+    };
+
     QTemporaryDir temp_;
     QString tone_;
 
@@ -1433,16 +1444,6 @@ private slots:
 
     void library_playing_mark()
     {
-        class paint_recorder : public QObject
-        {
-        public:
-            QRegion painted;
-            bool eventFilter(QObject*, QEvent* event) override
-            {
-                if (event->type() == QEvent::Paint) painted += static_cast<QPaintEvent*>(event)->region();
-                return false;
-            }
-        };
         const QString other = temp_.filePath("playing-other.wav");
         QVERIFY(QFile::copy(tone_, other));
         playlist_manager manager;
@@ -2735,6 +2736,44 @@ private slots:
             QVERIFY(pixel(4) != QColor(current_line));
         }
         QCOMPARE(lyrics->font().families(), QApplication::font().families());
+    }
+
+    void lyrics_highlight_repaint()
+    {
+        lyrics_widget lyrics;
+        lyrics.resize(220, 480);
+        lyrics.set_normal_color(Qt::black);
+        lyrics.set_active_color(Qt::blue);
+        lyrics.set_lyrics({{0, "第一行歌词需要折行显示，回退后应当恢复原来的颜色"}, {6000, "下一行"}});
+        lyrics.set_current_time(300);
+        lyrics.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&lyrics));
+        QTest::qWait(500);
+
+        paint_recorder recorder;
+        lyrics.installEventFilter(&recorder);
+        const QImage start = lyrics.grab().toImage();
+        QImage previous = start;
+        for (const auto time : {4800, 300})
+        {
+            recorder.painted = {};
+            lyrics.set_current_time(time);
+            QTRY_VERIFY(!recorder.painted.isEmpty());
+            const auto painted = recorder.painted;
+            QVERIFY(!painted.contains(QPoint(10, 10)));
+            const QImage frame = lyrics.grab().toImage();
+            QCOMPARE(frame == start, time == 300);
+            for (int y = 0; y < frame.height(); ++y)
+            {
+                for (int x = 0; x < frame.width(); ++x)
+                {
+                    if (frame.pixel(x, y) == previous.pixel(x, y)) continue;
+                    const auto ratio = frame.devicePixelRatio();
+                    QVERIFY(painted.contains(QPoint(qFloor(x / ratio), qFloor(y / ratio))));
+                }
+            }
+            previous = frame;
+        }
     }
 
     void lyrics_manual_scroll()

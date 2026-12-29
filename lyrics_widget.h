@@ -89,6 +89,7 @@ class lyrics_widget : public QWidget
     QList<LyricLine> lyrics_;
     QList<QRectF> line_rects_;
 
+    int hovered_line_ = -1;
     int current_index_ = -1;
     int next_index_ = 0;
     qint64 lead_ms_ = 0;
