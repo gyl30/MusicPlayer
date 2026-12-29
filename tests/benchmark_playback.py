@@ -101,7 +101,7 @@ def check(binary, strict):
     config = root / "asound.conf"
     config.write_text("</usr/share/alsa/alsa.conf>\npcm.!default { type pulse }\n")
     env = dict(player_env(root / "rust"), PULSE_RUNTIME_PATH=str(root), PULSE_STATE_PATH=str(root),
-               PULSE_LATENCY_MSEC="120", PULSE_SERVER=f"unix:{native}", ALSA_CONFIG_PATH=str(config))
+               PULSE_SERVER=f"unix:{native}", ALSA_CONFIG_PATH=str(config))
     screen = display.Display()
     server = subprocess.Popen([
         "pulseaudio", "-n", "--exit-idle-time=-1", "--use-pid-file=false",

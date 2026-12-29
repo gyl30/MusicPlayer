@@ -75,6 +75,7 @@ impl Device {
         let connect = |builder: DeviceSinkBuilder| {
             let (errors, report) = DeviceErrors::channel();
             let mut stream = builder
+                .with_buffer_size(cpal::BufferSize::Fixed(1024))
                 .with_error_callback(report)
                 .open_sink_or_fallback()?;
             stream.log_on_drop(false);
