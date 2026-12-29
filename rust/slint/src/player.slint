@@ -154,6 +154,7 @@ export component PlayerWindow inherits Window {
     }
     public function align-lyrics() {
         if !hold.running { lyrics-list.content-y = root.lyric-target; }
+        lyrics-list.rows = lyrics-list.visible-range;
     }
     public function resume-follow() {
         hold.running = false;
@@ -526,10 +527,13 @@ export component PlayerWindow inherits Window {
             content-height: self.height + (root.lines.length > 0 ? root.lines[root.lines.length - 1].target * 1px : 0px);
             scrolled => {
                 root.scroll-phase = 1;
+                self.rows = self.visible-range;
                 if hold.running { hold.restart(); } else { hold.running = true; }
             }
-            property <LyricRange> rows: root.lyrics && root.lines.length > 0
+            property <LyricRange> rows;
+            property <LyricRange> visible-range: root.lyrics && root.lines.length > 0
                 ? root.visible-lyrics(root.lyric-height, -self.content-y / 1px) : {first: 0, count: 0};
+            changed visible-range => { self.rows = self.visible-range; }
             for slot in lyrics-list.rows.count: Rectangle {
                 property <int> index: lyrics-list.rows.first + slot;
                 property <LyricRow> lyric: root.lines[self.index];
