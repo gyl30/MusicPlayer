@@ -152,6 +152,41 @@ env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_pl
 
 在新版窗口测试命令末尾加 `--strict`，当任一衔接点的连续静音超过 1 毫秒时测试会失败。
 
+## 2026-12-29 Rust 混合格式连播与播放状态
+
+GTK4 Release 在独立 PulseAudio 虚拟声卡上连续播放五段各一秒的正弦信号，
+依次为 FLAC、MP3、M4A、MP4、FLAC。采样率从 32 到 96 kHz，交替使用双声道和单声道。
+以 44.1 kHz 单声道录下起音后的 4.9 秒，通过过零次数核对顺序。
+下表中每个版本各测三轮，三轮结果一致。近静音指 16 位采样绝对值低于 40。
+
+| 指标 | 修复前 `c51985c` | 修复后 `919ffb3` |
+|---|---:|---:|
+| 最长连续近静音 | 2,064 帧（46.80 毫秒） | 1 帧（0.023 毫秒） |
+| 最大相邻采样差 | 305 | 305 |
+
+单个近静音采样可能来自正弦过零。波形检查只覆盖这些信号，无法推断实体设备或任意录音的听感。
+核心测试另用七段音频逐样本核对六处预读衔接。单独的一秒单声道 M4A 样本原先输出 46,080 帧，
+修复后为 44,100 帧。跳到 900、200 和 0 毫秒后，核对剩余长度并比较开头 1,024 帧与连续解码的波形。
+裁剪 AAC 尾部填充需要音轨时间和尾包时长一致。
+
+给 Tauri 的 WebKit 进程分别注入 1.8、2.2 和 3 秒延迟，旧测试均在暂停操作生效前断流。
+改为等待播放按钮恢复三角图标后，三次都通过。省略空格键时，新测试会在断流前失败。
+六个 Rust 界面的断流恢复与进度跳转检查共 12 项通过。
+
+工作区包含需音频设备的测试在内共 148 项通过。播放状态模型另以种子 126291 运行 64 组命令，
+逐批核对播放、暂停、停止、跳转、模式切换、移动、移除与撤销。压力用例发送 519 条切歌命令
+和 301 条跳转命令，核对最终曲目、暂停位置与恢复进度。另有用例检查 4 毫秒短曲播完后
+能跳过空文件和截断文件，继续播放有效曲目。
+
+复测时使用支持 libmp3lame、FLAC 和 AAC 的 FFmpeg。状态测试需要可用音频输出。
+
+```sh
+cargo test --locked -p player-core --lib playback:: -- --include-ignored
+PROPTEST_RNG_SEED=126291 PROPTEST_CASES=64 cargo test --locked -p player-core --test playback_state -- --ignored --nocapture
+cargo build --locked --release -p musicplayer-gtk4
+env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4 --mixed --strict
+```
+
 ## 源码范围
 
 | 物理行数 | 改动前 | 改动后 |
