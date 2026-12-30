@@ -296,6 +296,10 @@ bool database_manager::initialize()
     QSqlQuery index(db_);
     if (!index.exec("CREATE INDEX IF NOT EXISTS PlaylistOrder ON PlaylistSongs(playlist_id, position, song_id)"))
         LOG_WARN("创建歌单顺序索引失败 {}", index.lastError().text().toStdString());
+    if (!index.exec("CREATE INDEX IF NOT EXISTS SongPlaylists ON PlaylistSongs(song_id, playlist_id)"))
+        LOG_WARN("创建歌曲所属歌单索引失败 {}", index.lastError().text().toStdString());
+    if (!index.exec("CREATE INDEX IF NOT EXISTS PendingScans ON Songs(song_id) WHERE duration_ms IS NULL OR title IS NULL"))
+        LOG_WARN("创建待扫描歌曲索引失败 {}", index.lastError().text().toStdString());
     // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
     upgrade_song_tags(db_);
     if (!setup_search_generation(db_)) LOG_WARN("无法初始化搜索缓存，按需读取曲目");
