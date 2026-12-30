@@ -1395,6 +1395,47 @@ private slots:
         QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/moved"));
     }
 
+    void library_order_blocks()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        QSqlQuery q;
+        QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<12000) "
+                       "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                       "SELECT i,'/blocks/'||i,i||'.wav',printf('%06d',i),'a','r',1000 FROM ids"));
+        const auto file = QSqlDatabase::database().databaseName();
+        const auto read = [&](::library_grouping mode) { return library_catalog::read(file, mode, {}); };
+        const auto check = [&](::library_grouping mode)
+        {
+            const auto result = read(mode);
+            QVERIFY(result);
+            music_library_model reference(nullptr);
+            reference.load(manager.get_library_songs(), mode, false);
+            QCOMPARE(result->paths(), reference.paths());
+            const auto reopened = library_catalog::read(file, mode, {}, {}, library_catalog::detail::order_only);
+            QVERIFY(reopened);
+            QStringList paths;
+            for (const auto& group : std::as_const(reopened->groups))
+                for (auto pos : group.members) paths.append(result->rows.at(pos).path);
+            QCOMPARE(paths, reference.paths());
+        };
+        using mode = ::library_grouping;
+        for (auto m : {mode::none, mode::artist, mode::album}) QVERIFY(read(m));
+        QVERIFY(q.exec("UPDATE Songs SET title='005001!',artist='A',album='s' WHERE song_id=5000"));
+        check(mode::none);
+        const auto delta = file + ".order-0.delta";
+        QVERIFY(QFileInfo(delta).size() > 0);
+        QVERIFY(QFileInfo(delta).size() < QFileInfo(file + ".order-0").size() / 2);
+        QVERIFY(QFile::resize(delta, 5));
+        check(mode::none);
+        check(mode::artist);
+        check(mode::album);
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id BETWEEN 6144 AND 7167"));
+        QVERIFY(q.exec("INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                       "VALUES(18000,'/blocks/extra','e.wav','000002','b','s',1000)"));
+        for (auto m : {mode::none, mode::artist, mode::album}) check(m);
+    }
+
     void library_cached_order()
     {
         const QLocale original;

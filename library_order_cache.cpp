@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QSaveFile>
+#include <QUuid>
 #include <QSqlError>
 #include <cstring>
 
@@ -42,7 +43,7 @@ library_order_cache::library_order_cache(QSqlDatabase db, library_grouping mode)
     QSqlQuery blocks(db);
     blocks.setForwardOnly(true);
     if (!blocks.exec("SELECT id,token FROM SearchBlocks ORDER BY id")) return;
-    QByteArray key = "order-v2/" + QByteArray(qVersion()) + "/" + QCollator().locale().bcp47Name().toUtf8()
+    QByteArray key = "order-v4/" + QByteArray(qVersion()) + "/" + QCollator().locale().bcp47Name().toUtf8()
                      + "/" + QByteArray::number(int(mode)) + "/" + QByteArray::number(Q_BYTE_ORDER);
     int count = 0;
     while (blocks.next())
@@ -50,20 +51,77 @@ library_order_cache::library_order_cache(QSqlDatabase db, library_grouping mode)
         const auto token = blocks.value(1).toByteArray();
         if (++count > 4096 || token.size() != 16) return;
         const auto id = blocks.value(0).toLongLong();
-        key.append(reinterpret_cast<const char*>(&id), sizeof(id));
-        key.append(token);
+        versions_.insert(id, token);
     }
-    if (count && !blocks.lastError().isValid()) version_ = QCryptographicHash::hash(key, QCryptographicHash::Sha256);
+    if (count && !blocks.lastError().isValid()) format_ = QCryptographicHash::hash(key, QCryptographicHash::Sha256);
 }
 
-std::shared_ptr<library_catalog> library_order_cache::restore() const
+namespace
 {
-    QFile file(file_);
-    if (version_.isEmpty() || !file.open(QIODevice::ReadOnly) || file.read(version_.size()) != version_) return {};
+constexpr int page_size = 4096;
+
+void append_number(QByteArray& out, qsizetype number)
+{
+    const int value = static_cast<int>(number);
+    out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+QByteArray read_file(const QString& path, const QByteArray& format)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.read(format.size()) != format) return {};
     const auto expected = file.read(sizeof(AVAdler));
     const auto bytes = file.read(max_bytes + 1);
     if (bytes.size() > max_bytes || expected != checksum(bytes)) return {};
-    QByteArrayView data(bytes);
+    return bytes;
+}
+
+void write_file(const QString& path, const QByteArray& format, const QByteArray& bytes)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) return;
+    if (file.write(format) == format.size() && file.write(checksum(bytes)) == sizeof(AVAdler) && file.write(bytes) == bytes.size())
+        file.commit();
+}
+
+QByteArray overlay(const QByteArray& base, QByteArrayView patch)
+{
+    int size;
+    if (!take(patch, &size) || size <= 0 || size > max_bytes) return base;
+    QByteArray bytes = base.left(size);
+    if (size > bytes.size()) bytes.append(QByteArray(size - bytes.size(), '\0'));
+    int previous = -1;
+    while (!patch.isEmpty())
+    {
+        int offset;
+        if (!take(patch, &offset) || offset <= previous || offset >= size || offset % page_size != 0) return base;
+        if (!take(patch, bytes.data() + offset, std::min(size - offset, page_size))) return base;
+        previous = offset;
+    }
+    return bytes;
+}
+}
+
+std::shared_ptr<library_catalog> library_order_cache::restore()
+{
+    if (format_.isEmpty()) return {};
+    base_ = read_file(file_, format_);
+    if (base_.size() < 16) return {};
+    const auto bytes = overlay(base_, read_file(file_ + ".delta", format_ + base_.left(16)));
+    if (bytes.size() < 16 || bytes.first(16) != base_.first(16)) return {};
+    QByteArrayView data = QByteArrayView(bytes).sliced(16);
+    int blocks;
+    if (!take(data, &blocks) || blocks <= 0 || blocks > 4096) return {};
+    auto missing = versions_;
+    for (int i = 0; i < blocks; ++i)
+    {
+        qint64 number;
+        if (!take(data, &number) || data.size() < 16) return {};
+        if (missing.take(number) != data.first(16)) dirty_.insert(number);
+        data = data.sliced(16);
+    }
+    for (auto it = missing.cbegin(); it != missing.cend(); ++it) dirty_.insert(it.key());
+    if (dirty_.size() * 2 > versions_.size()) return {};
     int size = 0;
     if (!take(data, &size) || size <= 0 || size > max_songs) return {};
     auto result = std::make_shared<library_catalog>(mode_);
@@ -94,18 +152,57 @@ std::shared_ptr<library_catalog> library_order_cache::restore() const
         left -= count;
     }
     if (!data.isEmpty()) return {};
-    return result;
+    if (dirty_.isEmpty()) return result;
+    previous_ = std::move(result);
+    return {};
+}
+
+bool library_order_cache::merge(library_catalog& catalog) const
+{
+    if (!previous_) return false;
+    const auto& old = *previous_;
+    QList<int> remap(old.ids.size(), -1);
+    QHash<QString, QList<int>> additions;
+    int pos = 0;
+    for (int i = 0; i < catalog.ids.size(); ++i)
+    {
+        const auto id = catalog.ids.at(i);
+        if (dirty_.contains(id >> search_blocks::shift))
+        {
+            additions[catalog.rows.at(i).section].append(i);
+            continue;
+        }
+        while (pos < old.ids.size() && old.ids.at(pos) < id) ++pos;
+        if (pos == old.ids.size() || old.ids.at(pos) != id) return false;
+        remap[pos++] = i;
+    }
+    catalog.groups = old.groups;
+    for (auto& group : catalog.groups)
+    {
+        for (auto& member : group.members) member = remap.at(member);
+        group.members.removeAll(-1);
+    }
+    catalog.reorder(QBitArray(catalog.ids.size()), std::move(additions));
+    return true;
 }
 
 void library_order_cache::save(const library_catalog& catalog) const
 {
-    if (version_.isEmpty() || catalog.ids.isEmpty() || catalog.ids.size() > max_songs) return;
-    QByteArray bytes;
+    if (format_.isEmpty() || catalog.ids.isEmpty() || catalog.ids.size() > max_songs) return;
+    QByteArray bytes = base_.size() >= 16 ? base_.left(16) : QUuid::createUuid().toRfc4122();
     const auto write = [&](const auto* ptr, qsizetype count)
     {
         bytes.append(reinterpret_cast<const char*>(ptr), count * sizeof(*ptr));
     };
-    const auto number = [&](qsizetype size) { const auto value = static_cast<int>(size); write(&value, 1); };
+    const auto number = [&](qsizetype size) { append_number(bytes, size); };
+    number(versions_.size());
+    auto keys = versions_.keys();
+    std::sort(keys.begin(), keys.end());
+    for (auto id : keys)
+    {
+        write(&id, 1);
+        bytes.append(versions_.value(id));
+    }
     number(catalog.ids.size());
     write(catalog.ids.constData(), catalog.ids.size());
     for (const auto& group : catalog.groups)
@@ -118,8 +215,20 @@ void library_order_cache::save(const library_catalog& catalog) const
         write(group.members.constData(), group.members.size());
         if (bytes.size() > max_bytes) return;
     }
-    QSaveFile file(file_);
-    if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) return;
-    if (file.write(version_) == version_.size() && file.write(checksum(bytes)) == sizeof(AVAdler) && file.write(bytes) == bytes.size())
-        file.commit();
+    if (base_.size() >= 16)
+    {
+        QByteArray patch;
+        append_number(patch, bytes.size());
+        for (int offset = 0; offset < bytes.size(); offset += page_size)
+        {
+            const auto part = QByteArrayView(bytes).sliced(offset).first(std::min<qsizetype>(page_size, bytes.size() - offset));
+            if (offset + part.size() <= base_.size() && part == QByteArrayView(base_).sliced(offset, part.size())) continue;
+            append_number(patch, offset);
+            patch.append(part.data(), part.size());
+        }
+        if (patch.size() < bytes.size() / 2)
+            return write_file(file_ + ".delta", format_ + base_.left(16), patch);
+        bytes.replace(0, 16, QUuid::createUuid().toRfc4122());
+    }
+    write_file(file_, format_, bytes);
 }

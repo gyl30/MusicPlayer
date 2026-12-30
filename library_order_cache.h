@@ -10,12 +10,17 @@ class library_order_cache
 {
    public:
     library_order_cache(QSqlDatabase db, library_grouping mode);
-    std::shared_ptr<library_catalog> restore() const;
+    std::shared_ptr<library_catalog> restore();
+    bool merge(library_catalog& catalog) const;
     void save(const library_catalog& catalog) const;
 
    private:
     library_grouping mode_;
     QString file_;
-    QByteArray version_;
+    QByteArray format_;
+    QHash<qint64, QByteArray> versions_;
+    QByteArray base_;
+    std::shared_ptr<library_catalog> previous_;
+    QSet<qint64> dirty_;
 };
 #endif

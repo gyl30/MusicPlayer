@@ -61,7 +61,7 @@ std::shared_ptr<library_catalog> library_catalog::read(const QString& file, libr
     if (order && order->ids == result->ids) result->groups = std::move(order->groups);
     else
     {
-        result->organize();
+        if (!cache.merge(*result)) result->organize();
         cache.save(*result);
     }
     return result;
