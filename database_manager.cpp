@@ -1193,19 +1193,40 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     return true;
 }
 
-static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& paths, QByteArray& snapshot)
+static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     if (!db.open() || !db.transaction()) return false;
     QSqlQuery query(db);
     query.setForwardOnly(true);
     if (!query.exec("SELECT snapshot FROM FolderState WHERE id=1") || !query.next()) return false;
     snapshot = query.value(0).toByteArray();
-    if (!query.exec("SELECT file_path FROM Songs")) return false;
-    while (query.next()) paths.insert(query.value(0).toString());
-    return read_completed(query, "读取同步路径") && db.commit();
+    const auto read = [&]
+    {
+        if (!query.exec()) return false;
+        while (query.next()) paths.insert(query.value(0).toString());
+        return read_completed(query, "读取同步路径");
+    };
+    if (dirs.isEmpty())
+    {
+        if (!query.prepare("SELECT file_path FROM Songs") || !read()) return false;
+    }
+    else
+    {
+        if (!query.prepare("SELECT file_path FROM Songs WHERE file_path>=? AND file_path<? "
+                           "AND instr(substr(file_path,length(?)+1),'/')=0")) return false;
+        for (const auto& dir : dirs)
+        {
+            const auto prefix = dir.endsWith('/') ? dir : dir + '/';
+            query.bindValue(0, prefix);
+            query.bindValue(1, prefix.chopped(1) + '0');
+            query.bindValue(2, prefix);
+            if (!read()) return false;
+        }
+    }
+    return db.commit();
 }
 
-bool database_manager::folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot)
+bool database_manager::folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     const auto name = QUuid::createUuid().toString();
     bool ok;
@@ -1213,7 +1234,7 @@ bool database_manager::folder_inputs(const QString& file, std::unordered_set<QSt
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);
         db.setDatabaseName(file);
         db.setConnectOptions("QSQLITE_OPEN_READONLY");
-        ok = read_folder_inputs(db, paths, snapshot);
+        ok = read_folder_inputs(db, paths, snapshot, dirs);
     }
     QSqlDatabase::removeDatabase(name);
     return ok;

@@ -17,6 +17,10 @@ struct folder_state
     bool recursive = false;
     QString identity;
     QMap<QString, QString> files;
+    bool operator==(const folder_state& other) const
+    {
+        return recursive == other.recursive && identity == other.identity && files == other.files;
+    }
 };
 using folder_snapshot = QMap<QString, folder_state>;
 
@@ -41,6 +45,7 @@ public:
     void start();
     void request(bool manual = false);
     void include(const QString& folder);
+    void added(const QStringList& paths);
 
 signals:
     void synchronized(const folder_changes& changes, bool manual, const QList<qint64>& created);
@@ -51,9 +56,21 @@ private:
     void finish();
     database_manager* db_;
     QFileSystemWatcher watcher_;
+    struct scan_request
+    {
+        bool full = false;
+        bool manual = false;
+        QSet<QString> directories;
+        QStringList files;
+
+        bool empty() const { return !full && directories.isEmpty() && files.isEmpty(); }
+    };
+    scan_request pending_;
     struct scan_result
     {
         folder_changes changes;
+        QSet<QString> visited;
+        bool manual = false;
         QByteArray before;
         QByteArray after;
     };
@@ -63,8 +80,7 @@ private:
     QSet<QString> roots_;
     QStringList unavailable_;
     bool busy_ = false;
-    bool again_ = false;
-    bool manual_ = false;
-    bool pending_manual_ = false;
+    folder_snapshot snapshot_;
+    QByteArray encoded_;
 };
 #endif

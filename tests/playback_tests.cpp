@@ -5,6 +5,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include "folder_sync.h"
 #include "playlist_catalog.h"
 #include "playlist_model.h"
 #include "track_store.h"
@@ -846,6 +847,48 @@ private slots:
             }
         });
         timer.start(10);
+    }
+
+    void folder_scope()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto first = temp.filePath("A");
+        const auto sibling = temp.filePath("B");
+        QVERIFY(QDir().mkdir(first));
+        QVERIFY(QDir().mkdir(sibling));
+        const auto a = first + "/a.wav";
+        const auto b = sibling + "/b.wav";
+        const auto extra = first + "/new.wav";
+        const auto renamed = sibling + "/moved.wav";
+        QVERIFY(QFile::copy(tone_, a));
+        QVERIFY(QFile::copy(tone_, b));
+        database_manager db;
+        QVERIFY(db.initialize());
+        QVERIFY(db.add_songs_to_library({a, b}));
+        const auto id = playlist_catalog::song_id(a);
+        QVERIFY(id);
+        int changes = 0;
+        {
+            folder_sync initial(&db, this);
+            connect(&initial, &folder_sync::synchronized, this, [&] { ++changes; });
+            initial.request(true);
+            QTRY_COMPARE(changes, 1);
+        }
+        QVERIFY(QFile::remove(b));
+        QVERIFY(QFile::copy(tone_, extra));
+        folder_sync sync(&db, this);
+        connect(&sync, &folder_sync::synchronized, this, [&] { ++changes; });
+        sync.added({a});
+        QTRY_COMPARE(changes, 2);
+        QVERIFY(playlist_catalog::song_id(extra));
+        QVERIFY(playlist_catalog::song_id(b));
+        sync.request(true);
+        QTRY_COMPARE(changes, 3);
+        QVERIFY(!playlist_catalog::song_id(b));
+        QVERIFY(QFile::rename(a, renamed));
+        QTRY_COMPARE_WITH_TIMEOUT(playlist_catalog::song_id(renamed).value_or(-1), *id, 4000);
+        QVERIFY(!playlist_catalog::song_id(a));
     }
 
     void folder_refresh()

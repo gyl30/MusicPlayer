@@ -77,32 +77,32 @@ bool folder_changes::confirmed_missing(const QString& path) const
            identity(parent) == folder->identity;
 }
 
-static folder_changes compare_folders(folder_snapshot previous, const std::unordered_set<QString>& songs, const QSet<QString>& roots)
+static folder_changes compare_folders(const folder_snapshot& previous, const std::unordered_set<QString>& songs,
+                                      const QSet<QString>& roots, const QSet<QString>& dirty, QSet<QString>& visited)
 {
     folder_changes result;
     result.folders = previous;
     auto unavailable = songs;
     std::unordered_set<QString> recursive(roots.cbegin(), roots.cend());
-    std::unordered_set<QString> dirs;
-    for (auto it = previous.cbegin(); it != previous.cend(); ++it)
-        if (it->recursive)
-            recursive.insert(it.key());
-    for (const auto& path : songs)
-        if (QDir::isAbsolutePath(path))
-            dirs.insert(QFileInfo(path).absolutePath());
-    for (const auto& dir : previous.keys()) dirs.insert(dir);
-
-    QStringList pending(dirs.begin(), dirs.end());
-    for (const auto& dir : recursive) pending.append(dir);
-    std::unordered_set<QString> visited;
+    const bool full = dirty.isEmpty();
+    auto dirs = dirty;
+    if (full)
+    {
+        dirs = roots;
+        for (const auto& dir : previous.keys()) dirs.insert(dir);
+        for (const auto& path : songs)
+            if (QDir::isAbsolutePath(path)) dirs.insert(QFileInfo(path).absolutePath());
+    }
+    auto pending = dirs.values();
     QMap<QString, QStringList> lost, found;
     while (!pending.isEmpty())
     {
         const auto dir = pending.takeLast();
-        if (!visited.insert(dir).second) continue;
+        if (visited.contains(dir)) continue;
+        visited.insert(dir);
         QStringList children;
         QFileInfoList others;
-        auto now = enumerate(dir, recursive.count(dir) != 0, children, others);
+        auto now = enumerate(dir, previous.value(dir).recursive || recursive.count(dir) != 0, children, others);
         if (!now)
             continue;
         const auto old = previous.value(dir);
@@ -110,6 +110,7 @@ static folder_changes compare_folders(folder_snapshot previous, const std::unord
             continue;
         for (const auto& child : children)
         {
+            if (!full && previous.value(child).recursive && !roots.contains(dir)) continue;
             recursive.insert(child);
             pending.append(child);
         }
@@ -199,50 +200,70 @@ folder_sync::folder_sync(database_manager* db, QObject* parent) : QObject(parent
     connect(&watcher_,
             &QFileSystemWatcher::directoryChanged,
             this,
-            [this]
+            [this](const QString& dir)
             {
-                if (!pending_manual_)
-                    delay_.start(350);
+                pending_.directories.insert(dir);
+                if (!pending_.full) delay_.start(350);
             });
     connect(&fallback_, &QTimer::timeout, this, [this] { request(); });
 }
 
 void folder_sync::start()
 {
-    fallback_.start(30000);
+    fallback_.start(15 * 60 * 1000);
     request();
 }
 
 void folder_sync::include(const QString& folder)
 {
     const auto path = QFileInfo(folder).canonicalFilePath();
-    if (!path.isEmpty())
-        roots_.insert(path);
-    request();
+    if (path.isEmpty()) return;
+    roots_.insert(path);
+    pending_.directories.insert(path);
+    delay_.start(0);
+}
+
+void folder_sync::added(const QStringList& paths)
+{
+    if (paths.isEmpty() || pending_.full) return;
+    pending_.files.append(paths);
+    delay_.start(0);
 }
 
 void folder_sync::request(bool manual)
 {
-    pending_manual_ |= manual;
+    pending_.manual |= manual;
+    pending_.full = true;
     delay_.start(0);
 }
 
 void folder_sync::scan()
 {
-    if (busy_)
-    {
-        again_ = true;
-        return;
-    }
+    if (busy_ || pending_.empty()) return;
     busy_ = true;
-    manual_ = std::exchange(pending_manual_, false);
-    worker_.setFuture(QtConcurrent::run([file = db_->database_path(), roots = roots_]() -> std::optional<scan_result>
+    worker_.setFuture(QtConcurrent::run([file = db_->database_path(), roots = roots_, request = std::exchange(pending_, {}),
+                                        cached = snapshot_, encoded = encoded_, offline = unavailable_]() -> std::optional<scan_result>
     {
+        QSet<QString> dirs;
+        if (!request.full)
+        {
+            dirs = request.directories;
+            for (const auto& path : request.files)
+                if (QDir::isAbsolutePath(path)) dirs.insert(QFileInfo(path).absolutePath());
+        }
         std::unordered_set<QString> paths;
         scan_result result;
-        if (!database_manager::folder_inputs(file, paths, result.before)) return {};
-        result.changes = compare_folders(decode(result.before), paths, roots);
-        result.after = encode(result.changes.folders);
+        result.manual = request.manual;
+        if (!database_manager::folder_inputs(file, paths, result.before, dirs)) return {};
+        const auto previous = result.before == encoded ? cached : decode(result.before);
+        result.changes = compare_folders(previous, paths, roots, dirs, result.visited);
+        if (!dirs.isEmpty())
+        {
+            for (const auto& path : offline)
+                if (!dirs.contains(QFileInfo(path).absolutePath())) result.changes.unavailable.append(path);
+            result.changes.unavailable.sort();
+        }
+        result.after = result.changes.folders == previous ? result.before : encode(result.changes.folders);
         return result;
     }));
 }
@@ -261,26 +282,32 @@ void folder_sync::finish()
     if (!result || (result->after != result->before && !db_->apply_folders(result->changes, result->before, result->after, &created)))
     {
         emit failed();
-        if (std::exchange(again_, false)) request();
+        if (!pending_.empty()) delay_.start(0);
         return;
     }
     const auto& changes = result->changes;
+    snapshot_ = changes.folders;
+    encoded_ = result->after;
     const auto watched = watcher_.directories();
     std::unordered_set<QString> existing(watched.cbegin(), watched.cend());
     QStringList add;
-    for (const auto& dir : changes.folders.keys())
+    for (const auto& dir : result->visited)
     {
-        if (!existing.count(dir))
-            add.append(dir);
+        if (!changes.folders.contains(dir)) continue;
+        if (!existing.count(dir)) add.append(dir);
         if (changes.folders[dir].recursive)
             roots_.remove(dir);
     }
-    const bool registered = !add.isEmpty() && watcher_.addPaths(add).size() < add.size();
-    if (manual_ || changes.changed() || unavailable_ != changes.unavailable)
+    if (!add.isEmpty())
+    {
+        const auto failed = watcher_.addPaths(add);
+        for (const auto& dir : std::as_const(add))
+            if (!failed.contains(dir)) pending_.directories.insert(dir);
+    }
+    if (result->manual || changes.changed() || unavailable_ != changes.unavailable)
     {
         unavailable_ = changes.unavailable;
-        emit synchronized(changes, manual_, created);
+        emit synchronized(changes, result->manual, created);
     }
-    if (std::exchange(again_, false) || registered)
-        request();
+    if (!pending_.empty() && !delay_.isActive()) delay_.start(0);
 }

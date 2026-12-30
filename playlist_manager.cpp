@@ -249,6 +249,7 @@ bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
     LOG_INFO("向播放列表id {} 添加 {} 首歌曲", playlist_id, file_paths.count());
     QList<track_id> added, created;
     if (!db_manager_->add_songs_to_playlist(playlist_id, file_paths, &added, &created)) return false;
+    if (!created.isEmpty()) folders_->added(file_paths);
     songs_added(playlist_id, added, created);
     return true;
 }
@@ -339,7 +340,7 @@ bool playlist_manager::save_playlists(const QMap<qint64, Playlist>& playlists)
         return false;
     }
     db_manager_->request_scan();
-    folders_->request();
+    if (!changes.added.isEmpty()) folders_->request();
     tracks_->library_updated(changes);
     for (qint64 id : changed_ids) emit songs_changed_in_playlist(id);
     if (!changed_ids.isEmpty()) emit library_updated(changes);
@@ -353,6 +354,7 @@ bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
     LOG_INFO("向音乐库导入 {} 首歌曲", file_paths.count());
     QList<track_id> created;
     if (!db_manager_->add_songs_to_library(file_paths, &created)) return false;
+    if (!created.isEmpty()) folders_->added(file_paths);
     songs_added({}, {}, created);
     return true;
 }
@@ -371,8 +373,9 @@ quint64 playlist_manager::add_songs_async(std::optional<qint64> playlist_id, con
 {
     const auto request = ++next_request_;
     db_manager_->add_songs_async(playlist_id, paths,
-        [this, playlist_id, request, revision = revision_](bool ok, const auto& added, const auto& created)
+        [this, playlist_id, request, paths, revision = revision_](bool ok, const auto& added, const auto& created)
     {
+        if (ok && !created.isEmpty()) folders_->added(paths);
         if (ok) songs_added(playlist_id, added, created, revision != revision_);
         emit add_songs_finished(request, ok, playlist_id ? added.size() : created.size());
     });
@@ -382,7 +385,6 @@ quint64 playlist_manager::add_songs_async(std::optional<qint64> playlist_id, con
 void playlist_manager::songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created, bool refresh)
 {
     db_manager_->request_scan();
-    folders_->request();
     library_changes changes;
     changes.added = created;
     changes.memberships = !added.isEmpty();

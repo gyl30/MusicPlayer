@@ -6,6 +6,7 @@
 #include <QList>
 #include <unordered_set>
 #include <QMap>
+#include <QSet>
 #include <QSqlDatabase>
 #include <optional>
 #include "database_jobs.h"
@@ -23,7 +24,7 @@ class database_manager : public QObject
 
     bool initialize();
     QString database_path() const { return db_.databaseName(); }
-    static bool folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot);
+    static bool folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot, const QSet<QString>& dirs);
     bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after, QList<track_id>* created = nullptr);
 
     Playlist create_playlist(const QString& name);
