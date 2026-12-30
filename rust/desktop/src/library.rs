@@ -5,11 +5,23 @@ use std::{collections::HashSet, sync::Arc};
 #[derive(Clone, Default, PartialEq)]
 pub struct Row {
     pub list: Option<PlaylistId>,
-    song: Option<Arc<Track>>,
-    header: String,
+    content: RowContent,
     pub striped: bool,
     pub expanded: bool,
     pub expandable: bool,
+}
+
+#[derive(Clone, Default, PartialEq)]
+enum RowContent {
+    #[default]
+    Empty,
+    Song(Arc<Track>),
+    Header(Arc<Header>),
+}
+
+#[derive(PartialEq)]
+struct Header {
+    title: String,
     group: Option<(TrackId, String)>,
 }
 
@@ -17,41 +29,59 @@ impl Row {
     fn song(index: usize, t: &Arc<Track>, list: Option<PlaylistId>) -> Self {
         Self {
             list,
-            song: Some(t.clone()),
+            content: RowContent::Song(t.clone()),
             striped: index % 2 == 1,
             ..Default::default()
         }
     }
 
+    fn track(&self) -> Option<&Track> {
+        match &self.content {
+            RowContent::Song(track) => Some(track),
+            _ => None,
+        }
+    }
+
+    fn group(&self) -> Option<&(TrackId, String)> {
+        match &self.content {
+            RowContent::Header(header) => header.group.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> Option<TrackId> {
-        self.song.as_ref().map(|song| song.id)
+        self.track().map(|song| song.id)
     }
 
     fn target(&self) -> Option<Target> {
         self.id()
             .map(Target::Track)
             .or_else(|| self.list.map(|_| Target::Playlist))
-            .or_else(|| self.group.as_ref().map(|(first, _)| Target::Group(*first)))
+            .or_else(|| self.group().map(|(first, _)| Target::Group(*first)))
     }
 
     pub fn title(&self) -> &str {
-        self.song.as_ref().map_or(&self.header, |song| &song.title)
+        match &self.content {
+            RowContent::Song(track) => &track.title,
+            RowContent::Header(header) => &header.title,
+            RowContent::Empty => "",
+        }
     }
 
     pub fn group_name(&self) -> Option<&str> {
-        self.group.as_ref().map(|(_, name)| name.as_str())
+        self.group().map(|(_, name)| name.as_str())
     }
 
     pub fn artist(&self) -> &str {
-        self.song.as_ref().map_or("", |song| &song.artist)
+        self.track().map_or("", |song| &song.artist)
     }
 
     pub fn album(&self) -> &str {
-        self.song.as_ref().map_or("", |song| &song.album)
+        self.track().map_or("", |song| &song.album)
     }
 
     pub fn duration(&self) -> String {
-        match &self.song {
+        match self.track() {
             None => String::new(),
             Some(song) if song.unavailable => "失效".into(),
             Some(song) if song.duration_ms == 0 => "--:--".into(),
@@ -60,7 +90,7 @@ impl Row {
     }
 
     pub fn tooltip(&self) -> Option<String> {
-        let song = self.song.as_ref()?;
+        let song = self.track()?;
         let mut text = song.path.clone();
         for (label, value) in [
             ("标题", &song.title),
@@ -248,7 +278,10 @@ impl Library {
                 };
                 self.rows.push(Row {
                     list: Some(branch.id),
-                    header: format!("{} [{}]", branch.name, branch.total),
+                    content: RowContent::Header(Arc::new(Header {
+                        title: format!("{} [{}]", branch.name, branch.total),
+                        group: None,
+                    })),
                     expanded,
                     expandable: !branch.tracks.is_empty(),
                     ..Default::default()
@@ -282,8 +315,10 @@ impl Library {
                 let expanded = !self.collapsed.contains(name);
                 let total = tracks[0].group_total.map_or(tracks.len(), usize::from);
                 self.rows.push(Row {
-                    header: format!("{name} [{total}]"),
-                    group: Some((tracks[0].id, name.into())),
+                    content: RowContent::Header(Arc::new(Header {
+                        title: format!("{name} [{total}]"),
+                        group: Some((tracks[0].id, name.into())),
+                    })),
                     expanded,
                     expandable: true,
                     ..Default::default()
@@ -348,7 +383,7 @@ impl Library {
             } else {
                 toggle(&mut self.expanded, list)
             }
-        } else if let Some((_, name)) = &row.group {
+        } else if let Some((_, name)) = row.group() {
             toggle(&mut self.collapsed, name.clone())
         }
         self.rebuild(state);
