@@ -16,10 +16,10 @@ constexpr Uint16 kShortBufferSamples = 512;
 constexpr int kDeviceBufferBaseRate = 44100;
 
 // 关闭设备要等缓冲播完，低采样率时按比例减小，使其时长不超过 44.1 kHz 时的；SDL 建议取 2 的幂。
-static Uint16 device_buffer_samples(int sample_rate)
+static Uint16 device_buffer_samples(int sample_rate, int samples_at_base_rate)
 {
     int samples = kDeviceBufferSamples;
-    while (samples > 1 && samples * static_cast<qint64>(kDeviceBufferBaseRate) > kDeviceBufferSamples * static_cast<qint64>(sample_rate))
+    while (samples > 1 && samples * static_cast<qint64>(kDeviceBufferBaseRate) > samples_at_base_rate * static_cast<qint64>(sample_rate))
     {
         samples /= 2;
     }
@@ -131,9 +131,8 @@ bool audio_player::open_device(const QAudioFormat& format)
     desired_spec.channels = static_cast<uint8_t>(format.channelCount());
     desired_spec.format = AUDIO_S16LSB;
     desired_spec.silence = 0;
-    const Uint16 fallback_samples = device_buffer_samples(desired_spec.freq);
-    desired_spec.samples = desired_spec.freq >= kDeviceBufferBaseRate && desired_spec.freq <= 48000
-                               ? kShortBufferSamples : fallback_samples;
+    const Uint16 fallback_samples = device_buffer_samples(desired_spec.freq, kDeviceBufferSamples);
+    desired_spec.samples = device_buffer_samples(desired_spec.freq, kShortBufferSamples);
     desired_spec.callback = audio_callback;
     desired_spec.userdata = this;
 
