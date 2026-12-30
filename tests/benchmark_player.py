@@ -44,13 +44,15 @@ def pixels(window, x, y, w, h):
     return window.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
 
 
-def ready(window):
-    def ink(*rect):
-        channel = pixels(window, *rect)[1::4]
-        return min(sum(v < 160 for v in channel), sum(v > 185 for v in channel))
+def ink(image):
+    channel = image[1::4]
+    return min(sum(v < 160 for v in channel), sum(v > 185 for v in channel))
 
-    return (ink(184, 50, 260, 54) > 80 and ink(179, 169, 225, 42) > 90
-            and ink(8, 231, 150, 36) > 60)
+
+def ready(window):
+    return (ink(pixels(window, 184, 50, 260, 54)) > 80
+            and ink(pixels(window, 179, 169, 225, 42)) > 90
+            and ink(pixels(window, 8, 231, 150, 36)) > 60)
 
 
 @contextmanager
@@ -67,7 +69,14 @@ def launch(screen, args, env, result):
             raise RuntimeError("播放器退出异常")
 
 
-def seed_library(db, qt):
+def seed_library(db, qt, case):
+    folder = Path("music") if case == "library" else profile_root() / "music"
+    if case == "online":
+        folder.mkdir()
+        for i in range(1, 100001):
+            (folder / f"{i:06}.wav").touch()
+    suffix = "" if case == "library" else " · 测试曲库的重复标签"
+
     if qt:
         table, links = "Songs", "PlaylistSongs"
         columns = "song_id,file_path,file_name,title,artist,album,duration_ms"
@@ -77,13 +86,24 @@ def seed_library(db, qt):
         columns = "id,path,title,artist,album,duration"
         filename = ""
     db.execute(f"""WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<100000)
-        INSERT INTO {table}({columns}) SELECT i,printf('music/%06d.wav',i),{filename}
+        INSERT INTO {table}({columns}) SELECT i,? || printf('/%06d.wav',i),{filename}
         CASE WHEN i%20=0 THEN 'Blue' WHEN i%2=0 THEN 'Green' ELSE 'Yellow' END || printf(' %06d',i),
-        CASE WHEN i%20=0 THEN 'Artist X9' WHEN i%2=0 THEN 'Artist X0' ELSE 'Artist Q' END,
-        'Record '||(i/12),180000 FROM ids""")
+        CASE WHEN i%20=0 THEN 'Artist X9' WHEN i%2=0 THEN 'Artist X0' ELSE 'Artist Q' END || ?,
+        'Record '||(i/12)||?,180000 FROM ids""", (str(folder), suffix, suffix))
     db.execute(f"INSERT INTO {links} SELECT 1,rowid,rowid FROM {table}")
     if db.execute(f"SELECT count(*) FROM {links}").fetchone() != (100000,):
         raise AssertionError("十万首歌单写入不完整")
+
+
+def wait_for_snapshot(database, qt, result, start):
+    table = "FolderState" if qt else "folder_state"
+    query = f"SELECT length(snapshot) FROM {table} WHERE id=1"
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        wait_for(lambda: db.execute(query).fetchone()[0] > 2, "在线目录快照未写入", 10, .025)
+        result["snapshot_ms"] = (time.monotonic() - start) * 1000
+        snapshot = json.loads(db.execute(f"SELECT snapshot FROM {table} WHERE id=1").fetchone()[0])
+        if len(snapshot[str(profile_root() / "music")]["files"]) != 100000:
+            raise AssertionError("在线曲库没有覆盖十万个文件")
 
 
 def search(window, screen, player, result):
@@ -119,6 +139,30 @@ def search(window, screen, player, result):
             screen.flush()
             wait_for(lambda: rows() == target, "未显示预期搜索结果", interval=.001)
             result.setdefault(metric, []).append((time.monotonic() - start) * 1000)
+
+
+def resize(window, screen, result):
+    sizes = (540, 680)
+    buttons = {}
+    for width in sizes:
+        window.configure(width=width)
+        screen.sync()
+        time.sleep(.25)
+        buttons[width] = pixels(window, width - 106, 4, 94, 30)
+        if ink(buttons[width]) < 10:
+            raise AssertionError("未检测到标题栏按钮")
+    for _ in range(5):
+        for width in sizes:
+            def resized():
+                return (window.get_geometry().width == width and
+                        pixels(window, width - 106, 4, 94, 30) == buttons[width])
+
+            time.sleep(.1)
+            start = time.monotonic()
+            window.configure(width=width)
+            screen.flush()
+            wait_for(resized, "调整宽度后标题栏未重绘", interval=.001)
+            result.setdefault("resize_ms", []).append((time.monotonic() - start) * 1000)
 
 
 def tracks(root):
@@ -183,6 +227,81 @@ def monitor(env):
             reader.join()
 
 
+def lyric_sections(path):
+    lines = [(0, "一"), (6, "逐字高亮显示测试用的完整歌词")]
+    lines.extend((t, str(t - 10)) for t in range(10, 15))
+    lines.extend((t, f"第 {t} 行 · 歌词换行显示的测试文本" * 3) for t in range(15, 26))
+    path.with_suffix(".lrc").write_text("".join(f"[00:{t:02}.00]{s}\n" for t, s in lines))
+
+
+def lyrics(window, screen, player, result, env, level):
+    click(screen, 22, 290)
+    time.sleep(.45)
+    with monitor(env) as heard:
+        start = click(screen, 125, 330, 2)
+        origin = start + heard(start, level) / 1000
+
+        def until(t):
+            time.sleep(max(0, origin + t - time.monotonic()))
+
+        def panel():
+            return pixels(window, 555, 255, 320, 205)
+
+        def sample(name, begin, end):
+            until(begin)
+            clock = Path(f"/proc/{player.pid}/schedstat")
+            main = int(clock.read_text().split()[0])
+            player.cpu_percent()
+            then = time.monotonic()
+            if then - origin - begin > .2:
+                raise AssertionError(f"错过采样时段 {name}")
+            before = panel() if name != "audio" else None
+            until(end)
+            result[name + "_cpu"] = player.cpu_percent()
+            elapsed = time.monotonic() - then
+            result[name + "_main_cpu"] = (int(clock.read_text().split()[0]) - main) / 1e7 / elapsed
+            if before is not None and (before == panel()) != (name == "static"):
+                raise AssertionError(f"歌词变化与预期不符 {name}")
+
+        sample("audio", .5, 2.5)
+        opened = click(screen, 475, 245)
+        wait_for(lambda: window.get_geometry().width == 900 and ink(panel()) > 60,
+                 "未显示歌词", interval=.002)
+        result["open_ms"] = (time.monotonic() - opened) * 1000
+        sample("static", 3.5, 5.25)
+        sample("highlight", 6.6, 9.25)
+        sample("scroll", 10.9, 14.9)
+        sample("wrap", 15.9, 19.9)
+        result["lyrics_pss_mib"] = player.memory_full_info().pss / 2**20
+        previous = panel()
+        last = time.monotonic()
+        while time.monotonic() < origin + 23.9:
+            time.sleep(.005)
+            frame = panel()
+            if frame != previous:
+                now = time.monotonic()
+                result.setdefault("change_ms", []).append((now - last) * 1000)
+                phase = (now - origin + .25) % 1
+                if now - last < phase < .35:
+                    result.setdefault("scroll_change_ms", []).append((now - last) * 1000)
+                previous, last = frame, now
+        if not result.get("scroll_change_ms"):
+            raise AssertionError("滚动歌词未更新")
+
+
+def drag_back(screen):
+    xtest.fake_input(screen, X.MotionNotify, x=405, y=154)
+    xtest.fake_input(screen, X.ButtonPress, 1)
+    for x in (390, 360, 320, 275, 240):
+        xtest.fake_input(screen, X.MotionNotify, x=x, y=154)
+        screen.flush()
+        time.sleep(.01)
+    start = time.monotonic()
+    xtest.fake_input(screen, X.ButtonRelease, 1)
+    screen.flush()
+    return start
+
+
 def playback(window, screen, player, result, env, level, trial):
     click(screen, 22, 290)
     time.sleep(.45)
@@ -208,6 +327,7 @@ def playback(window, screen, player, result, env, level, trial):
             start = click(screen, 405, 154)
             result.setdefault("seek_ms", []).append(heard(start, -n * level))
             time.sleep(max(0, deadline - time.monotonic()))
+            result.setdefault("drag_ms", []).append(heard(drag_back(screen), n * level))
     click(screen, 475, 245)
     wait_for(lambda: window.get_geometry().width == 900, "未展开歌词")
     time.sleep(.6)
@@ -228,7 +348,9 @@ def trial(ui, binary, case, index):
     result = {}
     with closing(display.Display()) as screen, audio_server(root) as env:
         env["SDL_AUDIODRIVER"] = "pulseaudio"
-        files = list(tracks(root)) if case == "playback" else []
+        files = list(tracks(root)) if case in ("playback", "lyrics") else []
+        if case == "lyrics":
+            lyric_sections(files[0])
         with launch(screen, [binary, *([] if qt else files)], env, {}) as (window, _):
             time.sleep(.55)
             if qt and files:
@@ -237,16 +359,22 @@ def trial(ui, binary, case, index):
         database = root / ("share/MusicPlayer/music_library.db" if qt else "rust/library.sqlite3")
         with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
             if not files:
-                seed_library(db, qt)
+                seed_library(db, qt, case)
             else:
                 table = "PlaylistSongs" if qt else "entries"
                 if db.execute(f"SELECT count(*) FROM {table}").fetchone() != (2,):
                     raise AssertionError("音频样本导入不完整")
+        start = time.monotonic()
         with launch(screen, [binary], env, result) as (window, player):
-            if files:
+            if case == "lyrics":
+                lyrics(window, screen, player, result, env, 2560 if qt else 4000)
+            elif files:
                 playback(window, screen, player, result, env, 2560 if qt else 4000, index)
             else:
+                if case == "online":
+                    wait_for_snapshot(database, qt, result, start)
                 search(window, screen, player, result)
+                resize(window, screen, result)
     return result
 
 
@@ -261,12 +389,14 @@ def main():
     parser.add_argument("--qt", type=Path)
     parser.add_argument("--slint", type=Path)
     parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--case", choices=["playback", "library", "all"], default="all")
+    cases = ["playback", "library", "lyrics", "offline", "online"]
+    parser.add_argument("--case", choices=[*cases, "all"], default="all")
     args = parser.parse_args()
     apps = [(ui, path.resolve(strict=True)) for ui, path in (("qt", args.qt), ("slint", args.slint)) if path]
     if not apps or args.rounds < 1:
         parser.error("需要至少一个播放器和正数轮次")
-    cases = ["playback", "library"] if args.case == "all" else [args.case]
+    if args.case != "all":
+        cases = [args.case]
     totals = defaultdict(list)
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(args.rounds):
