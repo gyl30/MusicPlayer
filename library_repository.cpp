@@ -24,7 +24,7 @@ QFuture<library_repository::snapshot> library_repository::request(library_groupi
     const auto index = manager_->tracks()->snapshot();
     const bool compact = paths->ready() && index;
     auto ids = compact ? paths->ids() : QList<track_id>{};
-    auto files = compact ? paths->files() : QStringList{};
+    auto files = compact ? paths->files() : path_table{};
     job = QtConcurrent::run(&reader_, [file, mode, index, ids, files](QPromise<snapshot>& promise)
     {
         if (!ids.isEmpty())

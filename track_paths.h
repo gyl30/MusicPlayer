@@ -1,6 +1,7 @@
 #ifndef TRACK_PATHS_H
 #define TRACK_PATHS_H
 
+#include "path_table.h"
 #include <QFutureWatcher>
 #include "playlist_data.h"
 
@@ -18,7 +19,7 @@ class track_paths final : public QObject
 
     bool ready() const { return snapshot_.has_value(); }
     bool loading() const { return loading_; }
-    const QStringList& files() const { return snapshot_->files; }
+    const path_table& files() const { return snapshot_->files; }
     const QList<track_id>& ids() const { return snapshot_->ids; }
     QString path(track_id id) const;
     std::optional<track_id> id(const QString& path) const;
@@ -30,7 +31,7 @@ class track_paths final : public QObject
     struct snapshot
     {
         QList<track_id> ids;
-        QStringList files;
+        path_table files;
         QList<int> by_path;
 
         int position(track_id id) const;

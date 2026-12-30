@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <numeric>
 #include <utility>
-#include <QSet>
 
 track_paths::track_paths()
 {
@@ -31,13 +30,13 @@ int track_paths::snapshot::position(track_id id) const
 
 QList<int>::const_iterator track_paths::snapshot::lower_bound(const QString& path) const
 {
-    return std::lower_bound(by_path.cbegin(), by_path.cend(), path, [this](int pos, const QString& file) { return files.at(pos) < file; });
+    return std::lower_bound(by_path.cbegin(), by_path.cend(), path, [this](int pos, const QString& file) { return files.view(pos) < file; });
 }
 
 QList<int>::const_iterator track_paths::snapshot::find(const QString& path) const
 {
     const auto it = lower_bound(path);
-    return it != by_path.cend() && files.at(*it) == path ? it : by_path.cend();
+    return it != by_path.cend() && files.view(*it) == path ? it : by_path.cend();
 }
 
 std::optional<track_paths::snapshot> track_paths::read(QSqlDatabase db)
@@ -54,7 +53,7 @@ std::optional<track_paths::snapshot> track_paths::read(QSqlDatabase db)
     if (query.lastError().isValid()) return {};
     data.by_path.resize(data.files.size());
     std::iota(data.by_path.begin(), data.by_path.end(), 0);
-    const auto less = [&](int a, int b) { return data.files.at(a) < data.files.at(b); };
+    const auto less = [&](int a, int b) { return data.files.view(a) < data.files.view(b); };
     if (!std::is_sorted(data.by_path.cbegin(), data.by_path.cend(), less))
         std::sort(data.by_path.begin(), data.by_path.end(), less);
     return data;
@@ -94,22 +93,19 @@ bool track_paths::snapshot::update(const library_changes& changes)
     if (changes.added.size() > 64 || changes.renamed.size() > 64) return false;
     if (!changes.removed.isEmpty())
     {
-        const QSet<QString> removed(changes.removed.cbegin(), changes.removed.cend());
-        QList<int> remap(ids.size(), -1);
-        int next = 0;
+        QList<int> remap(ids.size(), 0);
+        for (const auto& path : changes.removed)
+            if (const auto it = find(path); it != by_path.cend()) remap[*it] = -1;
+        path_table kept;
         for (int i = 0; i < ids.size(); ++i)
         {
-            if (removed.contains(files.at(i))) continue;
-            remap[i] = next;
-            if (next != i)
-            {
-                ids[next] = ids.at(i);
-                files[next] = std::move(files[i]);
-            }
-            ++next;
+            if (remap.at(i) == -1) continue;
+            remap[i] = static_cast<int>(kept.size());
+            if (kept.size() != i) ids[kept.size()] = ids.at(i);
+            kept.append(files.view(i));
         }
-        files.resize(next);
-        ids.resize(next);
+        files = std::move(kept);
+        ids.resize(files.size());
         for (int& pos : by_path) pos = remap.at(pos);
         by_path.removeAll(-1);
     }
@@ -119,7 +115,7 @@ bool track_paths::snapshot::update(const library_changes& changes)
         if (old == by_path.cend() || find(it.value()) != by_path.cend()) return false;
         const int pos = *old;
         by_path.erase(old);
-        files[pos] = it.value();
+        files.replace(pos, it.value());
         by_path.insert(lower_bound(it.value()), pos);
     }
     if (changes.added.isEmpty()) return true;

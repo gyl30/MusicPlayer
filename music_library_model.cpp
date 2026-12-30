@@ -65,9 +65,8 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
          role != kAlbumRole && role != Qt::ToolTipRole))) return {};
     if (!catalog_.indexed_paths.isEmpty())
     {
-        const auto& path = catalog_.indexed_paths.at(source);
-        if (role == Qt::UserRole) return path;
-        if (role == kPlayingRole) return path == playing_path_;
+        if (role == Qt::UserRole) return catalog_.indexed_paths.at(source);
+        if (role == kPlayingRole) return catalog_.indexed_paths.view(source) == playing_path_;
     }
     const Song* song = nullptr;
     if (preview() || role == kAlbumRole || role == Qt::ToolTipRole)

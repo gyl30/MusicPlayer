@@ -7549,6 +7549,19 @@ private slots:
         QCOMPARE(paths->files().size(), 4098);
         QCOMPARE(paths->ids().at(2), 5);
 
+        const auto previous = paths->files();
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/目录/录音.wav' WHERE song_id=1026"));
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/B' WHERE song_id=1027"));
+        library_changes renamed;
+        renamed.renamed = {{"/test/1026", "/目录/录音.wav"}, {"/test/1027", "/B"}};
+        emit manager.library_changed(renamed);
+        QVERIFY(paths->ready());
+        QCOMPARE(previous.at(1023), "/test/1026");
+        QCOMPARE(previous.at(1024), "/test/1027");
+        QCOMPARE(paths->path(1026), QStringLiteral("/目录/录音.wav"));
+        QCOMPARE(paths->path(1027), "/B");
+        QCOMPARE(paths->path(1028), "/test/1028");
+
         QVERIFY(q.exec("INSERT INTO Songs(song_id,file_path,file_name,duration_ms) VALUES "
                        "(4101,'/测试/乙','乙.wav',1000),(4102,'/A','A.wav',1000)"));
         library_changes additions;

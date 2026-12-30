@@ -1,6 +1,7 @@
 #ifndef LIBRARY_CATALOG_H
 #define LIBRARY_CATALOG_H
 
+#include "path_table.h"
 #include <QHash>
 #include <QSet>
 #include <memory>
@@ -50,7 +51,7 @@ struct library_catalog
     library_grouping mode;
     std::shared_ptr<const track_search> index;
     QList<track_id> ids;
-    QStringList indexed_paths;
+    path_table indexed_paths;
     QList<entry> rows;
     QHash<QString, int> positions;
     QList<group> groups;
