@@ -3571,6 +3571,18 @@ private slots:
         QCOMPARE(after->text(1), u"一.wav");
         QCOMPARE(after->text(2050), u"二.wav\n<二>");
         QCOMPARE(before->text(2), u"二.wav\n<二>");
+        QVERIFY(query.exec("WITH RECURSIVE numbers(i) AS (SELECT 3 UNION ALL SELECT i+1 FROM numbers WHERE i<4100) "
+                           "INSERT INTO Songs(song_id,file_path,file_name) SELECT i*1024,'/temp/'||i,'test.wav' FROM numbers"));
+        QVERIFY(query.exec("DELETE FROM Songs WHERE file_path LIKE '/temp/%'"));
+        QVERIFY(query.exec("UPDATE Songs SET song_id=4097 WHERE song_id=2050"));
+        QVERIFY(query.exec("SELECT count(*) FROM SearchBlocks"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 3);
+        query.finish();
+        const auto compact = load(after.get());
+        QVERIFY(compact);
+        QVERIFY(compact->text(2050).isEmpty());
+        QCOMPARE(compact->text(4097), u"二.wav\n<二>");
         QVERIFY(query.exec("DROP TRIGGER SearchBlockUpdate"));
         QVERIFY(query.exec("UPDATE Songs SET title='新标题' WHERE song_id=0"));
         QVERIFY(query.exec("PRAGMA query_only=ON"));

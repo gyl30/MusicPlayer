@@ -254,6 +254,10 @@ static bool setup_search_generation(QSqlDatabase db)
         if (!query.exec(QString("DROP TRIGGER IF EXISTS %1").arg(name))) return false;
 
     const auto exec = [&](const QString& sql) { return query.exec(sql.arg(search_blocks::shift)); };
+    // 空块不计入搜索缓存上限。按主键范围判断，避免遍历其余歌曲。
+    const auto prune = QStringLiteral("DELETE FROM SearchBlocks WHERE id=(OLD.song_id >> %1) "
+                                      "AND NOT EXISTS (SELECT 1 FROM Songs WHERE song_id BETWEEN "
+                                      "((OLD.song_id >> %1) << %1) AND (OLD.song_id | ((1 << %1)-1))); ");
     if (!query.exec("CREATE TABLE IF NOT EXISTS SearchBlocks (id INTEGER PRIMARY KEY, token BLOB NOT NULL)") ||
         !query.exec("DELETE FROM SearchBlocks") ||
         !exec("WITH RECURSIVE blocks(id) AS (SELECT min(song_id) >> %1 FROM Songs UNION ALL "
@@ -264,11 +268,11 @@ static bool setup_search_generation(QSqlDatabase db)
               "INSERT INTO SearchBlocks VALUES(NEW.song_id >> %1,randomblob(16)) "
               "ON CONFLICT(id) DO UPDATE SET token=excluded.token; END") ||
         !exec("CREATE TRIGGER SearchBlockDelete AFTER DELETE ON Songs BEGIN "
-              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1; END") ||
+              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1; " + prune + "END") ||
         !exec("CREATE TRIGGER SearchBlockUpdate AFTER UPDATE ON Songs "
               "WHEN OLD.song_id IS NOT NEW.song_id OR OLD.file_name IS NOT NEW.file_name OR OLD.title IS NOT NEW.title "
               "OR OLD.artist IS NOT NEW.artist OR OLD.album IS NOT NEW.album BEGIN "
-              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1 AND id != NEW.song_id >> %1; "
+              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1 AND id != NEW.song_id >> %1; " + prune +
               "INSERT INTO SearchBlocks VALUES(NEW.song_id >> %1,randomblob(16)) "
               "ON CONFLICT(id) DO UPDATE SET token=excluded.token; END")) return false;
     if (!transaction.commit()) return false;
