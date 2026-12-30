@@ -1,119 +1,180 @@
 #include "track_store.h"
+#include "search_blocks.h"
 #include "song_text.h"
 
-#include <QFile>
-#include <QSaveFile>
-#include <QSqlDatabase>
+#include <QDir>
 #include <QSqlError>
-#include <QSqlQuery>
+#include <QTemporaryFile>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
+#include <filesystem>
+#include <limits>
+
+extern "C"
+{
+#include <libavutil/adler32.h>
+}
 
 namespace
 {
-QByteArray generation(QSqlDatabase db)
-{
-    QSqlQuery q(db);
-    if (!q.exec("SELECT token FROM SearchGeneration WHERE id=1") || !q.next()) return {};
-    return q.value(0).toByteArray();
-}
-
 constexpr qint64 max_cache_bytes = 128 * 1024 * 1024;
+constexpr auto select_text = R"(
+    SELECT song_id, file_name || char(10) || COALESCE(title,'') || char(10) ||
+           COALESCE(artist,'') || char(10) || COALESCE(album,'') FROM Songs
+)";
+
+track_id block_number(track_id id) { return id >> search_blocks::shift; }
 }
 
-quint64 track_search::checksum() const
+void track_search::block::append(track_id id, const QString& value)
 {
-    auto hash = qHashBits(ids_.constData(), ids_.size() * sizeof(track_id));
-    hash = qHashBits(offsets_.constData(), offsets_.size() * sizeof(qsizetype), hash);
-    return qHashBits(text_.constData(), text_.size() * sizeof(QChar), hash);
+    if (offsets.isEmpty()) first = id;
+    while (offsets.size() <= id - first) offsets.append(text.size());
+    text.append(value);
+    offsets.append(text.size());
 }
 
-void track_search::save(const QString& file, const QByteArray& token) const
+qint64 track_search::block::bytes() const
 {
-    QSaveFile out(file);
-    if (!out.open(QIODevice::WriteOnly)) return;
-    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    const quint64 header[] = {quint64(ids_.size()), checksum()};
+    return token.size() + 3 * sizeof(quint64) + offsets.size() * sizeof(qsizetype) + text.size() * sizeof(QChar);
+}
+
+quint64 track_search::block::checksum() const
+{
+    const auto checksum = av_adler32_update(1, reinterpret_cast<const uint8_t*>(&first), sizeof(first));
+    const auto index = av_adler32_update(checksum, reinterpret_cast<const uint8_t*>(offsets.constData()),
+                                         offsets.size() * sizeof(qsizetype));
+    return av_adler32_update(index, reinterpret_cast<const uint8_t*>(text.constData()), text.size() * sizeof(QChar));
+}
+
+void track_search::block::save(const QString& file) const
+{
+    QTemporaryFile out(file + ".XXXXXX");
+    if (!out.open()) return;
+    const quint64 header[] = {quint64(first), quint64(offsets.size()), checksum()};
     const auto write = [&out](const auto& values)
     {
         const qint64 bytes = values.size() * sizeof(*values.constData());
         return out.write(reinterpret_cast<const char*>(values.constData()), bytes) == bytes;
     };
-    if (out.write(token) == token.size() && out.write(reinterpret_cast<const char*>(header), sizeof(header)) == sizeof(header)
-        && write(ids_) && write(offsets_) && write(text_) && out.pos() <= max_cache_bytes) out.commit();
+    if (!write(token) || out.write(reinterpret_cast<const char*>(header), sizeof(header)) != sizeof(header) ||
+        !write(offsets) || !write(text) || !out.flush()) return;
+    const auto path = out.fileName();
+    out.close();
+    std::error_code error;
+    std::filesystem::rename(QFile(path).filesystemFileName(), QFile(file).filesystemFileName(), error);
+    if (!error) out.setAutoRemove(false);
 }
 
-bool track_search::restore(const QString& file, const QByteArray& token)
+bool track_search::block::restore(const QString& file, qint64 budget)
 {
     QFile in(file);
-    quint64 header[2];
-    if (!in.open(QIODevice::ReadOnly) || in.size() > max_cache_bytes || in.read(token.size()) != token ||
+    quint64 header[3];
+    if (!in.open(QIODevice::ReadOnly) || in.size() > budget || in.read(token.size()) != token ||
         in.read(reinterpret_cast<char*>(header), sizeof(header)) != sizeof(header)) return false;
-    const auto bytes = in.size() - in.pos();
-    if (header[0] > quint64(max_cache_bytes) / (sizeof(track_id) + sizeof(qsizetype))) return false;
-    const qsizetype count = static_cast<qsizetype>(header[0]);
-    const qint64 chars = bytes - qint64(count * sizeof(track_id) + (count + 1) * sizeof(qsizetype));
-    if (chars < 0 || chars % sizeof(QChar)) return false;
+    const auto start = static_cast<track_id>(header[0]);
+    if (block_number(start) != block_number(first) || header[1] > search_blocks::size + 1) return false;
+    const auto count = static_cast<qsizetype>(header[1]);
+    const qint64 bytes = in.size() - in.pos() - qint64(count * sizeof(qsizetype));
+    if (bytes < 0 || bytes % sizeof(QChar)) return false;
     const auto read = [&in](auto& values, qsizetype count)
     {
         values.resize(count);
         const qint64 n = count * sizeof(*values.data());
         return in.read(reinterpret_cast<char*>(values.data()), n) == n;
     };
-    return read(ids_, count) && read(offsets_, count + 1) && read(text_, chars / sizeof(QChar)) &&
-           offsets_.first() == 0 && offsets_.last() == text_.size() &&
-           std::is_sorted(offsets_.cbegin(), offsets_.cend()) && std::is_sorted(ids_.cbegin(), ids_.cend()) &&
-           checksum() == header[1];
+    first = start;
+    if (!read(offsets, count) || !read(text, bytes / sizeof(QChar)) ||
+        (count && (offsets.first() != 0 || offsets.last() != text.size())) ||
+        !std::is_sorted(offsets.cbegin(), offsets.cend()) || checksum() != header[2]) return false;
+    return true;
 }
 
-std::shared_ptr<const track_search> track_search::read(QSqlDatabase db, QThreadPool* writer)
+std::shared_ptr<const track_search> track_search::read(QSqlDatabase db, QThreadPool* writer, const track_search* previous)
 {
-    const auto token = writer ? generation(db) : QByteArray{};
-    const auto file = db.databaseName() + ".search-v1";
     auto index = std::make_shared<track_search>();
-    if (token.size() == 16 && index->restore(file, token)) return index;
-    *index = {};
     QSqlQuery query(db);
     query.setForwardOnly(true);
-    if (query.exec("SELECT count(*) FROM Songs") && query.next())
+    QSqlQuery versions(db);
+    versions.setForwardOnly(true);
+    if (!writer || !search_blocks::installed(db) ||
+        !versions.exec("SELECT id,token FROM SearchBlocks WHERE (SELECT count(*) FROM SearchBlocks)<=4096 ORDER BY id") ||
+        !versions.next())
     {
-        const auto count = std::clamp<qint64>(query.value(0).toLongLong(), 0, 1000000);
-        index->ids_.reserve(count);
-        index->offsets_.reserve(count + 1);
-        index->text_.reserve(count * 40);
+        if (!query.exec(QString(select_text) + " ORDER BY song_id")) return {};
+        while (query.next())
+        {
+            const auto id = query.value(0).toLongLong();
+            auto& blocks = index->blocks_;
+            if (blocks.isEmpty() || block_number(blocks.last().first) != block_number(id)) blocks.append(block{});
+            blocks.last().append(id, normalize_display_text(query.value(1).toString()));
+        }
+        return query.lastError().isValid() ? nullptr : index;
     }
-    if (!query.exec(R"(
-        SELECT song_id, file_name || char(10) || COALESCE(title,'') || char(10) ||
-               COALESCE(artist,'') || char(10) || COALESCE(album,'')
-        FROM Songs ORDER BY song_id
-    )")) return {};
-    while (query.next())
+
+    if (!query.prepare(QString(select_text) + " WHERE song_id BETWEEN ? AND ? ORDER BY song_id")) return {};
+    const QDir directory(db.databaseName() + ".search-v2");
+    QList<std::pair<QString, block>> dirty;
+    qint64 budget = max_cache_bytes;
+    do
     {
-        index->ids_.append(query.value(0).toLongLong());
-        index->offsets_.append(index->text_.size());
-        index->text_.append(normalize_display_text(query.value(1).toString()));
-    }
-    if (query.lastError().isValid()) return {};
-    index->offsets_.append(index->text_.size());
-    query.finish();
-    if (token.size() == 16) writer->start([index, file, token] { index->save(file, token); });
+        const auto number = versions.value(0).toLongLong();
+        const auto token = versions.value(1).toByteArray();
+        if (token.size() != 16 || number < block_number(std::numeric_limits<track_id>::min()) ||
+            number > block_number(std::numeric_limits<track_id>::max()))
+            return read(db);
+        const auto* cached = previous ? previous->find_block(number) : nullptr;
+        if (cached && cached->token == token)
+        {
+            index->blocks_.append(*cached);
+            budget -= cached->bytes();
+            continue;
+        }
+        const auto start = number * search_blocks::size;
+        const auto file = directory.filePath(QString::number(number));
+        block part(start, token);
+        if (!part.restore(file, budget))
+        {
+            part = block(start, token);
+            query.bindValue(0, start);
+            query.bindValue(1, start + (search_blocks::size - 1));
+            if (!query.exec()) return {};
+            while (query.next()) part.append(query.value(0).toLongLong(), normalize_display_text(query.value(1).toString()));
+            if (query.lastError().isValid()) return {};
+            if (part.bytes() <= budget) dirty.append({file, part});
+        }
+        budget -= part.bytes();
+        index->blocks_.append(std::move(part));
+    } while (versions.next());
+    if (versions.lastError().isValid()) return {};
+    if (dirty.isEmpty()) return index;
+    writer->start([directory, dirty = std::move(dirty)]
+    {
+        if (!directory.mkpath(".")) return;
+        for (const auto& [file, part] : dirty) part.save(file);
+    });
     return index;
+}
+
+const track_search::block* track_search::find_block(track_id number) const
+{
+    if (blocks_.isEmpty()) return nullptr;
+    const auto offset = number - block_number(blocks_.first().first);
+    if (offset >= 0 && offset < blocks_.size() && block_number(blocks_.at(offset).first) == number)
+        return &blocks_.at(offset);
+    const auto it = std::lower_bound(blocks_.cbegin(), blocks_.cend(), number,
+                                     [](const block& part, track_id key) { return block_number(part.first) < key; });
+    return it != blocks_.cend() && block_number(it->first) == number ? &*it : nullptr;
 }
 
 QStringView track_search::text(track_id id) const
 {
-    if (ids_.isEmpty()) return {};
-    const auto offset = quint64(id) - quint64(ids_.first());
-    qsizetype pos;
-    if (offset < quint64(ids_.size()) && ids_.at(offset) == id) pos = offset;
-    else
-    {
-        const auto it = std::lower_bound(ids_.cbegin(), ids_.cend(), id);
-        if (it == ids_.cend() || *it != id) return {};
-        pos = it - ids_.cbegin();
-    }
-    return QStringView(text_).sliced(offsets_.at(pos), offsets_.at(pos + 1) - offsets_.at(pos));
+    const auto* part = find_block(block_number(id));
+    if (!part) return {};
+    const auto pos = id - part->first;
+    if (pos < 0 || pos + 1 >= part->offsets.size()) return {};
+    return QStringView(part->text).sliced(part->offsets.at(pos), part->offsets.at(pos + 1) - part->offsets.at(pos));
 }
 
 track_store::track_store()
@@ -131,12 +192,12 @@ void track_store::prepare()
 {
     if (pending_.isValid()) return;
     const auto file = QSqlDatabase::database().databaseName();
-    pending_ = QtConcurrent::run(&pool_, [file, writer = &pool_] {
+    pending_ = QtConcurrent::run(&pool_, [file, writer = &pool_, previous = std::move(previous_)] {
         const auto name = QUuid::createUuid().toString();
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);
         db.setDatabaseName(file);
         db.setConnectOptions("QSQLITE_OPEN_READONLY");
-        auto index = db.open() ? track_search::read(db, writer) : nullptr;
+        auto index = db.open() ? track_search::read(db, writer, previous.get()) : nullptr;
         db = {};
         QSqlDatabase::removeDatabase(name);
         return index;
@@ -147,6 +208,7 @@ void track_store::invalidate()
 {
     compact_.stop();
     pool_.clear();
+    previous_ = snapshot();
     pending_ = {};
     songs_.clear();
     edits_.clear();
@@ -167,9 +229,11 @@ std::shared_ptr<const track_search> track_store::snapshot() const
 std::shared_ptr<const track_search> track_store::search()
 {
     auto index = snapshot();
-    if (index || !pending_.isValid() || !pending_.isFinished()) return index;
-    index = track_search::read(QSqlDatabase::database());
-    pending_ = QtFuture::makeReadyFuture(index);
+    if (!index && pending_.isValid() && pending_.isFinished())
+    {
+        pending_ = {};
+        prepare();
+    }
     return index;
 }
 
@@ -187,7 +251,7 @@ void track_store::update(track_id id, const Song& song)
 {
     edits_.insert(id, song_search_text(song));
     if (edits_.size() >= songs_.maxCost()) compact_.start(1000);
-    songs_.insert(id, new Song(song));
+    cache_song(id, song);
 }
 
 const Song* track_store::lookup(const QList<track_id>& order, int row, const QList<int>& hits)

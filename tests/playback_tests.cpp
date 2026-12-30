@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QTreeWidget>
 #include "playlist_model.h"
+#include "track_store.h"
 #include <QAbstractItemModelTester>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -41,6 +42,7 @@
 #include "tag_text.h"
 #include "themed_icon.h"
 #include <cmath>
+#include <limits>
 #include <functional>
 #include <atomic>
 #include <functional>
@@ -3515,6 +3517,60 @@ private slots:
         QTest::qWait(250);
     }
 
+    void indexed_search_blocks()
+    {
+        {
+            database_manager database;
+            QVERIFY(database.initialize());
+            QSqlQuery query;
+            QVERIFY(query.exec("DROP TABLE SearchBlocks"));
+            for (auto name : {"SearchBlockInsert", "SearchBlockDelete", "SearchBlockUpdate"})
+                QVERIFY(query.exec(QString("DROP TRIGGER %1").arg(name)));
+            QVERIFY(query.exec("CREATE TABLE SearchGeneration(id INTEGER PRIMARY KEY,token BLOB NOT NULL)"));
+            QVERIFY(query.exec("INSERT INTO SearchGeneration VALUES(1,randomblob(16))"));
+            for (auto event : {"Insert", "Delete", "Update"})
+                QVERIFY(query.exec(QString("CREATE TRIGGER Search%1 AFTER %1 ON Songs BEGIN "
+                                           "UPDATE SearchGeneration SET token=randomblob(16); END").arg(event)));
+            QVERIFY(query.exec("INSERT INTO Songs(song_id,file_path,file_name,title) VALUES "
+                               "(-1,'/negative','负.wav',NULL),(0,'/zero','零.wav',' A&amp;B '),"
+                               "(2,'/two','二.wav','&lt;二&gt;'),(9223372036854775807,'/end','末.wav','终点')"));
+        }
+        write_file(data_file("music_library.db.search-v1"), "obsolete");
+        database_manager database;
+        QVERIFY(database.initialize());
+        QSqlQuery query;
+        QThreadPool writer;
+        const auto load = [&](const track_search* previous = nullptr)
+        {
+            const auto result = track_search::read(QSqlDatabase::database(), &writer, previous);
+            writer.waitForDone();
+            return result;
+        };
+        const auto before = load();
+        QVERIFY(before);
+        QCOMPARE(before->text(-1), u"负.wav");
+        QCOMPARE(before->text(0), u"零.wav\n A&B");
+        QVERIFY(before->text(1).isEmpty());
+        QCOMPARE(before->text(2), u"二.wav\n<二>");
+        QCOMPARE(before->text(std::numeric_limits<track_id>::max()), u"末.wav\n终点");
+        QVERIFY(query.exec("UPDATE Songs SET song_id=2050 WHERE song_id=2"));
+        QVERIFY(query.exec("DELETE FROM Songs WHERE song_id=-1"));
+        QVERIFY(query.exec("INSERT INTO Songs(song_id,file_path,file_name) VALUES(1,'/one','一.wav')"));
+        const auto after = load(before.get());
+        QVERIFY(after);
+        QVERIFY(after->text(-1).isEmpty());
+        QVERIFY(after->text(2).isEmpty());
+        QCOMPARE(after->text(1), u"一.wav");
+        QCOMPARE(after->text(2050), u"二.wav\n<二>");
+        QCOMPARE(before->text(2), u"二.wav\n<二>");
+        QVERIFY(query.exec("DROP TRIGGER SearchBlockUpdate"));
+        QVERIFY(query.exec("UPDATE Songs SET title='新标题' WHERE song_id=0"));
+        QVERIFY(query.exec("PRAGMA query_only=ON"));
+        const auto fallback = load();
+        QVERIFY(fallback);
+        QCOMPARE(fallback->text(0), u"零.wav\n新标题");
+    }
+
     void indexed_playlist()
     {
         {
@@ -3541,10 +3597,14 @@ private slots:
             QCOMPARE(tree->model()->index(0, 0, root).data().toString(), expected);
         };
         check_search("a&b", "音乐 4100");
-        QFile cache(data_file("music_library.db.search-v1"));
+        QFile cache(data_file("music_library.db.search-v2/4"));
+        QFile unchanged(data_file("music_library.db.search-v2/0"));
+        QVERIFY(unchanged.open(QIODevice::ReadWrite));
         QVERIFY(cache.size() > 0);
         QVERIFY(cache.open(QIODevice::ReadWrite));
         const auto stamp = QDateTime::fromSecsSinceEpoch(1600000000);
+        QVERIFY(unchanged.setFileTime(stamp, QFileDevice::FileModificationTime));
+        unchanged.close();
         QVERIFY(cache.setFileTime(stamp, QFileDevice::FileModificationTime));
         cache.close();
         check_search("A&B", "音乐 4100");
@@ -3553,9 +3613,16 @@ private slots:
         check_search("新专辑", "音乐 4100");
         run_on_database("UPDATE Songs SET album='A&amp;B' WHERE song_id=4100");
         check_search("A&b", "音乐 4100");
+        const auto saved = read_file(cache.fileName());
+        auto corrupted = saved;
+        corrupted.back() ^= 1;
+        write_file(cache.fileName(), corrupted);
+        check_search("A&B", "音乐 4100");
+        QCOMPARE(read_file(cache.fileName()), saved);
         write_file(cache.fileName(), "truncated");
         check_search("A&B", "音乐 4100");
         QVERIFY(cache.size() > 9);
+        QCOMPARE(QFileInfo(unchanged).lastModified(), stamp);
 
         playlist_window window;
         window.show();

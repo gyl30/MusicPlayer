@@ -5,6 +5,7 @@
 #include <QVariant>
 #include <QUuid>
 #include <QFileInfo>
+#include <QFile>
 #include <algorithm>
 #include <limits>
 #include <QtGlobal>
@@ -13,6 +14,7 @@
 #include "database_manager.h"
 #include "folder_sync.h"
 #include "scoped_exit.h"
+#include "search_blocks.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
 constexpr int kTagTextVersion = 2;
@@ -244,22 +246,34 @@ static void upgrade_song_tags(QSqlDatabase& db)
 
 static bool setup_search_generation(QSqlDatabase db)
 {
-    QSqlQuery query(db);
-    if (query.exec("SELECT token FROM SearchGeneration WHERE id=1 AND "
-                   "(SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='Songs' AND "
-                   "name IN ('SearchInsert','SearchDelete','SearchUpdate'))=3") && query.next()) return true;
-    query.finish();
+    if (search_blocks::installed(db)) return true;
     write_transaction transaction(db, __func__);
     if (!transaction.active()) return false;
-    if (!query.exec("CREATE TABLE IF NOT EXISTS SearchGeneration (id INTEGER PRIMARY KEY, token BLOB NOT NULL)") ||
-        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchInsert AFTER INSERT ON Songs "
-                    "BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
-        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchDelete AFTER DELETE ON Songs "
-                    "BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
-        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchUpdate AFTER UPDATE OF song_id,file_path,file_name,title,artist,album "
-                    "ON Songs BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
-        !query.exec("INSERT OR REPLACE INTO SearchGeneration VALUES(1,randomblob(16))")) return false;
-    return transaction.commit();
+    QSqlQuery query(db);
+    for (const auto* name : {"SearchInsert", "SearchDelete", "SearchUpdate", "SearchBlockInsert", "SearchBlockDelete", "SearchBlockUpdate"})
+        if (!query.exec(QString("DROP TRIGGER IF EXISTS %1").arg(name))) return false;
+
+    const auto exec = [&](const QString& sql) { return query.exec(sql.arg(search_blocks::shift)); };
+    if (!query.exec("CREATE TABLE IF NOT EXISTS SearchBlocks (id INTEGER PRIMARY KEY, token BLOB NOT NULL)") ||
+        !query.exec("DELETE FROM SearchBlocks") ||
+        !exec("WITH RECURSIVE blocks(id) AS (SELECT min(song_id) >> %1 FROM Songs UNION ALL "
+              "SELECT (SELECT song_id >> %1 FROM Songs WHERE song_id > ((id << %1) | ((1 << %1)-1)) "
+              "ORDER BY song_id LIMIT 1) FROM blocks WHERE id IS NOT NULL) "
+              "INSERT INTO SearchBlocks SELECT id,randomblob(16) FROM blocks WHERE id IS NOT NULL") ||
+        !exec("CREATE TRIGGER SearchBlockInsert AFTER INSERT ON Songs BEGIN "
+              "INSERT INTO SearchBlocks VALUES(NEW.song_id >> %1,randomblob(16)) "
+              "ON CONFLICT(id) DO UPDATE SET token=excluded.token; END") ||
+        !exec("CREATE TRIGGER SearchBlockDelete AFTER DELETE ON Songs BEGIN "
+              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1; END") ||
+        !exec("CREATE TRIGGER SearchBlockUpdate AFTER UPDATE ON Songs "
+              "WHEN OLD.song_id IS NOT NEW.song_id OR OLD.file_name IS NOT NEW.file_name OR OLD.title IS NOT NEW.title "
+              "OR OLD.artist IS NOT NEW.artist OR OLD.album IS NOT NEW.album BEGIN "
+              "UPDATE SearchBlocks SET token=randomblob(16) WHERE id=OLD.song_id >> %1 AND id != NEW.song_id >> %1; "
+              "INSERT INTO SearchBlocks VALUES(NEW.song_id >> %1,randomblob(16)) "
+              "ON CONFLICT(id) DO UPDATE SET token=excluded.token; END")) return false;
+    if (!transaction.commit()) return false;
+    QFile::remove(db.databaseName() + ".search-v1");
+    return true;
 }
 
 bool database_manager::initialize()
