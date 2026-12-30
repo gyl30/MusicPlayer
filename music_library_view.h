@@ -21,7 +21,7 @@ class music_library_view : public QTreeView
     Q_OBJECT
 
    public:
-    explicit music_library_view(playlist_manager* manager, QWidget* parent = nullptr, std::shared_ptr<track_store> store = {});
+    explicit music_library_view(playlist_manager* manager, QWidget* parent = nullptr);
 
     void set_filter(const QString& keyword);
     void clearSelection() { selectionModel()->select(QItemSelection{}, QItemSelectionModel::Clear); }
@@ -56,7 +56,7 @@ class music_library_view : public QTreeView
     void refresh(bool wait = false);
     void finish_load();
     void apply_tags();
-    void update_rows(const std::function<void()>& change);
+    void update_rows(const std::function<void()>& change, const QMap<QString, QString>& renamed = {});
     void refresh_when_visible();
     void update_empty_hint();
     // 按当前分组方式设置缩进和组内显示的内容。

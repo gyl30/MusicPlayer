@@ -2,6 +2,8 @@
 #define PLAYLIST_DATA_H
 
 #include <QString>
+#include <QMap>
+#include <optional>
 #include <QList>
 #include <QStringList>
 
@@ -29,6 +31,32 @@ struct scanned_song
     QString title;
     QString artist;
     QString album;
+    std::optional<track_id> id;
+};
+
+// 一次提交对音乐库的影响。歌单归属变化不改变音乐库的曲目和顺序。
+struct library_changes
+{
+    QList<track_id> added;
+    QStringList removed;
+    QMap<QString, QString> renamed;
+    QMap<QString, scanned_song> tags;
+    bool memberships = false;
+    bool reset = false;
+
+    static library_changes links()
+    {
+        library_changes changes;
+        changes.memberships = true;
+        return changes;
+    }
+
+    static library_changes reload()
+    {
+        library_changes changes;
+        changes.reset = true;
+        return changes;
+    }
 };
 
 // 音乐库中的一首歌及包含它的歌单名称。

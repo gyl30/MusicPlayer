@@ -75,7 +75,7 @@ private:
 class song_tree_widget final : public playlist_view
 {
 public:
-    song_tree_widget() { setItemDelegate(delegate_); }
+    explicit song_tree_widget(std::shared_ptr<track_store> store) : playlist_view(std::move(store)) { setItemDelegate(delegate_); }
     std::function<void(const QPoint&)> songs_dropped;
     std::function<void(const QList<QUrl>&, const QPoint&)> files_dropped;
 
@@ -431,7 +431,7 @@ void playlist_window::setup_ui()
     connect(minimize_button, &QPushButton::clicked, this, &playlist_window::showMinimized);
     connect(close_button, &QPushButton::clicked, this, &playlist_window::close);
 
-    auto* song_tree = new song_tree_widget();
+    auto* song_tree = new song_tree_widget(playlist_manager_->tracks());
     song_tree->songs_dropped = [this](const QPoint& position) { handle_song_drop(position); };
     song_tree->files_dropped = [this](const QList<QUrl>& urls, const QPoint& position) { handle_file_drop(urls, position); };
     song_tree_widget_ = song_tree;
@@ -529,7 +529,7 @@ void playlist_window::setup_ui()
     connect(empty_hint_, &list_empty_hint::action_clicked, this, &playlist_window::show_add_menu);
     list_stack_ = new QStackedWidget(library_panel);
     list_stack_->addWidget(song_tree_widget_);
-    library_view_ = new music_library_view(playlist_manager_, list_stack_, song_tree_widget_->playlists()->store());
+    library_view_ = new music_library_view(playlist_manager_, list_stack_);
     list_stack_->addWidget(library_view_);
     library->addWidget(list_stack_, 1);
     for (auto* tab : {library_tab, playlist_tab}) connect(tab, &QPushButton::clicked, this, &playlist_window::uncover_list);

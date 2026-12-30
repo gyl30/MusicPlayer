@@ -7,29 +7,52 @@
 #include "log.h"
 #include "playlist_manager.h"
 #include "playlist_catalog.h"
+#include "track_store.h"
 #include "analysis/library_analysis.h"
 #include "database_manager.h"
 #include "song_scanner.h"
 #include "folder_sync.h"
 #include "song_text.h"
 
-playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
+playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(std::make_shared<track_store>())
 {
+    connect(this, &playlist_manager::library_changed, this, [this](const library_changes& changes)
+    {
+        if (changes.reset) tracks_->clear_metadata();
+        emit library_updated(changes);
+    });
+    connect(this, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
+    {
+        library_changes changes;
+        changes.tags = tags;
+        tracks_->library_updated(changes);
+        emit library_updated(changes);
+    });
     db_manager_ = new database_manager(this);
     analysis_ = new library_analysis(db_manager_, this);
-    connect(analysis_, &library_analysis::merged, this, [this](const QString&, const QList<qint64>& playlists)
+    connect(analysis_, &library_analysis::merged, this, [this](const QString& removed, const QList<qint64>& playlists)
     {
+        library_changes changes;
+        changes.removed.append(removed);
+        changes.memberships = !playlists.isEmpty();
+        tracks_->library_updated(changes);
         for (const auto id : playlists) emit songs_changed_in_playlist(id);
-        emit library_changed();
+        emit library_changed(changes);
     });
     folders_ = new folder_sync(db_manager_, this);
     connect(folders_, &folder_sync::failed, this, [this] { emit refresh_finished("音乐库刷新失败，请稍后重试"); });
-    connect(folders_, &folder_sync::synchronized, this, [this](const folder_changes& changes, bool manual)
+    connect(folders_, &folder_sync::synchronized, this, [this](const folder_changes& changes, bool manual, const QList<track_id>& created)
     {
+        library_changes update;
+        update.added = created;
+        update.renamed = changes.renamed;
+        update.removed = changes.removed;
+        update.reset = !changes.changed() || !changes.modified.isEmpty() || !changes.unavailable.isEmpty();
+        tracks_->library_updated(update);
         if (!changes.renamed.isEmpty() || !changes.removed.isEmpty())
             emit paths_changed(changes.renamed, changes.removed);
         if (changes.changed() || manual) db_manager_->request_scan();
-        emit library_changed();
+        emit library_changed(update);
         if (changes.changed()) analysis_->invalidate();
         if (manual)
         {
@@ -202,20 +225,16 @@ bool playlist_manager::delete_playlist(qint64 id)
         return false;
     }
     emit playlist_removed(id);
+    emit library_updated(library_changes::links());
     return true;
 }
 
 bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths)
 {
     LOG_INFO("向播放列表id {} 添加 {} 首歌曲", playlist_id, file_paths.count());
-    playlist_delta delta;
-    if (!db_manager_->add_songs_to_playlist(playlist_id, file_paths, &delta.appended))
-    {
-        return false;
-    }
-    db_manager_->request_scan();
-    folders_->request();
-    if (!delta.appended.isEmpty()) emit songs_changed_in_playlist(playlist_id, delta);
+    QList<track_id> added, created;
+    if (!db_manager_->add_songs_to_playlist(playlist_id, file_paths, &added, &created)) return false;
+    songs_added(playlist_id, added, created);
     return true;
 }
 
@@ -243,8 +262,11 @@ transfer_result playlist_manager::transfer_songs(const playlist_transfer& reques
 {
     QMap<qint64, playlist_delta> changes;
     const auto result = db_manager_->transfer_songs(request, changes);
-    if (result == transfer_result::success)
+    if (result == transfer_result::success && !changes.isEmpty())
+    {
         for (auto it = changes.cbegin(); it != changes.cend(); ++it) emit songs_changed_in_playlist(it.key(), it.value());
+        emit library_updated(library_changes::links());
+    }
     return result;
 }
 
@@ -253,6 +275,7 @@ bool playlist_manager::remove_playlist_links(qint64 playlist_id, const QList<qin
     if (ids.isEmpty()) return true;
     if (!db_manager_->unlink_songs(playlist_id, ids)) return false;
     emit songs_changed_in_playlist(playlist_id, {{}, ids});
+    emit library_updated(library_changes::links());
     return true;
 }
 
@@ -269,6 +292,7 @@ bool playlist_manager::rename_playlist(qint64 id, const QString& new_name)
         return false;
     }
     emit playlist_renamed(id, new_name);
+    emit library_updated(library_changes::links());
     return true;
 }
 
@@ -294,16 +318,16 @@ bool playlist_manager::sort_playlist(qint64 id)
 bool playlist_manager::save_playlists(const QMap<qint64, Playlist>& playlists)
 {
     QList<qint64> changed_ids;
-    if (!db_manager_->save_playlists(playlists, changed_ids))
+    auto changes = library_changes::links();
+    if (!db_manager_->save_playlists(playlists, changed_ids, &changes.added))
     {
         return false;
     }
     db_manager_->request_scan();
     folders_->request();
-    for (qint64 id : changed_ids)
-    {
-        emit songs_changed_in_playlist(id);
-    }
+    tracks_->library_updated(changes);
+    for (qint64 id : changed_ids) emit songs_changed_in_playlist(id);
+    if (!changed_ids.isEmpty()) emit library_updated(changes);
     return true;
 }
 
@@ -312,14 +336,26 @@ QList<LibrarySong> playlist_manager::get_library_songs(bool* ok) const { return 
 bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
 {
     LOG_INFO("向音乐库导入 {} 首歌曲", file_paths.count());
-    if (!db_manager_->add_songs_to_library(file_paths))
-    {
-        return false;
-    }
+    QList<track_id> created;
+    if (!db_manager_->add_songs_to_library(file_paths, &created)) return false;
+    songs_added({}, {}, created);
+    return true;
+}
+
+void playlist_manager::songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created)
+{
     db_manager_->request_scan();
     folders_->request();
-    emit library_changed();
-    return true;
+    library_changes changes;
+    changes.added = created;
+    changes.memberships = !added.isEmpty();
+    tracks_->library_updated(changes);
+    if (!playlist_id) emit library_changed(changes);
+    else if (!added.isEmpty())
+    {
+        emit songs_changed_in_playlist(*playlist_id, {added, {}});
+        emit library_updated(changes);
+    }
 }
 
 bool playlist_manager::rescan_library()
@@ -352,11 +388,12 @@ bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
     {
         return false;
     }
-    for (qint64 id : affected_ids)
-    {
-        emit songs_changed_in_playlist(id);
-    }
-    emit library_changed();
+    library_changes changes;
+    changes.removed = file_paths;
+    changes.memberships = !affected_ids.isEmpty();
+    tracks_->library_updated(changes);
+    for (qint64 id : affected_ids) emit songs_changed_in_playlist(id);
+    emit library_changed(changes);
     return true;
 }
 

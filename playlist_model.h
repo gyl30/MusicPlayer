@@ -53,7 +53,7 @@ class playlist_row
 class playlist_model final : public QAbstractItemModel
 {
    public:
-    explicit playlist_model(playlist_view* view);
+    explicit playlist_model(playlist_view* view, std::shared_ptr<track_store> store);
     ~playlist_model() override;
     int columnCount(const QModelIndex& = {}) const override { return 2; }
     int rowCount(const QModelIndex& parent = {}) const override;
@@ -73,7 +73,6 @@ class playlist_model final : public QAbstractItemModel
     void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {});
     void patch(playlist_row* list, const playlist_edit& edit);
     bool prepare_filter(QFutureWatcher<void>& pending) const;
-    std::shared_ptr<track_store> store() const { return store_; }
     void filter(const QString& keyword);
     const QString& keyword() const { return keyword_; }
     void clear_hidden_selection();
@@ -107,7 +106,7 @@ class playlist_view : public QTreeView
     Q_OBJECT
 
    public:
-    playlist_view();
+    explicit playlist_view(std::shared_ptr<track_store> store = {});
     playlist_model* playlists() const { return model_; }
     int topLevelItemCount() const { return model_->rowCount(); }
     playlist_row* topLevelItem(int row) const { return model_->group(row); }

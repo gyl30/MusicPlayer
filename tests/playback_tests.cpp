@@ -873,9 +873,23 @@ private slots:
             auto* branch = tree->topLevelItem(0);
             tree->setCurrentItem(branch->child(0));
             QVERIFY(branch->child(0)->isSelected());
+            const auto original_id = manager->tracks()->id_for_path(before);
+            QVERIFY(original_id);
+            QMap<QString, QString> renamed;
+            QList<track_id> created;
+            connect(manager, &playlist_manager::library_updated, &window, [&](const library_changes& update)
+            {
+                renamed.insert(update.renamed);
+                created.append(update.added);
+            });
             QVERIFY(QFile::rename(before, after));
             QVERIFY(QFile::copy(tone_, added));
             QTRY_COMPARE_WITH_TIMEOUT(manager->get_library_songs().size(), 2, 4000);
+            QCOMPARE(renamed.value(before), after);
+            QVERIFY(!manager->tracks()->id_for_path(before));
+            QVERIFY(manager->tracks()->id_for_path(after) == original_id);
+            QCOMPARE(created.size(), 1);
+            QVERIFY(manager->tracks()->id_for_path(added) == created.first());
             const auto songs = manager->get_playlist_by_id(list).songs;
             QCOMPARE(songs.size(), 1);
             QCOMPARE(songs.first().file_path, after);
@@ -977,8 +991,18 @@ private slots:
         const QString a = temp_.filePath("library-a.wav");
         const QString b = temp_.filePath("library-b.wav");
         const QString c = temp_.filePath("library-c.wav");
+        QList<library_changes> updates;
+        connect(&manager, &playlist_manager::library_updated, &manager,
+                [&](const library_changes& changes) { updates.append(changes); });
         QVERIFY(manager.add_songs_to_playlist(first, {a, b}));
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(updates.last().added.size(), 2);
+        QVERIFY(updates.last().memberships);
+        QVERIFY(manager.tracks()->id_for_path(a) == updates.last().added.first());
         QVERIFY(manager.add_songs_to_playlist(target, {b}));
+        QCOMPARE(updates.size(), 2);
+        QVERIFY(updates.last().added.isEmpty());
+        QVERIFY(updates.last().memberships && !updates.last().reset);
         const auto find = [&](const QString& path)
         {
             for (const auto& entry : manager.get_library_songs())
@@ -999,13 +1023,19 @@ private slots:
         QCOMPARE(b_lists, expected);
 
         QSignalSpy library_changed(&manager, &playlist_manager::library_changed);
-        QVERIFY(manager.add_songs_to_library({c, a}));
+        QVERIFY(manager.add_songs_to_library({c, a, c}));
+        QCOMPARE(updates.last().added, QList<track_id>{find(c).id});
+        QVERIFY(!updates.last().memberships);
         QCOMPARE(manager.get_library_songs().size(), 3);
         QVERIFY(find(c).playlists.isEmpty());
         QCOMPARE(library_changed.count(), 1);
 
         QSignalSpy changed(&manager, &playlist_manager::songs_changed_in_playlist);
+        const auto removed = manager.tracks()->id_for_path(b);
+        QVERIFY(removed);
         QVERIFY(manager.delete_songs_from_library({b}));
+        QCOMPARE(updates.last().removed, QStringList{b});
+        QVERIFY(!manager.tracks()->id_for_path(b));
         QCOMPARE(manager.get_library_songs().size(), 2);
         QVERIFY(manager.get_playlist_by_id(first).songs.isEmpty());
         QVERIFY(manager.get_playlist_by_id(target).songs.isEmpty());
@@ -1014,6 +1044,9 @@ private slots:
         std::sort(changed_ids.begin(), changed_ids.end());
         QCOMPARE(changed_ids, QList<qint64>({first, target}));
         QCOMPARE(library_changed.count(), 2);
+        QVERIFY(manager.add_songs_to_library({b}));
+        QVERIFY(manager.tracks()->id_for_path(b) != removed);
+        QCOMPARE(updates.last().added, QList<track_id>{find(b).id});
     }
 
     static QModelIndexList library_rows(const music_library_view* view)
@@ -1279,6 +1312,46 @@ private slots:
     }
 
     // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
+    void library_transaction_changes()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        QSqlQuery q;
+        QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<2100) "
+                       "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                       "SELECT i,'/test/'||i,i||'.wav','曲目 '||i,'歌手','专辑 '||(i%3),1000 FROM ids"));
+        music_library_view view(&manager);
+        view.set_grouping(music_library_view::grouping::album);
+        view.show();
+        QCOMPARE(view.song_paths().size(), 2100);
+        auto* model = static_cast<music_library_model*>(view.model());
+        view.setCurrentIndex(model->find_song("/test/7"));
+        QPersistentModelIndex selected(view.currentIndex());
+        QVERIFY(manager.add_songs_to_playlist(manager.get_all_playlists().first().id, {"/test/7"}));
+        QCOMPARE(selected, view.currentIndex());
+        QVERIFY(selected.isValid());
+        view.set_filter("7.wav");
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/moved',file_name='moved7.wav' WHERE song_id=7"));
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id IN (3,2000)"));
+        QVERIFY(q.exec("INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                       "VALUES(2200,'/added','7.wav','A','B','新专辑',5000)"));
+        library_changes changes;
+        changes.renamed.insert("/test/7", "/moved");
+        changes.removed = {"/test/3", "/test/2000"};
+        changes.added = {2200};
+        emit manager.library_changed(changes);
+        QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/moved"));
+        QCOMPARE(model->find_song("/added").parent().data(Qt::UserRole).toString(), QString("新专辑"));
+        QVERIFY(!view.contains_path("/test/7"));
+        QVERIFY(!view.contains_path("/test/3"));
+        view.set_filter({});
+        auto expected = library_catalog::read(QSqlDatabase::database().databaseName(), music_library_view::grouping::album, {});
+        QVERIFY(expected);
+        QCOMPARE(view.song_paths(), expected->paths());
+        QCOMPARE(model->find_song("/moved").data(Qt::UserRole).toString(), QString("/moved"));
+        QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/moved"));
+    }
+
     void library_cached_order()
     {
         const QLocale original;
@@ -3809,6 +3882,13 @@ private slots:
         QCOMPARE(list->child(4026)->text(0), QString("音乐 40"));
         QVERIFY(!list->child(4026)->data(0, kPlayingRole).toBool());
         QVERIFY(!list->child(4026)->isSelected());
+        QCOMPARE(tree->playlists()->find_song(list, "/bench/40.wav"), list->child(4026));
+        QVERIFY(!tree->playlists()->find_song(list, "/bench/42.wav"));
+        QCOMPARE(tree->playlists()->find_song(list, "/bench/4100.wav"), kept);
+        emit manager->songs_scanned({{"/bench/40.wav", {1000, "重新添加", {}, {}, 40}},
+                                     {"/bench/4100.wav", {2000, "位置改变", {}, {}, 4100}}});
+        QCOMPARE(list->child(4026)->text(0), QString("重新添加"));
+        QCOMPARE(kept->text(0), QString("位置改变"));
     }
 
     void large_playlist_ui()
@@ -6213,11 +6293,17 @@ private slots:
         QVERIFY(query.exec(QString("CREATE TRIGGER injected_failure BEFORE %1 ON %2 WHEN %3 "
                                    "BEGIN SELECT RAISE(ABORT, 'injected failure'); END").arg(event, table, condition)));
         QSignalSpy changed(&manager, &playlist_manager::songs_changed_in_playlist);
+        QSignalSpy updates(&manager, &playlist_manager::library_updated);
         QVERIFY(!manager.save_playlists(desired));
         QCOMPARE(database_snapshot(), before);
         QCOMPARE(changed.count(), 0);
+        QCOMPARE(updates.count(), 0);
         QVERIFY(query.exec("DROP TRIGGER injected_failure"));
         QVERIFY(manager.save_playlists(desired));
+        QCOMPARE(updates.count(), 1);
+        const auto update = updates.first().first().value<library_changes>();
+        QCOMPARE(update.added.size(), operation == "new_song" ? 1 : 0);
+        QVERIFY(update.memberships && !update.reset);
         for (auto it = desired.constBegin(); it != desired.constEnd(); ++it)
         {
             QCOMPARE(manager.get_playlist_by_id(it.key()).songs, it->songs);
@@ -6730,7 +6816,14 @@ private slots:
         manager.initialize_and_load();
         const QString path = temp_.filePath("library-only.wav");
         QVERIFY(QFile::copy(tone_, path));
+        std::optional<track_id> scanned;
+        connect(&manager, &playlist_manager::library_updated, &manager, [&](const library_changes& update)
+        {
+            if (update.tags.contains(path)) scanned = update.tags.value(path).id;
+        });
         QVERIFY(manager.add_songs_to_library({path}));
+        QTRY_VERIFY_WITH_TIMEOUT(scanned.has_value(), 3000);
+        QCOMPARE(*scanned, manager.get_library_songs().first().id);
         QTRY_VERIFY_WITH_TIMEOUT(manager.get_library_songs().size() == 1 && manager.get_library_songs().first().song.duration_ms > 0, 3000);
     }
 

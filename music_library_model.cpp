@@ -172,19 +172,13 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
     install(std::move(catalog));
 }
 
-bool music_library_model::update_memberships(const playlist_delta& delta)
+bool music_library_model::apply(const library_changes& changes)
 {
-    if (catalog_.review || (delta.appended.isEmpty() && delta.removed.isEmpty())) return false;
-    for (const auto id : delta.appended + delta.removed)
-    {
-        const auto& ids = catalog_.ids;
-        const auto it = std::lower_bound(ids.cbegin(), ids.cend(), id);
-        if (it == ids.cend() || *it != id) return false;
-        const auto& item = locations_.at(it - ids.cbegin());
-        const auto cell = index(item.row, 0, index(item.parent, 0));
-        if (cell.isValid()) emit dataChanged(cell, cell, {Qt::ToolTipRole});
-    }
-    return true;
+    beginResetModel();
+    const bool applied = catalog_.apply(changes);
+    if (applied) project();
+    endResetModel();
+    return applied;
 }
 
 void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
@@ -197,7 +191,7 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
     for (auto it = tags.cbegin(); it != tags.cend(); ++it)
     {
         const int pos = catalog_.positions.value(it.key(), -1);
-        if (pos < 0) continue;
+        if (pos < 0 || (it->id && *it->id != catalog_.ids.at(pos))) continue;
         const auto& item = catalog_.rows.at(pos);
         const auto old = item.key;
         const auto section = item.section;

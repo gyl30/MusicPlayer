@@ -25,11 +25,11 @@
 
 constexpr auto kGroupingSettingKey = "library/grouping";
 
-music_library_view::music_library_view(playlist_manager* manager, QWidget* parent, std::shared_ptr<track_store> store)
+music_library_view::music_library_view(playlist_manager* manager, QWidget* parent)
     : QTreeView(parent), manager_(manager)
 {
     setObjectName("musicLibraryView");
-    model_ = new music_library_model(this, std::move(store));
+    model_ = new music_library_model(this, manager->tracks());
     setModel(model_);
     setSelectionBehavior(SelectRows);
     filtered_selection_model::install(this, [this] { filtered_selection_.clear(); });
@@ -79,16 +79,23 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     connect(this, &QTreeView::expanded, this, [this](const QModelIndex& item) { collapsed_groups_.remove(item.data(Qt::UserRole).toString()); });
     connect(new QShortcut(QKeySequence::Delete, this, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &music_library_view::on_delete_action);
 
-    connect(manager_, &playlist_manager::library_changed, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, [this](qint64, const playlist_delta& delta)
+    connect(manager_, &playlist_manager::library_updated, this, [this](const library_changes& changes)
     {
-        if (dirty_ || !model_->update_memberships(delta)) refresh_when_visible();
-    });
-    connect(manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
-    {
-        if (reviewing_ || (!loading_ && (dirty_ || !isVisible()))) return refresh_when_visible();
+        if (changes.reset || reviewing_) return refresh_when_visible();
+        // 歌单归属仅在悬停时查询，不改变曲库顺序和搜索结果。
+        if (!changes.added.isEmpty() || !changes.removed.isEmpty() || !changes.renamed.isEmpty())
+        {
+            if (loading_ || dirty_ || !isVisible()) return refresh_when_visible();
+            apply_tags();
+            bool applied = false;
+            update_rows([&] { applied = model_->apply(changes); }, changes.renamed);
+            if (!applied) return refresh_when_visible();
+            setColumnWidth(1, duration_column_width(this, model_->durations()));
+        }
+        if (changes.tags.isEmpty()) return;
+        if (!loading_ && (dirty_ || !isVisible())) return refresh_when_visible();
         const bool first = pending_tags_.isEmpty();
-        pending_tags_.insert(tags);
+        pending_tags_.insert(changes.tags);
         if (loading_ || !first) return;
         if (model_->lazy()) QTimer::singleShot(0, this, &music_library_view::apply_tags);
         else apply_tags();
@@ -275,10 +282,15 @@ void music_library_view::refresh(bool wait)
     setColumnWidth(1, duration_column_width(this, model_->durations()));
 }
 
-void music_library_view::update_rows(const std::function<void()>& change)
+void music_library_view::update_rows(const std::function<void()>& change, const QMap<QString, QString>& renamed)
 {
-    const auto selected = selected_paths() + filtered_selection_;
-    const auto current = currentIndex().isValid() ? currentIndex().siblingAtColumn(0).data(Qt::UserRole).toString() : filtered_current_;
+    auto selected = selected_paths() + filtered_selection_;
+    auto current = currentIndex().isValid() ? currentIndex().siblingAtColumn(0).data(Qt::UserRole).toString() : filtered_current_;
+    if (!renamed.isEmpty())
+    {
+        for (auto& path : selected) path = renamed.value(path, path);
+        current = renamed.value(current, current);
+    }
     const int scroll = verticalScrollBar()->value();
     change();
 

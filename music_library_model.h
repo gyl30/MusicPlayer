@@ -28,7 +28,7 @@ class music_library_model final : public QAbstractItemModel
     bool lazy() const { return !empty() && catalog_.eager.isEmpty(); }
     grouping mode() const { return catalog_.mode; }
     void load(QList<LibrarySong> entries, grouping mode, bool review);
-    bool update_memberships(const playlist_delta& delta);
+    bool apply(const library_changes& changes);
     bool contains_path(const QString& path) const { return position(path) >= 0; }
     void update_tags(const QMap<QString, scanned_song>& tags);
     void regroup(grouping mode);

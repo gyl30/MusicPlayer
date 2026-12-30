@@ -40,6 +40,7 @@ struct library_catalog
                                                  detail level = detail::full);
     void append(track_id id, const Song& song);
     void assign(int pos, const Song& song);
+    bool apply(const library_changes& changes);
     void organize();
     void reorder(const QBitArray& changed, QHash<QString, QList<int>> additions);
     QStringView search_text(int pos) const;

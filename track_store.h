@@ -45,12 +45,14 @@ class track_store
     ~track_store() { pool_.waitForDone(); }
     void prepare();
     void invalidate();
+    void library_updated(const library_changes& changes);
+    std::optional<track_id> id_for_path(const QString& path);
     bool ready(QFutureWatcher<void>& watcher) const;
     std::shared_ptr<const track_search> snapshot() const;
     std::shared_ptr<const track_search> search();
     const Song* lookup(const QList<track_id>& order, int row, const QList<int>& hits);
     void update(track_id id, const Song& song);
-    void clear_metadata() { songs_.clear(); }
+    void clear_metadata() { songs_.clear(); ids_.clear(); }
     void cache_song(track_id id, const Song& song) { songs_.insert(id, new Song(song)); }
     QStringView text(track_id id, const track_search* index) const;
 
@@ -60,6 +62,7 @@ class track_store
     QFuture<std::shared_ptr<const track_search>> pending_;
     std::shared_ptr<const track_search> previous_;
     QCache<track_id, Song> songs_{512};
+    QCache<QString, track_id> ids_{512};
     QHash<track_id, QString> edits_;
 };
 #endif

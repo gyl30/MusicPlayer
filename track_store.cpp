@@ -1,4 +1,5 @@
 #include "track_store.h"
+#include "playlist_catalog.h"
 #include "search_blocks.h"
 #include "song_text.h"
 
@@ -212,8 +213,57 @@ void track_store::invalidate()
     pool_.clear();
     previous_ = snapshot();
     pending_ = {};
-    songs_.clear();
+    clear_metadata();
     edits_.clear();
+}
+
+std::optional<track_id> track_store::id_for_path(const QString& path)
+{
+    if (const auto* cached = ids_.object(path)) return *cached;
+    auto id = playlist_catalog::song_id(path);
+    if (id) ids_.insert(path, new track_id(*id));
+    return id;
+}
+
+void track_store::library_updated(const library_changes& changes)
+{
+    for (const auto& path : changes.removed)
+    {
+        if (const auto* id = ids_.object(path))
+        {
+            songs_.remove(*id);
+            edits_.remove(*id);
+            ids_.remove(path);
+        }
+    }
+    if (changes.reset || !changes.renamed.isEmpty() || (pending_.isValid() && changes.added.size() > 64))
+    {
+        const bool active = pending_.isValid();
+        invalidate();
+        if (active) prepare();
+        return;
+    }
+    // 也维护当前不在歌单里的曲目，之后移入歌单时可直接使用更新过的搜索文本。
+    for (auto it = changes.tags.cbegin(); it != changes.tags.cend(); ++it)
+    {
+        if (!it->id || (!pending_.isValid() && !songs_.contains(*it->id))) continue;
+        const Song song{it.key(), QFileInfo(it.key()).fileName(), it->duration_ms, it->title, it->artist, it->album};
+        if (pending_.isValid()) update(*it->id, song);
+        else cache_song(*it->id, song);
+    }
+    if (!pending_.isValid()) return;
+    for (int row = 0; row < changes.added.size(); ++row)
+    {
+        const auto* song = lookup(changes.added, row, {});
+        if (!song)
+        {
+            invalidate();
+            prepare();
+            return;
+        }
+        edits_.insert(changes.added.at(row), song_search_text(*song));
+    }
+    if (!changes.added.isEmpty() && edits_.size() >= songs_.maxCost()) compact_.start(1000);
 }
 
 bool track_store::ready(QFutureWatcher<void>& watcher) const
@@ -251,6 +301,7 @@ QStringView track_store::text(track_id id, const track_search* index) const
 
 void track_store::update(track_id id, const Song& song)
 {
+    ids_.insert(song.file_path, new track_id(id));
     edits_.insert(id, song_search_text(song));
     if (edits_.size() >= songs_.maxCost()) compact_.start(1000);
     cache_song(id, song);
@@ -280,7 +331,9 @@ const Song* track_store::lookup(const QList<track_id>& order, int row, const QLi
     {
         auto* song = new Song{q.value(1).toString(), q.value(2).toString(), qMax<qint64>(0, q.value(3).toLongLong()),
                               q.value(4).toString(), q.value(5).toString(), q.value(6).toString()};
-        songs_.insert(q.value(0).toLongLong(), song);
+        const auto fetched = q.value(0).toLongLong();
+        ids_.insert(song->file_path, new track_id(fetched));
+        songs_.insert(fetched, song);
     }
     return songs_.object(id);
 }

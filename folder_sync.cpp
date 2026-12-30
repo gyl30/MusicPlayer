@@ -257,7 +257,8 @@ void folder_sync::finish()
     }
     busy_ = false;
     const auto result = worker_.result();
-    if (!result || (result->after != result->before && !db_->apply_folders(result->changes, result->before, result->after)))
+    QList<qint64> created;
+    if (!result || (result->after != result->before && !db_->apply_folders(result->changes, result->before, result->after, &created)))
     {
         emit failed();
         if (std::exchange(again_, false)) request();
@@ -278,7 +279,7 @@ void folder_sync::finish()
     if (manual_ || changes.changed() || unavailable_ != changes.unavailable)
     {
         unavailable_ = changes.unavailable;
-        emit synchronized(changes, manual_);
+        emit synchronized(changes, manual_, created);
     }
     if (std::exchange(again_, false) || registered)
         request();

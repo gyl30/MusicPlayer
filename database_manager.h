@@ -23,7 +23,7 @@ class database_manager : public QObject
     bool initialize();
     QString database_path() const { return db_.databaseName(); }
     static bool folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot);
-    bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after);
+    bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after, QList<track_id>* created = nullptr);
 
     Playlist create_playlist(const QString& name);
     bool delete_playlist(qint64 playlist_id);
@@ -37,14 +37,14 @@ class database_manager : public QObject
     // 旧文件已移走，清除导入标记。
     void finish_import();
 
-    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
+    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr, QList<track_id>* created = nullptr);
     transfer_result transfer_songs(const playlist_transfer& request, QMap<qint64, playlist_delta>& changes);
     bool unlink_songs(qint64 playlist_id, const QList<qint64>& ids);
     QList<LibrarySong> get_library_songs(bool* ok = nullptr);
-    bool add_songs_to_library(const QStringList& file_paths);
+    bool add_songs_to_library(const QStringList& file_paths, QList<track_id>* created = nullptr);
     // 删除歌曲记录并移出所有歌单，affected_playlist_ids 返回受影响的歌单。
     bool delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
-    bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids);
+    bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids, QList<track_id>* created = nullptr);
 
     void request_scan();
     // 标记为未扫描，下次入队时重新读取时长和标签。
@@ -65,7 +65,7 @@ class database_manager : public QObject
    private:
     bool open_database();
     // 由调用方负责事务。
-    bool append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
+    bool append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr, QList<track_id>* created = nullptr);
 
    private:
     QSqlDatabase& writer();

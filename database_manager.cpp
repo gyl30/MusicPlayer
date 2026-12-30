@@ -451,7 +451,7 @@ namespace
 class song_queries
 {
    public:
-    qint64 get_or_create(const QString& file_path)
+    qint64 get_or_create(const QString& file_path, QList<track_id>* created = nullptr)
     {
         if (lookup_.lastQuery().isEmpty() && !lookup_.prepare("SELECT song_id FROM Songs WHERE file_path=?"))
         {
@@ -474,7 +474,12 @@ class song_queries
         }
         insert_.bindValue(0, file_path);
         insert_.bindValue(1, QFileInfo(file_path).fileName());
-        if (insert_.exec()) return insert_.lastInsertId().toLongLong();
+        if (insert_.exec())
+        {
+            const auto id = insert_.lastInsertId().toLongLong();
+            if (created) created->append(id);
+            return id;
+        }
 
         LOG_ERROR("创建歌曲条目 {} 失败 {}", file_path.toStdString(), insert_.lastError().text().toStdString());
         return -1;
@@ -531,19 +536,17 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
     return songs;
 }
 
-bool database_manager::add_songs_to_library(const QStringList& file_paths)
+bool database_manager::add_songs_to_library(const QStringList& file_paths, QList<track_id>* created)
 {
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     song_queries songs;
+    QList<track_id> inserted;
     for (const QString& path : file_paths)
-    {
-        if (songs.get_or_create(path) == -1)
-        {
-            return false;
-        }
-    }
-    return transaction.commit();
+        if (songs.get_or_create(path, &inserted) == -1) return false;
+    if (!transaction.commit()) return false;
+    if (created) created->swap(inserted);
+    return true;
 }
 
 bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
@@ -712,14 +715,18 @@ transfer_result database_manager::transfer_songs(const playlist_transfer& reques
     return transfer_result::success;
 }
 
-bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added)
+bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added, QList<track_id>* created)
 {
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
-    return append_songs(playlist_id, file_paths, added) && transaction.commit();
+    QList<track_id> inserted, links;
+    if (!append_songs(playlist_id, file_paths, &links, &inserted) || !transaction.commit()) return false;
+    if (added) added->swap(links);
+    if (created) created->swap(inserted);
+    return true;
 }
 
-bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added)
+bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added, QList<track_id>* created)
 {
     QSqlQuery query_max_pos;
     query_max_pos.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id = :id");
@@ -743,7 +750,7 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
     song_queries songs;
     for (const QString& path : file_paths)
     {
-        qint64 song_id = songs.get_or_create(path);
+        qint64 song_id = songs.get_or_create(path, created);
         if (song_id == -1)
         {
             return false;
@@ -806,9 +813,10 @@ void database_manager::finish_import()
     }
 }
 
-bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids)
+bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids, QList<track_id>* created)
 {
     changed_ids.clear();
+    QList<track_id> inserted;
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     song_queries songs;
@@ -885,7 +893,7 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
             {
                 continue;
             }
-            const qint64 song_id = link != existing.constEnd() ? link->song_id : songs.get_or_create(path);
+            const qint64 song_id = link != existing.constEnd() ? link->song_id : songs.get_or_create(path, &inserted);
             if (song_id == -1)
             {
                 return false;
@@ -915,6 +923,7 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
     }
     if (!transaction.commit()) return false;
     changed_ids.swap(pending);
+    if (created) created->swap(inserted);
     return true;
 }
 
@@ -982,7 +991,7 @@ static bool update_scan_results(QSqlDatabase& db, const QMap<QString, scanned_so
     if (!transaction.active()) return false;
     QMap<QString, scanned_song> pending;
     QSqlQuery duration(db);
-    if (!duration.prepare("SELECT duration_ms FROM Songs WHERE file_path = ?")) return false;
+    if (!duration.prepare("SELECT duration_ms,song_id FROM Songs WHERE file_path = ?")) return false;
     QSqlQuery query(db);
     // 已从音乐库删除或已完成扫描的记录，不再接受排队中的旧结果。
     query.prepare("UPDATE Songs SET duration_ms = COALESCE(duration_ms, :duration), "
@@ -1016,6 +1025,7 @@ static bool update_scan_results(QSqlDatabase& db, const QMap<QString, scanned_so
             }
             auto saved = it.value();
             saved.duration_ms = duration.value(0).toLongLong();
+            saved.id = duration.value(1).toLongLong();
             duration.finish();
             pending.insert(it.key(), saved);
         }
@@ -1160,7 +1170,7 @@ bool database_manager::folder_inputs(const QString& file, std::unordered_set<QSt
     return ok;
 }
 
-bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after)
+bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after, QList<track_id>* created)
 {
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
@@ -1188,8 +1198,9 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         if (!query.exec()) return false;
     }
     song_queries songs;
+    QList<track_id> inserted;
     for (const auto& path : changes.added)
-        if (!QFileInfo(path).isFile() || songs.get_or_create(path) < 0) return false;
+        if (!QFileInfo(path).isFile() || songs.get_or_create(path, &inserted) < 0) return false;
 
     for (const auto& path : changes.modified)
     {
@@ -1201,6 +1212,7 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         if (!query.exec()) return false;
     }
     if (!transaction.commit()) return false;
+    if (created) created->swap(inserted);
     emit scan_invalidated(changes.renamed.keys() + changes.removed + changes.modified);
     return true;
 }

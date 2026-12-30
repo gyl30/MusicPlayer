@@ -43,7 +43,7 @@ public:
     void include(const QString& folder);
 
 signals:
-    void synchronized(const folder_changes& changes, bool manual);
+    void synchronized(const folder_changes& changes, bool manual, const QList<qint64>& created);
     void failed();
 
 private:

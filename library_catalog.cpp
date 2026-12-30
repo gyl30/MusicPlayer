@@ -1,5 +1,6 @@
 #include "library_catalog.h"
 #include "library_order_cache.h"
+#include "playlist_catalog.h"
 #include "scoped_exit.h"
 #include "song_delegate.h"
 #include "song_text.h"
@@ -12,6 +13,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <vector>
+#include <limits>
 
 library_catalog::library_catalog(library_grouping mode, std::shared_ptr<const track_search> index)
     : mode(mode), index(std::move(index)) {}
@@ -211,6 +213,94 @@ void library_catalog::reorder(const QBitArray& changed, QHash<QString, QList<int
         groups.append({it.key(), std::move(it.value()), {}});
     }
     if (!additions.isEmpty()) sort_groups(collator);
+}
+
+// 先校验整个变更，再修改排列。批量导入和过期的增量由后台快照接管。
+bool library_catalog::apply(const library_changes& changes)
+{
+    if (changes.added.size() + changes.renamed.size() + changes.removed.size() > 64) return false;
+    QHash<int, Song> replacements;
+    for (auto it = changes.renamed.cbegin(); it != changes.renamed.cend(); ++it)
+    {
+        const int pos = positions.value(it.key(), -1);
+        if (pos < 0 || positions.contains(it.value())) return false;
+        const auto song = playlist_catalog::read(ids.at(pos));
+        if (!song || song->file_path != it.value()) return false;
+        replacements.insert(pos, *song);
+    }
+    QList<Song> inserted;
+    for (const auto id : changes.added)
+    {
+        const auto song = playlist_catalog::read(id);
+        if (!song || positions.contains(song->file_path)) return false;
+        inserted.append(*song);
+    }
+    auto last = ids.isEmpty() ? std::numeric_limits<track_id>::min() : ids.last();
+    for (auto id : changes.added)
+    {
+        if (id <= last) return false;
+        last = id;
+    }
+    const bool loaded = !eager.isEmpty() || ids.isEmpty();
+    QBitArray changed(ids.size() + inserted.size());
+    QHash<QString, QList<int>> additions;
+    for (const auto& path : changes.removed)
+    {
+        const int pos = positions.value(path, -1);
+        if (pos < 0 || replacements.contains(pos)) return false;
+        changed.setBit(pos);
+    }
+    for (auto it = replacements.cbegin(); it != replacements.cend(); ++it)
+    {
+        const int pos = it.key();
+        additions[rows.at(pos).section];
+        changed.setBit(pos);
+        positions.remove(rows.at(pos).path);
+        positions.insert(it->file_path, pos);
+        assign(pos, *it);
+        if (loaded) eager[pos] = *it;
+        additions[rows.at(pos).section].append(pos);
+    }
+    for (int i = 0; i < inserted.size(); ++i)
+    {
+        const int pos = static_cast<int>(rows.size());
+        append(changes.added.at(i), inserted.at(i));
+        if (loaded) eager.append(inserted.at(i));
+        additions[rows.last().section].append(pos);
+    }
+    for (const auto& path : changes.removed) additions[rows.at(positions.value(path)).section];
+    reorder(changed, std::move(additions));
+    if (changes.removed.isEmpty()) return true;
+
+    // 删除后压紧源行，组内顺序不变，只需映射下标。
+    QList<int> remap(ids.size());
+    int next = 0;
+    for (int pos = 0; pos < ids.size(); ++pos)
+    {
+        if (changed.testBit(pos) && !replacements.contains(pos))
+        {
+            positions.remove(rows.at(pos).path);
+            assign(pos, {});
+            continue;
+        }
+        if (next != pos)
+        {
+            rows[next] = std::move(rows[pos]);
+            ids[next] = ids.at(pos);
+            if (loaded) eager[next] = std::move(eager[pos]);
+            positions[rows.at(next).path] = next;
+        }
+        remap[pos] = next++;
+    }
+    rows.resize(next);
+    ids.resize(next);
+    if (loaded) eager.resize(next);
+    for (auto& bucket : groups)
+    {
+        bucket.hits.clear();
+        for (auto& pos : bucket.members) pos = remap.at(pos);
+    }
+    return true;
 }
 
 const QStringList& library_catalog::paths() const

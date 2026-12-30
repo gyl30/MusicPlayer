@@ -2,6 +2,7 @@
 #define PLAYLIST_MANAGER_H
 
 #include <QObject>
+#include <memory>
 #include <QMap>
 #include "playlist_data.h"
 
@@ -9,6 +10,7 @@ class library_analysis;
 class folder_sync;
 class database_manager;
 class song_scanner;
+class track_store;
 
 enum class library_load_result
 {
@@ -27,6 +29,7 @@ class playlist_manager : public QObject
     ~playlist_manager() override;
 
     library_load_result initialize_and_load();
+    std::shared_ptr<track_store> tracks() const { return tracks_; }
     library_analysis* analysis() const { return analysis_; }
 
     // 读取失败时 ok 为 false，用于区分“没有歌单”。
@@ -62,7 +65,8 @@ class playlist_manager : public QObject
     void songs_changed_in_playlist(qint64 playlist_id, const playlist_delta& delta = {});
     // 后台扫描写入了时长和标签的歌曲，以文件路径为键。
     void songs_scanned(const QMap<QString, scanned_song>& results);
-    void library_changed();
+    void library_changed(const library_changes& changes = library_changes::reload());
+    void library_updated(const library_changes& changes);
     void songs_about_to_be_removed(const QStringList& paths);
     void paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed);
     void refresh_finished(const QString& message);
@@ -70,6 +74,8 @@ class playlist_manager : public QObject
    private:
     // 没有旧文件或已导入时返回 true。
     bool perform_migration();
+    void songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created);
+    std::shared_ptr<track_store> tracks_;
     library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;
     folder_sync* folders_ = nullptr;
