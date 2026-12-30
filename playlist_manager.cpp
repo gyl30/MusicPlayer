@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include "log.h"
 #include "playlist_manager.h"
+#include "library_repository.h"
 #include "playlist_catalog.h"
 #include "track_store.h"
 #include "track_paths.h"
@@ -18,6 +19,7 @@
 playlist_manager::playlist_manager(QObject* parent)
     : QObject(parent), tracks_(std::make_shared<track_store>()), paths_(std::make_shared<track_paths>())
 {
+    library_ = new library_repository(this);
     connect(this, &playlist_manager::library_updated, this, [this](const library_changes& changes)
     {
         // 刷新歌单时会按新路径重新定位当前曲目，先同步路径表。

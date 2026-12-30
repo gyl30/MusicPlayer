@@ -43,6 +43,10 @@ class music_library_model final : public QAbstractItemModel
    private:
     int position(const QString& path) const;
     void project();
+    void update_indexed_tags(const QMap<QString, scanned_song>& tags);
+    const Song* detail(int pos) const;
+    QHash<int, Song> pending_metadata_;
+    QHash<int, QString> pending_text_;
     bool is_group(const QModelIndex& index) const;
 
     std::shared_ptr<track_store> store_;

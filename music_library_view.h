@@ -72,8 +72,7 @@ class music_library_view : public QTreeView
     list_empty_hint* empty_hint_ = nullptr;
     music_library_model* model_ = nullptr;
     QThreadPool grouping_saves_;
-    QThreadPool loads_;
-    QFutureWatcher<std::shared_ptr<library_catalog>>* loading_ = nullptr;
+    QFutureWatcher<std::shared_ptr<const library_catalog>>* loading_ = nullptr;
     QMap<QString, scanned_song> pending_tags_;
     bool reload_ = false;
     bool focus_pending_ = false;

@@ -6,6 +6,7 @@
 #include <QMap>
 #include "playlist_data.h"
 
+class library_repository;
 class library_analysis;
 class folder_sync;
 class database_manager;
@@ -32,6 +33,7 @@ class playlist_manager : public QObject
     library_load_result initialize_and_load();
     std::shared_ptr<track_paths> paths() const { return paths_; }
     std::shared_ptr<track_store> tracks() const { return tracks_; }
+    library_repository* library() const { return library_; }
     library_analysis* analysis() const { return analysis_; }
 
     // 读取失败时 ok 为 false，用于区分“没有歌单”。
@@ -86,6 +88,7 @@ class playlist_manager : public QObject
                      bool refresh = false);
     quint64 next_request_ = 0;
     quint64 revision_ = 0;
+    library_repository* library_;
     std::shared_ptr<track_store> tracks_;
     std::shared_ptr<track_paths> paths_;
     library_analysis* analysis_;

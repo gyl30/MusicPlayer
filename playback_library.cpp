@@ -1,6 +1,7 @@
 #include "playback_library.h"
 #include "analysis/library_analysis.h"
 #include "playlist_manager.h"
+#include "library_repository.h"
 
 #include <QSettings>
 #include <QSqlDatabase>
@@ -9,10 +10,8 @@
 
 namespace
 {
-QList<track_id> read_order(const QString& file, library_grouping mode, const recording_groups& review)
+QList<track_id> order_of(const library_repository::snapshot& catalog, const recording_groups& review)
 {
-    const auto level = review.isEmpty() ? library_catalog::detail::order_only : library_catalog::detail::full;
-    const auto catalog = library_catalog::read(file, mode, {}, {}, level);
     if (!catalog) return {};
     QList<track_id> tracks;
     if (!review.isEmpty())
@@ -67,18 +66,24 @@ void playback_library::request()
         const auto review = reviewing_ ? manager_->analysis()->groups() : recording_groups{};
         if (library_catalog::large())
         {
-            loading_ = new QFutureWatcher<QList<track_id>>(this);
-            connect(loading_, &QFutureWatcherBase::finished, this, [this]
+            auto* job = new QFutureWatcher<library_repository::snapshot>(this);
+            loading_ = job;
+            connect(job, &QFutureWatcherBase::resultReadyAt, this, [this, job, review](int part)
             {
-                auto* completed = std::exchange(loading_, nullptr);
-                completed->deleteLater();
-                if (grouping_) tracks_ = completed->result();
+                if (job != loading_ || part != 0) return;
+                loading_ = nullptr;
+                job->deleteLater();
+                if (grouping_) tracks_ = order_of(job->resultAt(part), review);
                 if (pending_) request();
             });
-            loading_->setFuture(QtConcurrent::run([file, mode, review] { return read_order(file, mode, review); }));
+            if (review.isEmpty()) job->setFuture(manager_->library()->request(mode));
+            else job->setFuture(QtConcurrent::run([file, mode]() -> library_repository::snapshot
+            {
+                return library_catalog::read(file, mode, {});
+            }));
             return;
         }
-        tracks_ = read_order(file, mode, review);
+        tracks_ = order_of(library_catalog::read(file, mode, {}), review);
     }
     pending_ = false;
     emit ready(tracks_);

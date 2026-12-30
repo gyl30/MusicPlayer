@@ -23,7 +23,7 @@ class playback_library : public QObject
    private:
     void invalidate();
     playlist_manager* manager_;
-    QFutureWatcher<QList<track_id>>* loading_ = nullptr;
+    QFutureWatcher<std::shared_ptr<const library_catalog>>* loading_ = nullptr;
     std::optional<library_grouping> grouping_;
     QList<track_id> tracks_;
     bool reviewing_ = false;

@@ -42,13 +42,16 @@ struct library_catalog
     void assign(int pos, const Song& song);
     bool apply(const library_changes& changes);
     void organize();
-    void reorder(const QBitArray& changed, QHash<QString, QList<int>> additions);
+    using key_lookup = std::function<song_sort_key(int)>;
+    void reorder(const QBitArray& changed, QHash<QString, QList<int>> additions, const key_lookup& lookup = {});
+    static QString section_for(library_grouping mode, const Song& song);
     QStringView search_text(int pos) const;
     const QStringList& paths() const;
 
     library_grouping mode;
     std::shared_ptr<const track_search> index;
     QList<track_id> ids;
+    QStringList indexed_paths;
     QList<entry> rows;
     QHash<QString, int> positions;
     QList<group> groups;

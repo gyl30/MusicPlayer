@@ -65,7 +65,7 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     const Song* song = nullptr;
     if (preview() || role == kAlbumRole || role == Qt::ToolTipRole)
     {
-        song = catalog_.eager.isEmpty() ? store_->lookup(catalog_.ids, source, {}) : &catalog_.eager.at(source);
+        song = detail(source);
         if (!song) return {};
     }
     const auto* meta = preview() ? nullptr : &catalog_.rows.at(source);
@@ -100,11 +100,18 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     }
 }
 
+const Song* music_library_model::detail(int pos) const
+{
+    if (!catalog_.eager.isEmpty()) return &catalog_.eager.at(pos);
+    const auto it = pending_metadata_.constFind(pos);
+    return it == pending_metadata_.cend() ? store_->lookup(catalog_.ids, pos, {}) : &it.value();
+}
+
 int music_library_model::position(const QString& path) const
 {
     if (!preview()) return catalog_.positions.value(path, -1);
     if (path.isEmpty()) return -1;
-    const auto id = playlist_catalog::song_id(path);
+    const auto id = store_->id_for_path(path);
     if (!id) return -1;
     const auto& ids = catalog_.ids;
     const auto it = std::lower_bound(ids.cbegin(), ids.cend(), *id);
@@ -136,6 +143,8 @@ std::shared_ptr<const track_search> music_library_model::snapshot() const
 void music_library_model::install(library_catalog catalog)
 {
     beginResetModel();
+    pending_metadata_.clear();
+    pending_text_.clear();
     catalog_ = std::move(catalog);
     if (lazy()) store_->clear_metadata();
     project();
@@ -144,7 +153,7 @@ void music_library_model::install(library_catalog catalog)
 
 bool music_library_model::complete_preview(library_catalog& catalog)
 {
-    if (!preview() || !filter_.isEmpty() || catalog.mode != catalog_.mode ||
+    if (!preview() || !catalog_.indexed_paths.isEmpty() || !filter_.isEmpty() || catalog.mode != catalog_.mode ||
         catalog_.ids != catalog.ids || catalog_.groups.size() != catalog.groups.size()) return false;
     for (int i = 0; i < catalog.groups.size(); ++i)
     {
@@ -173,6 +182,7 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
 
 bool music_library_model::apply(const library_changes& changes)
 {
+    if (preview()) return false;
     beginResetModel();
     const bool applied = catalog_.apply(changes);
     if (applied) project();
@@ -185,8 +195,67 @@ void music_library_model::invalidate_availability()
     for (const auto& row : std::as_const(catalog_.rows)) row.available.reset();
 }
 
+void music_library_model::update_indexed_tags(const QMap<QString, scanned_song>& tags)
+{
+    QBitArray changed(catalog_.ids.size());
+    QHash<QString, QList<int>> additions;
+    QHash<int, song_sort_key> keys;
+    for (auto it = tags.cbegin(); it != tags.cend(); ++it)
+    {
+        const int pos = position(it.key());
+        if (pos < 0 || (it->id && *it->id != catalog_.ids.at(pos))) continue;
+        const auto* old = detail(pos);
+        if (!old) continue;
+        Song song{it.key(), old->file_name, it->duration_ms, it->title, it->artist, it->album};
+        keys.insert(pos, {song_display_title(song), song_display_artist(song), song.file_name});
+        changed.setBit(pos);
+        additions[library_catalog::section_for(catalog_.mode, song)].append(pos);
+        if (!it->id)
+        {
+            pending_metadata_.insert(pos, song);
+            pending_text_.insert(pos, song_search_text(song));
+        }
+        else
+        {
+            pending_metadata_.remove(pos);
+            pending_text_.remove(pos);
+            store_->cache_song(*it->id, song);
+        }
+    }
+    if (keys.isEmpty()) return;
+    for (const auto& group : std::as_const(catalog_.groups))
+        if (std::any_of(group.members.cbegin(), group.members.cend(), [&](int pos) { return changed.testBit(pos); }))
+            additions[group.name];
+    const auto key = [&](int pos) -> song_sort_key
+    {
+        const auto found = keys.constFind(pos);
+        if (found != keys.cend()) return found.value();
+        const auto* song = detail(pos);
+        if (!song) return {};
+        return *keys.insert(pos, {song_display_title(*song), song_display_artist(*song), song->file_name});
+    };
+    auto next = catalog_;
+    next.reorder(changed, std::move(additions), key);
+    if (filter_.isEmpty() && next.groups.size() == catalog_.groups.size() &&
+        std::equal(next.groups.cbegin(), next.groups.cend(), catalog_.groups.cbegin(),
+                   [](const auto& a, const auto& b) { return a.name == b.name && a.members == b.members; }))
+    {
+        for (const auto& path : tags.keys())
+        {
+            const auto cell = find_song(path);
+            if (cell.isValid()) emit dataChanged(cell, cell.siblingAtColumn(1));
+        }
+        return;
+    }
+    beginResetModel();
+    catalog_ = std::move(next);
+    project();
+    endResetModel();
+}
+
 void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
 {
+    if (!catalog_.indexed_paths.isEmpty()) return update_indexed_tags(tags);
     QBitArray changed(catalog_.rows.size());
     QHash<QString, QList<int>> additions;
     QList<int> updated;
@@ -196,11 +265,11 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
     {
         const int pos = catalog_.positions.value(it.key(), -1);
         if (pos < 0 || (it->id && *it->id != catalog_.ids.at(pos))) continue;
-        const auto& item = catalog_.rows.at(pos);
-        const auto old = item.key;
-        const auto section = item.section;
+        const auto old = catalog_.rows.at(pos).key;
+        const auto section = catalog_.rows.at(pos).section;
         const Song song{it.key(), old.file_name, it->duration_ms, it->title, it->artist, it->album};
         catalog_.assign(pos, song);
+        const auto& item = catalog_.rows.at(pos);
         if (!catalog_.eager.isEmpty()) catalog_.eager[pos] = song;
         else store_->cache_song(catalog_.ids.at(pos), song);
         updated.append(pos);
@@ -259,7 +328,7 @@ void music_library_model::project()
         auto& group = catalog_.groups[i];
         group.hits = {};
         if (filter_.isEmpty()) group.hits = group.members;
-        else if (preview())
+        else if (preview() && !catalog_.index)
         {
             for (auto id : std::as_const(group.members)) locations[id] = {};
         }
@@ -268,7 +337,10 @@ void music_library_model::project()
             for (auto id : std::as_const(group.members))
             {
                 locations[id] = {};
-                if (matcher.indexIn(catalog_.search_text(id)) >= 0) group.hits.append(id);
+                const auto text = pending_text_.constFind(id);
+                const auto value = text != pending_text_.cend() ? QStringView(text.value()) :
+                                   preview() ? store_->text(catalog_.ids.at(id), catalog_.index.get()) : catalog_.search_text(id);
+                if (matcher.indexIn(value) >= 0) group.hits.append(id);
             }
             if (catalog_.review && !group.hits.isEmpty()) group.hits = group.members;
         }

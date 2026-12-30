@@ -46,14 +46,29 @@ std::shared_ptr<library_catalog> library_catalog::read(const QString& file, libr
         const auto count = std::clamp(query.value(0).toInt(), 0, 1000000);
         result->rows.reserve(count);
         result->ids.reserve(count);
-        result->positions.reserve(count);
+        if (level == detail::full) result->positions.reserve(count);
     }
-    if (!query.exec("SELECT song_id,file_path,file_name,duration_ms,title,artist,album FROM Songs ORDER BY song_id")) return {};
+    const bool compact = level == detail::order_only;
+    if (!query.exec(compact ? "SELECT song_id,file_name,title,artist,album FROM Songs ORDER BY song_id" :
+                             "SELECT song_id,file_name,title,artist,album,file_path,duration_ms FROM Songs ORDER BY song_id")) return {};
     while (query.next())
     {
-        result->append(query.value(0).toLongLong(),
-                       {query.value(1).toString(), query.value(2).toString(), qMax<qint64>(0, query.value(3).toLongLong()),
-                        query.value(4).toString(), query.value(5).toString(), query.value(6).toString()});
+        const auto id = query.value(0).toLongLong();
+        Song song{{}, query.value(1).toString(), 0, query.value(2).toString(), query.value(3).toString(), {}};
+        if (!compact || mode == library_grouping::album) song.album = query.value(4).toString();
+        if (compact)
+        {
+            result->ids.append(id);
+            auto& row = result->rows.emplaceBack();
+            row.key = {song_display_title(song), song_display_artist(song), song.file_name};
+            row.section = section_for(mode, song);
+        }
+        else
+        {
+            song.file_path = query.value(5).toString();
+            song.duration_ms = qMax<qint64>(0, query.value(6).toLongLong());
+            result->append(id, song);
+        }
     }
     if (query.lastError().isValid()) return {};
     query.finish();
@@ -64,6 +79,7 @@ std::shared_ptr<library_catalog> library_catalog::read(const QString& file, libr
         if (!cache.merge(*result)) result->organize();
         cache.save(*result);
     }
+    if (compact) result->rows = {};
     return result;
 }
 
@@ -94,11 +110,16 @@ void library_catalog::assign(int pos, const Song& song)
     }
     item.duration_ms = song.duration_ms;
     item.available.reset();
-    item.section.clear();
-    if (mode == library_grouping::artist) item.section = song.artist.isEmpty() ? QStringLiteral("未知歌手") : song.artist;
-    if (mode == library_grouping::album) item.section = song.album.isEmpty() ? QStringLiteral("未知专辑") : song.album;
+    item.section = section_for(mode, song);
     item.search = song_search_text(song);
     if (index && index->text(ids.at(pos)) == item.search) item.search = {};
+}
+
+QString library_catalog::section_for(library_grouping mode, const Song& song)
+{
+    if (mode == library_grouping::artist) return song.artist.isEmpty() ? QStringLiteral("未知歌手") : song.artist;
+    if (mode == library_grouping::album) return song.album.isEmpty() ? QStringLiteral("未知专辑") : song.album;
+    return {};
 }
 
 QStringView library_catalog::search_text(int pos) const
@@ -176,13 +197,18 @@ void library_catalog::sort_groups(const QCollator& collator)
     });
 }
 
-void library_catalog::reorder(const QBitArray& changed, QHash<QString, QList<int>> additions)
+void library_catalog::reorder(const QBitArray& changed, QHash<QString, QList<int>> additions, const key_lookup& lookup)
 {
     paths_.clear();
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
-    const auto before = [&](int a, int b) { return less(a, b, collator); };
+    const auto before = [&](int a, int b)
+    {
+        if (!lookup) return less(a, b, collator);
+        const int result = lookup(a).compare(lookup(b), collator);
+        return result ? result < 0 : a < b;
+    };
     for (auto& bucket : groups)
     {
         if (!additions.contains(bucket.name)) continue;
@@ -302,12 +328,13 @@ bool library_catalog::apply(const library_changes& changes)
 
 const QStringList& library_catalog::paths() const
 {
-    if (paths_.size() != rows.size())
+    if (rows.isEmpty() && indexed_paths.isEmpty()) return paths_;
+    if (paths_.size() != ids.size())
     {
         paths_.clear();
-        paths_.reserve(rows.size());
+        paths_.reserve(ids.size());
         for (const auto& bucket : groups)
-            for (int pos : bucket.members) paths_.append(rows.at(pos).path);
+            for (int pos : bucket.members) paths_.append(indexed_paths.isEmpty() ? rows.at(pos).path : indexed_paths.at(pos));
     }
     return paths_;
 }

@@ -8,7 +8,7 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QThread>
-#include <QtConcurrentRun>
+#include "library_repository.h"
 #include <QSqlDatabase>
 #include <QSharedPointer>
 #include <algorithm>
@@ -118,7 +118,6 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
         if (review && isVisible()) set_review(!analysis->groups().isEmpty());
         if (isVisible()) QToolTip::showText(mapToGlobal(rect().center()), message, this);
     });
-    loads_.setMaxThreadCount(1);
     grouping_saves_.setMaxThreadCount(1);
     const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
@@ -220,7 +219,8 @@ void music_library_view::finish_load()
     dirty_ = read_failed_ = !catalog;
     if (catalog)
     {
-        if (!model_->complete_preview(*catalog)) update_rows([&] { model_->install(std::move(*catalog)); });
+        auto value = *catalog;
+        if (!model_->complete_preview(value)) update_rows([&] { model_->install(std::move(value)); });
         apply_tags();
         setColumnWidth(1, duration_column_width(this, model_->durations()));
     }
@@ -247,7 +247,7 @@ void music_library_view::refresh(bool wait)
     const auto file = QSqlDatabase::database().databaseName();
     if (!reviewing_ && !file.isEmpty() && file != ":memory:" && library_catalog::large())
     {
-        auto* watcher = new QFutureWatcher<std::shared_ptr<library_catalog>>(this);
+        auto* watcher = new QFutureWatcher<library_repository::snapshot>(this);
         loading_ = watcher;
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]
         {
@@ -257,15 +257,10 @@ void music_library_view::refresh(bool wait)
         {
             if (part || watcher != loading_ || reload_ || !filter_.isEmpty() || !isVisible()) return;
             auto order = watcher->resultAt(part);
-            if (!order || order->ids.isEmpty() || !order->rows.isEmpty()) return;
-            update_rows([&] { model_->install(std::move(*order)); });
+            if (!order || order->ids.isEmpty() || !order->rows.isEmpty() || !order->indexed_paths.isEmpty()) return;
+            update_rows([&] { model_->install(*order); });
         });
-        using result = std::shared_ptr<library_catalog>;
-        watcher->setFuture(QtConcurrent::run(&loads_, [file, mode = grouping_, index = model_->snapshot()](QPromise<result>& promise)
-        {
-            auto catalog = library_catalog::read(file, mode, index, [&](result order) { promise.addResult(std::move(order)); });
-            promise.addResult(std::move(catalog));
-        }));
+        watcher->setFuture(manager_->library()->request(grouping_));
         update_empty_hint();
         if (wait)
         {

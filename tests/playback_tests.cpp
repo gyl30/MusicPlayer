@@ -9,6 +9,7 @@
 #include "playlist_model.h"
 #include "track_store.h"
 #include "track_paths.h"
+#include "library_repository.h"
 #include <QAbstractItemModelTester>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -1394,6 +1395,55 @@ private slots:
         QCOMPARE(view.song_paths(), expected->paths());
         QCOMPARE(model->find_song("/moved").data(Qt::UserRole).toString(), QString("/moved"));
         QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/moved"));
+    }
+
+    void shared_library_snapshot()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        QSqlQuery q;
+        QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
+                       "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album) "
+                       "SELECT i,'/test/'||i,i||'.wav','歌曲 '||i,'歌手','专辑 '||(i%3) FROM ids"));
+        manager.paths()->reload();
+        manager.tracks()->prepare();
+        QTRY_VERIFY(manager.paths()->ready() && manager.tracks()->snapshot());
+        using mode = ::library_grouping;
+        auto first = manager.library()->request(mode::album);
+        auto same = manager.library()->request(mode::album);
+        first.waitForFinished();
+        QVERIFY(first.result());
+        QCOMPARE(first.result().get(), same.result().get());
+        QVERIFY(first.result()->rows.isEmpty());
+        music_library_model reference(nullptr);
+        reference.load(manager.get_library_songs(), mode::album, false);
+        QCOMPARE(first.result()->paths(), reference.paths());
+        emit manager.library_updated(library_changes::links());
+        QCOMPARE(manager.library()->request(mode::album).result().get(), first.result().get());
+
+        music_library_view view(&manager);
+        view.set_grouping(mode::album);
+        view.show();
+        QCOMPARE(view.song_paths(), reference.paths());
+        auto* model = static_cast<music_library_model*>(view.model());
+        view.set_filter("歌曲 4099");
+        QCOMPARE(model->rowCount(), 1);
+        view.set_filter({});
+        const QString file = "/test/4099";
+        view.setCurrentIndex(model->find_song(file));
+        QVERIFY(q.exec("UPDATE Songs SET title='新歌',album='新专辑' WHERE song_id=4099"));
+        emit manager.songs_scanned({{file, {2000, "新歌", "歌手", "新专辑", 4099}}});
+        QTRY_COMPARE(view.currentIndex().parent().data(Qt::UserRole).toString(), QString("新专辑"));
+        view.set_filter("新歌");
+        QCOMPARE(model->rowCount(), 1);
+        QCOMPARE(model->find_song(file).data().toString(), QString("新歌"));
+        view.set_filter({});
+        reference.load(manager.get_library_songs(), mode::album, false);
+        QCOMPARE(view.song_paths(), reference.paths());
+        auto updated = manager.library()->request(mode::album).result();
+        QVERIFY(updated && updated != first.result());
+        QCOMPARE(updated->paths(), reference.paths());
+        QVERIFY(first.result()->paths() != updated->paths());
     }
 
     void library_order_blocks()
