@@ -96,6 +96,37 @@ cargo build --release --locked
 TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/musicplayer-slint
 ```
 
+## 2026-12-30 Slint 歌单搜索、移除与撤销
+
+在 Linux Xvfb 中交替运行 `5e5e681` 和优化版的 Release 构建。临时曲库有 1 万首歌，
+分布在 40 个歌单中，共 4 万条记录。每版各跑五组，每组取中位数。表中列出五组的中位数和范围。
+
+| 从按键到窗口更新 | 优化前，毫秒 | 优化后，毫秒 |
+|---|---:|---:|
+| 退格，显示 40,000 条结果 | 19.03（18.23 至 19.43） | 4.90（3.62 至 6.60） |
+| 输入 9，缩至 4,400 条结果 | 19.16（18.73 至 19.60） | 3.87（3.43 至 6.38） |
+| 移除首曲 | 18.85（17.77 至 20.00） | 3.85（2.52 至 4.12） |
+| 撤销移除 | 19.55（18.59 至 22.00） | 3.77（2.47 至 4.01） |
+
+搜索框输入 `artist 9` 后，重复九次退格和输入 9。各组的结果计数和首曲截图摘要一致。
+移除和撤销各预热一次再测 11 次，每次都检查下一行画面和数据库顺序。
+
+另用带计数的构建检查列表。展开 40,040 行时，Slint 通常只请求 11 行内容。
+改为按需格式化时长后，显示全部结果时进程 PSS 从 57.33（56.53 至 57.41）MiB
+降至 53.20（52.77 至 53.59）MiB。
+只改时长格式化的 `31d3536` 也测了五组。PSS 为 53.04（52.96 至 53.29）MiB，
+退格仍需 19.22（18.29 至 20.00）毫秒。
+延迟下降主要来自列表重建时直接请求窗口重绘，省去等待 Slint 在 X11 上的定时刷新。
+这些数字不包含物理屏幕延迟，不能外推到 Wayland。
+
+复测时在两个检出目录分别运行以下命令。搜索脚本还需 `python3-psutil`。
+
+```sh
+cargo build --release --locked
+TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_search.py target/release/musicplayer-slint
+TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/musicplayer-slint
+```
+
 ## 2026-12-29 Rust 切歌、跳转和连续播放
 
 在 Linux 上比较 `0c4becf` 与 `566d7ca` 的 Release 版本。两版共用新版的测量脚本。

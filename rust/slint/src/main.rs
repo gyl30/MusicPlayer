@@ -224,7 +224,12 @@ impl View {
             ui.set_mode(transport.mode.icon.into());
             ui.set_mode_label(transport.mode.label.into());
         }
-        if !first && (last.mode != next.mode || last.playback != next.playback || changed_track) {
+        if !first
+            && (update.rebuilt
+                || last.mode != next.mode
+                || last.playback != next.playback
+                || changed_track)
+        {
             ui.window()
                 .with_winit_window(|window| window.request_redraw());
         }
