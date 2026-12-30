@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <utility>
+#include <unordered_set>
 #include <filesystem>
 #include <optional>
 #ifdef Q_OS_UNIX
@@ -77,7 +78,7 @@ bool folder_changes::confirmed_missing(const QString& path) const
            identity(parent) == folder->identity;
 }
 
-static folder_changes compare_folders(const folder_snapshot& previous, const std::unordered_set<QString>& songs,
+static folder_changes compare_folders(const folder_snapshot& previous, const QHash<QString, qint64>& songs,
                                       const QSet<QString>& roots, const QSet<QString>& dirty, QSet<QString>& visited)
 {
     folder_changes result;
@@ -90,8 +91,8 @@ static folder_changes compare_folders(const folder_snapshot& previous, const std
     {
         dirs = roots;
         for (const auto& dir : previous.keys()) dirs.insert(dir);
-        for (const auto& path : songs)
-            if (QDir::isAbsolutePath(path)) dirs.insert(QFileInfo(path).absolutePath());
+        for (auto it = songs.cbegin(); it != songs.cend(); ++it)
+            if (QDir::isAbsolutePath(it.key())) dirs.insert(QFileInfo(it.key()).absolutePath());
     }
     auto pending = dirs.values();
     QMap<QString, QStringList> lost, found;
@@ -115,7 +116,7 @@ static folder_changes compare_folders(const folder_snapshot& previous, const std
             pending.append(child);
         }
         result.folders.insert(dir, *now);
-        for (auto it = now->files.cbegin(); it != now->files.cend(); ++it) unavailable.erase(it.key());
+        for (auto it = now->files.cbegin(); it != now->files.cend(); ++it) unavailable.remove(it.key());
         QSet<QString> ignored;
         for (auto it = old.files.cbegin(); it != old.files.cend(); ++it)
         {
@@ -130,8 +131,9 @@ static folder_changes compare_folders(const folder_snapshot& previous, const std
                     for (const auto& other : std::as_const(others)) ignored.insert(stamp(other));
                     others.clear();
                     if (ignored.contains(it.value())) continue;
+                    result.original_ids.insert(it.key(), songs.value(it.key()));
                     lost[it.value()].append(it.key());
-                    unavailable.erase(it.key());
+                    unavailable.remove(it.key());
                 }
             }
             else if (it.value() != now->files.value(it.key()))
@@ -150,8 +152,8 @@ static folder_changes compare_folders(const folder_snapshot& previous, const std
                 result.modified.append(it.key());
         }
     }
-    for (const auto& path : unavailable)
-        if (!QFileInfo(path).isFile()) result.unavailable.append(path);
+    for (auto it = unavailable.cbegin(); it != unavailable.cend(); ++it)
+        if (!QFileInfo(it.key()).isFile()) result.unavailable.append(it.key());
     result.unavailable.sort();
     for (auto it = lost.cbegin(); it != lost.cend(); ++it)
     {
@@ -251,7 +253,7 @@ void folder_sync::scan()
             for (const auto& path : request.files)
                 if (QDir::isAbsolutePath(path)) dirs.insert(QFileInfo(path).absolutePath());
         }
-        std::unordered_set<QString> paths;
+        QHash<QString, qint64> paths;
         scan_result result;
         result.manual = request.manual;
         if (!database_manager::folder_inputs(file, paths, result.before, dirs)) return {};
@@ -278,6 +280,14 @@ void folder_sync::finish()
     }
     busy_ = false;
     const auto result = worker_.result();
+    // 移动文件时，源目录与目标目录的事件可能分两批到达。合并后再匹配。
+    if (result && (!result->changes.removed.isEmpty() || !result->changes.added.isEmpty()) && !pending_.directories.isEmpty())
+    {
+        pending_.directories.unite(result->visited);
+        pending_.manual |= result->manual;
+        if (!delay_.isActive()) delay_.start(0);
+        return;
+    }
     QList<qint64> created;
     if (!result || (result->after != result->before && !db_->apply_folders(result->changes, result->before, result->after, &created)))
     {

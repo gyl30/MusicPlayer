@@ -1262,7 +1262,7 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     return true;
 }
 
-static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
+static bool read_folder_inputs(QSqlDatabase& db, QHash<QString, qint64>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     if (!db.open() || !db.transaction()) return false;
     QSqlQuery query(db);
@@ -1272,16 +1272,16 @@ static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& pa
     const auto read = [&]
     {
         if (!query.exec()) return false;
-        while (query.next()) paths.insert(query.value(0).toString());
+        while (query.next()) paths.insert(query.value(0).toString(), query.value(1).toLongLong());
         return read_completed(query, "读取同步路径");
     };
     if (dirs.isEmpty())
     {
-        if (!query.prepare("SELECT file_path FROM Songs") || !read()) return false;
+        if (!query.prepare("SELECT file_path,song_id FROM Songs") || !read()) return false;
     }
     else
     {
-        if (!query.prepare("SELECT file_path FROM Songs WHERE file_path>=? AND file_path<? "
+        if (!query.prepare("SELECT file_path,song_id FROM Songs WHERE file_path>=? AND file_path<? "
                            "AND instr(substr(file_path,length(?)+1),'/')=0")) return false;
         for (const auto& dir : dirs)
         {
@@ -1295,7 +1295,7 @@ static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& pa
     return db.commit();
 }
 
-bool database_manager::folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
+bool database_manager::folder_inputs(const QString& file, QHash<QString, qint64>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     const auto name = QUuid::createUuid().toString();
     bool ok;
@@ -1321,7 +1321,7 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
     if (!query.exec() || query.numRowsAffected() != 1) return false;
 
     // 直接更新路径，保留歌曲 ID、歌单顺序、评分和播放次数。
-    query.prepare("UPDATE Songs SET file_path=?, file_name=?, duration_ms=NULL, play_count=play_count+? WHERE file_path=?");
+    query.prepare("UPDATE Songs SET file_path=?, file_name=?, duration_ms=NULL, play_count=play_count+? WHERE file_path=? AND song_id=?");
     for (auto it = changes.renamed.cbegin(); it != changes.renamed.cend(); ++it)
     {
         if (!changes.confirmed_missing(it.key()) || !QFileInfo(it.value()).isFile()) return false;
@@ -1329,14 +1329,16 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         query.bindValue(1, QFileInfo(it.value()).fileName());
         query.bindValue(2, jobs_.pending_count(it.key()));
         query.bindValue(3, it.key());
-        if (!query.exec()) return false;
+        query.bindValue(4, changes.original_ids.value(it.key()));
+        if (!query.exec() || query.numRowsAffected() != 1) return false;
     }
-    query.prepare("DELETE FROM Songs WHERE file_path=?");
+    query.prepare("DELETE FROM Songs WHERE file_path=? AND song_id=?");
     for (const auto& path : changes.removed)
     {
         if (!changes.confirmed_missing(path)) return false;
         query.bindValue(0, path);
-        if (!query.exec()) return false;
+        query.bindValue(1, changes.original_ids.value(path));
+        if (!query.exec() || query.numRowsAffected() != 1) return false;
     }
     QList<track_id> inserted;
     song_queries songs(db_);

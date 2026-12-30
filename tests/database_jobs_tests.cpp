@@ -6,6 +6,7 @@
 #include "database_manager.h"
 #include "playlist_manager.h"
 #include "library_maintenance.h"
+#include "folder_sync.h"
 
 class database_jobs_tests : public QObject
 {
@@ -80,6 +81,43 @@ private slots:
         QCOMPARE(query.value(1).toInt(), 256);
         QVERIFY(query.value(2).isNull());
         QVERIFY(!query.next());
+    }
+
+    void stale_folder_removal()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath("song.wav");
+        QVERIFY(QFile(path).open(QIODevice::WriteOnly));
+        database_manager db;
+        QVERIFY(db.initialize());
+        QList<track_id> ids;
+        QVERIFY(db.add_songs_to_library({path}, &ids));
+        QCOMPARE(ids.size(), 1);
+        folder_changes stale;
+        {
+            folder_sync initial(&db, this);
+            connect(&initial, &folder_sync::synchronized, this, [&](const auto& changes) { stale = changes; });
+            initial.request(true);
+            QTRY_VERIFY(!stale.folders.isEmpty());
+        }
+        QHash<QString, qint64> songs;
+        QByteArray before;
+        QVERIFY(database_manager::folder_inputs(db.database_path(), songs, before, {dir.path()}));
+        QCOMPARE(songs.value(path), ids.first());
+        QVERIFY(QFile::remove(path));
+        QVERIFY(stale.confirmed_missing(path));
+        stale.removed.append(path);
+        stale.original_ids.insert(path, ids.first());
+        QList<qint64> affected;
+        QVERIFY(db.delete_songs({path}, affected));
+        QVERIFY(db.add_songs_to_library({path}));
+        QVERIFY(!db.apply_folders(stale, before, "{}"));
+        QCOMPARE(db.get_library_songs().size(), 1);
+        QByteArray after;
+        QVERIFY(database_manager::folder_inputs(db.database_path(), songs, after, {dir.path()}));
+        QCOMPARE(after, before);
+        QVERIFY(songs.value(path) != ids.first());
     }
 
     void cleanup_snapshot()

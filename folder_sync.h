@@ -28,6 +28,7 @@ struct folder_changes
 {
     folder_snapshot folders;
     QMap<QString, QString> renamed;
+    QMap<QString, qint64> original_ids;
     QStringList added;
     QStringList removed;
     QStringList modified;
