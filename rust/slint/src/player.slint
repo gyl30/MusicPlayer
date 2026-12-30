@@ -17,7 +17,7 @@ export struct Song {
 export enum ListStep { up, down, home, end, page-up, page-down }
 export enum Action {
     previous, toggle, next, stop, mute, mode, locate-current, undo-remove, play, seek-line, open, expand, refresh-folders,
-    back, forward, select-all, remove, choose, menu-back, submit, submit-search, select, context, import-menu, theme-menu, mode-menu
+    back, forward, select-all, remove, choose, menu-back, submit, prepare-search, submit-search, select, context, import-menu, theme-menu, mode-menu
 }
 
 export component PlayerWindow inherits Window {
@@ -151,6 +151,7 @@ export component PlayerWindow inherits Window {
         root.editing = false; root.searching = true;
         input.focus();
         input.select-all();
+        root.act(prepare-search, 0);
     }
     public function align-lyrics() {
         if !hold.running { lyrics-list.content-y = root.lyric-target; }

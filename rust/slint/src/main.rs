@@ -536,6 +536,7 @@ impl View {
                 self.menu(ui, self.library.menu(&self.snapshot, menu));
                 return None;
             }
+            Action::PrepareSearch => Command::PrepareSearch,
             Action::SubmitSearch => {
                 self.submit_search(ui, player);
                 return None;

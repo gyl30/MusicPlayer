@@ -130,6 +130,18 @@ impl Catalog {
             .map(|list| list.id)
     }
 
+    pub fn prepare_search(&mut self, playlist: Option<PlaylistId>) {
+        if playlist.is_some() {
+            for list in self.lists.iter() {
+                SearchIndex::cached(&mut self.search, Some(list.id), &list.tracks);
+            }
+        } else if self.review.is_none()
+            && let Some((_, tracks)) = &self.library
+        {
+            SearchIndex::cached(&mut self.search, None, tracks);
+        }
+    }
+
     pub fn display(&mut self, db: &Library, s: &mut Snapshot) -> Result<()> {
         let query = search_key(s.query.trim());
         let library = if s.playlist.is_none() {
@@ -138,10 +150,7 @@ impl Catalog {
             None
         };
         let mut filter = |list, tracks: &TrackList| {
-            self.search
-                .entry(list)
-                .or_insert_with(|| SearchIndex::new(tracks))
-                .select(tracks, &query)
+            SearchIndex::cached(&mut self.search, list, tracks).select(tracks, &query)
         };
         s.tree = if s.playlist.is_none() || query.is_empty() {
             self.lists.clone()
@@ -251,6 +260,14 @@ struct SearchIndex {
 }
 
 impl SearchIndex {
+    fn cached<'a>(
+        cache: &'a mut HashMap<Option<PlaylistId>, Self>,
+        list: Option<PlaylistId>,
+        tracks: &TrackList,
+    ) -> &'a Self {
+        cache.entry(list).or_insert_with(|| Self::new(tracks))
+    }
+
     fn new(tracks: &[Arc<Track>]) -> Self {
         let mut text = Vec::new();
         let mut ends = Vec::with_capacity(tracks.len());

@@ -780,6 +780,7 @@ impl Engine {
                 };
                 self.choose_theme(next);
             }
+            PrepareSearch => self.catalog.prepare_search(s.playlist),
             Search(query) => {
                 let trimmed = query.trim();
                 if trimmed == s.query {

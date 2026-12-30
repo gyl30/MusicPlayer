@@ -18,6 +18,7 @@ enum Edit {
     Move(usize, usize, usize, usize),
     Remove(usize, usize),
     Sort(usize),
+    PrepareSearch,
     Search(bool),
     Theme(usize),
     CycleTheme,
@@ -35,6 +36,7 @@ fn edit() -> impl Strategy<Value = Edit> {
             .prop_map(|(from, to, track, pos)| Edit::Move(from, to, track, pos)),
         (0..3usize, 0..10usize).prop_map(|(list, track)| Edit::Remove(list, track)),
         (0..3usize).prop_map(Edit::Sort),
+        Just(Edit::PrepareSearch),
         any::<bool>().prop_map(Edit::Search),
         (0..4usize).prop_map(Edit::Theme),
         Just(Edit::CycleTheme),
@@ -105,6 +107,7 @@ impl Model {
                 self.lists[list].sort_by_key(|id| tracks.iter().position(|x| x == id));
                 Command::Sort(playlists[list].id)
             }
+            Edit::PrepareSearch => Command::PrepareSearch,
             Edit::Search(on) => {
                 self.filtered = on;
                 Command::Search(if on { "  BLUE  ".into() } else { String::new() })

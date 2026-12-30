@@ -229,6 +229,7 @@ pub enum Command {
     Mute,
     CycleMode,
     CycleTheme,
+    PrepareSearch,
     Search(String),
     LocateCurrent,
     Open(Option<PlaylistId>),
