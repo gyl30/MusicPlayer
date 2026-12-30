@@ -19,7 +19,6 @@ std::optional<qint64> member_at(qint64 playlist_id, int row);
 std::optional<QList<qint64>> song_ids(qint64 playlist_id);
 std::optional<QMap<QString, qint64>> members(qint64 playlist_id, const QStringList& paths);
 snapshot load(const playlist_manager& source, qint64 playlist_id, const QString& name);
-QList<qint64> playlist_ids(track_id id);
 std::optional<qint64> song_id(const QString& path);
 std::optional<qint64> duration_ms(const QString& path, bool& readable);
 std::optional<QStringList> playlists_for(track_id id);

@@ -9,7 +9,6 @@
 #include <QThreadPool>
 #include <QFutureWatcher>
 #include <memory>
-#include <optional>
 
 #include "app_theme.h"
 #include "playlist_data.h"
@@ -29,7 +28,7 @@ class music_library_view;
 class list_empty_hint;
 
 class playback_controller;
-class playback_library;
+class playback_session;
 class playlist_manager;
 class quick_editor;
 class tray_icon;
@@ -113,9 +112,7 @@ class playlist_window : public QMainWindow
     void save_playback_state();
     playlist_row* playing_item() const;
     void play_current(qint64 position_ms = 0);
-    void library_order_ready(const QList<track_id>& tracks);
     void select_playing_item();
-    bool play_first_song_in_list();
     bool step_song(playback_queue::request reason);
     struct song_selection
     {
@@ -177,12 +174,9 @@ class playlist_window : public QMainWindow
     QString load_error_;
 
     playlist_row* context_menu_item_ = nullptr;
-    playback_queue queue_;
-    playback_library* playback_library_ = nullptr;
-    std::optional<playback_queue::request> pending_step_;
+    playback_session* session_ = nullptr;
     qint64 current_progress_ms_ = 0;
     qint64 current_duration_ms_ = 0;
-    bool preload_requested_ = false;
     qint64 pending_restore_seek_ms_ = -1;
     qint64 last_saved_progress_ms_ = 0;
 

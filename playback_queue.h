@@ -3,7 +3,11 @@
 
 #include <QMap>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include "playlist_data.h"
+
+class track_paths;
 
 enum class playback_mode : uint8_t
 {
@@ -16,6 +20,8 @@ enum class playback_mode : uint8_t
 class playback_queue
 {
    public:
+    explicit playback_queue(std::shared_ptr<track_paths> paths) : paths_(std::move(paths)) {}
+
     enum class request { previous, next, finished };
     enum class action { unchanged, first, play, repeat, stop };
     enum class start { play, restore };
@@ -53,6 +59,7 @@ class playback_queue
     int neighbor(int from, int step) const;
     QString path_at(int cursor) const;
 
+    std::shared_ptr<track_paths> paths_;
     QMap<qint64, QList<track_id>> playlists_;
     QList<track_id> library_;
     playback_mode mode_ = playback_mode::ListLoop;

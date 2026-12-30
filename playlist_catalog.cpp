@@ -61,17 +61,6 @@ snapshot load(const playlist_manager& source, qint64 playlist_id, const QString&
     return {std::move(playlist), std::move(*ids)};
 }
 
-QList<qint64> playlist_ids(track_id id)
-{
-    QSqlQuery query;
-    query.prepare("SELECT playlist_id FROM PlaylistSongs WHERE song_id=? ORDER BY playlist_id");
-    query.addBindValue(id);
-    if (!query.exec()) return {};
-    QList<qint64> ids;
-    while (query.next()) ids.append(query.value(0).toLongLong());
-    return ids;
-}
-
 std::optional<qint64> song_id(const QString& path)
 {
     QSqlQuery query;

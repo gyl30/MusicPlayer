@@ -8,6 +8,7 @@
 #include "playlist_catalog.h"
 #include "playlist_model.h"
 #include "track_store.h"
+#include "track_paths.h"
 #include <QAbstractItemModelTester>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -7330,6 +7331,60 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
 
+    void queue_path_snapshot()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        const auto paths = manager.paths();
+        QVERIFY(paths->ready());
+        QSqlQuery q;
+        QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
+                       "INSERT INTO Songs(song_id,file_path,file_name,duration_ms) SELECT i,'/test/'||i,i||'.wav',1000 FROM ids"));
+        emit manager.library_changed();
+        QVERIFY(paths->loading());
+        QSignalSpy loaded(paths.get(), &track_paths::loaded);
+        // 第一份结果尚未发布时又发生了重命名和删除，不能短暂发布过期路径。
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/new' WHERE song_id=3"));
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id=2"));
+        library_changes delta;
+        delta.renamed.insert("/test/3", "/new");
+        delta.removed.append("/test/2");
+        emit manager.library_changed(delta);
+        QTRY_VERIFY(paths->ready());
+        QCOMPARE(loaded.size(), 1);
+        QCOMPARE(paths->files().size(), 4099);
+        QCOMPARE(paths->files().at(1), "/new");
+        QCOMPARE(paths->ids().at(1), 3);
+        QVERIFY(!paths->id("/test/3"));
+        QVERIFY(paths->path(2).isEmpty());
+
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/next' WHERE song_id=3"));
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id=4"));
+        delta.renamed = {{"/new", "/next"}};
+        delta.removed = {"/test/4"};
+        emit manager.library_changed(delta);
+        QVERIFY(paths->ready());
+        QVERIFY(!paths->id("/new"));
+        QVERIFY(paths->path(4).isEmpty());
+        QCOMPARE(paths->files().size(), 4098);
+        QCOMPARE(paths->ids().at(2), 5);
+
+        // 屏蔽主连接中的曲目，验证播放和预加载都能独立使用同一份快照。
+        QVERIFY(q.exec("CREATE TEMP TABLE Songs AS SELECT * FROM main.Songs WHERE 0"));
+        QVERIFY(!playlist_catalog::read(3));
+        playback_queue queue(paths);
+        queue.replace_playlist(1, {1, 2, 3, 4, 5});
+        queue.select_path("/test/1");
+        QCOMPARE(queue.playlist_id(), 1);
+        QCOMPARE(queue.next_path(), "/next");
+        QCOMPARE(queue.advance(playback_queue::request::next), playback_queue::action::play);
+        QCOMPARE(queue.path(), "/next");
+        QCOMPARE(queue.next_path(), "/test/5");
+        QCOMPARE(queue.advance(playback_queue::request::previous), playback_queue::action::play);
+        QCOMPARE(queue.path(), "/test/1");
+        QVERIFY(q.exec("DROP TABLE temp.Songs"));
+    }
+
     void queue_transitions()
     {
         using request = playback_queue::request;
@@ -7343,7 +7398,7 @@ private slots:
         QList<track_id> ids;
         while (query.next()) ids.append(query.value(0).toLongLong());
         QCOMPARE(ids.size(), 4);
-        playback_queue queue;
+        playback_queue queue(manager.paths());
         queue.replace_playlist(id, ids);
         queue.set_mode(playback_mode::Shuffle);
         queue.select_path("b", playback_queue::start::restore);

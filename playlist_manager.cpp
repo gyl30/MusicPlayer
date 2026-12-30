@@ -8,14 +8,23 @@
 #include "playlist_manager.h"
 #include "playlist_catalog.h"
 #include "track_store.h"
+#include "track_paths.h"
 #include "analysis/library_analysis.h"
 #include "database_manager.h"
 #include "song_scanner.h"
 #include "folder_sync.h"
 #include "song_text.h"
 
-playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(std::make_shared<track_store>())
+playlist_manager::playlist_manager(QObject* parent)
+    : QObject(parent), tracks_(std::make_shared<track_store>()), paths_(std::make_shared<track_paths>())
 {
+    connect(this, &playlist_manager::library_updated, this, [this](const library_changes& changes)
+    {
+        // 刷新歌单时会按新路径重新定位当前曲目，先同步路径表。
+        paths_->apply(changes);
+        if (changes.availability && (!changes.renamed.isEmpty() || !changes.removed.isEmpty()))
+            emit paths_changed(changes.renamed, changes.removed);
+    });
     const auto changed = [this] { ++revision_; };
     connect(this, &playlist_manager::songs_changed_in_playlist, this, changed);
     connect(this, &playlist_manager::playlist_removed, this, changed);
@@ -54,8 +63,6 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(s
         update.availability = true;
         update.reset = !changes.modified.isEmpty();
         tracks_->library_updated(update);
-        if (!changes.renamed.isEmpty() || !changes.removed.isEmpty())
-            emit paths_changed(changes.renamed, changes.removed);
         if (changes.changed() || manual) db_manager_->request_scan();
         emit library_changed(update);
         if (changes.changed()) analysis_->invalidate();
@@ -98,6 +105,7 @@ library_load_result playlist_manager::initialize_and_load()
         return library_load_result::database_unreadable;
     }
     const bool migrated = perform_migration();
+    paths_->reload();
     folders_->start();
     bool readable = false;
     if (migrated && get_all_playlists(&readable).isEmpty() && readable)

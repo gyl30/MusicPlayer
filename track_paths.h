@@ -1,0 +1,47 @@
+#ifndef TRACK_PATHS_H
+#define TRACK_PATHS_H
+
+#include <QFutureWatcher>
+#include <QHash>
+#include "playlist_data.h"
+
+class QSqlDatabase;
+
+class track_paths final : public QObject
+{
+    Q_OBJECT
+
+   public:
+    track_paths();
+    void reload();
+    void apply(const library_changes& changes);
+
+    bool ready() const { return snapshot_.has_value(); }
+    bool loading() const { return loading_; }
+    const QStringList& files() const { return snapshot_->files; }
+    const QList<track_id>& ids() const { return snapshot_->ids; }
+    QString path(track_id id) const;
+    std::optional<track_id> id(const QString& path) const;
+
+   signals:
+    void loaded();
+
+   private:
+    struct snapshot
+    {
+        QList<track_id> ids;
+        QStringList files;
+        QHash<QString, track_id> by_path;
+
+        int position(track_id id) const;
+        void append(track_id id, const QString& file);
+        bool update(const library_changes& changes);
+    };
+    static std::optional<snapshot> read(QSqlDatabase db);
+
+    std::optional<snapshot> snapshot_;
+    QFutureWatcher<std::optional<snapshot>> worker_;
+    bool loading_ = false;
+    bool stale_ = false;
+};
+#endif

@@ -1,5 +1,5 @@
 #include "playback_queue.h"
-#include "playlist_catalog.h"
+#include "track_paths.h"
 
 #include <QRandomGenerator>
 #include <QSet>
@@ -34,9 +34,9 @@ bool playback_queue::select_playlist(qint64 id, int row)
 {
     const auto list = playlists_.constFind(id);
     if (list == playlists_.cend() || row < 0 || row >= list->size()) return false;
-    const auto song = playlist_catalog::read(list->at(row));
-    if (!song) return false;
-    path_ = song->file_path;
+    const auto path = paths_->path(list->at(row));
+    if (path.isEmpty()) return false;
+    path_ = path;
     restored_ = false;
     library_.clear();
     position(id, row);
@@ -52,13 +52,11 @@ bool playback_queue::select_first()
 
 bool playback_queue::attach(track_id song)
 {
-    for (const auto id : playlist_catalog::playlist_ids(song))
+    for (auto list = playlists_.cbegin(); list != playlists_.cend(); ++list)
     {
-        const auto list = playlists_.constFind(id);
-        if (list == playlists_.cend()) continue;
         const int row = static_cast<int>(list->indexOf(song));
         if (row < 0) continue;
-        position(id, row);
+        position(list.key(), row);
         return true;
     }
     return false;
@@ -69,14 +67,14 @@ void playback_queue::select_path(const QString& path, start how)
     path_ = path;
     restored_ = how == start::restore;
     library_.clear();
-    if (const auto id = playlist_catalog::song_id(path); id && attach(*id)) return;
+    if (const auto id = paths_->id(path); id && attach(*id)) return;
     position(-1, -1);
 }
 
 void playback_queue::set_library_order(QList<track_id> tracks)
 {
     library_ = std::move(tracks);
-    const auto id = playlist_catalog::song_id(path_).value_or(-1);
+    const auto id = paths_->id(path_).value_or(-1);
     int row = static_cast<int>(library_.indexOf(id));
     if (row < 0)
     {
@@ -106,7 +104,7 @@ void playback_queue::replace_playlist(qint64 id, QList<track_id> tracks)
     }
     before = std::move(tracks);
     if (!detached_) return;
-    const auto song = playlist_catalog::song_id(path_);
+    const auto song = paths_->id(path_);
     if (!song) return;
     const int row = static_cast<int>(before.indexOf(*song));
     if (row >= 0) position(id, row);
@@ -151,7 +149,7 @@ playlist_edit playback_queue::patch_playlist(qint64 id, const playlist_delta& de
     }
     if (detached_)
     {
-        if (const auto song = playlist_catalog::song_id(path_)) attach(*song);
+        if (const auto song = paths_->id(path_)) attach(*song);
     }
     return edit;
 }
@@ -205,14 +203,13 @@ int playback_queue::neighbor(int from, int step) const
 QString playback_queue::path_at(int cursor) const
 {
     const int row = order_.isEmpty() ? cursor : order_.at(cursor);
-    const auto song = playlist_catalog::read(tracks().at(row));
-    return song ? song->file_path : QString{};
+    return paths_->path(tracks().at(row));
 }
 
 QString playback_queue::next_path() const
 {
     if (mode_ == playback_mode::SingleLoop)
-        return !in_library() || playlist_catalog::song_id(path_) ? path_ : QString{};
+        return !in_library() || paths_->id(path_) ? path_ : QString{};
     if (mode_ == playback_mode::Shuffle && !detached_ && order_.isEmpty()) return {};
     int next = cursor_;
     for (int tried = 0; tried < count(); ++tried)

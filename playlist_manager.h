@@ -11,6 +11,7 @@ class folder_sync;
 class database_manager;
 class song_scanner;
 class track_store;
+class track_paths;
 
 enum class library_load_result
 {
@@ -29,6 +30,7 @@ class playlist_manager : public QObject
     ~playlist_manager() override;
 
     library_load_result initialize_and_load();
+    std::shared_ptr<track_paths> paths() const { return paths_; }
     std::shared_ptr<track_store> tracks() const { return tracks_; }
     library_analysis* analysis() const { return analysis_; }
 
@@ -85,6 +87,7 @@ class playlist_manager : public QObject
     quint64 next_request_ = 0;
     quint64 revision_ = 0;
     std::shared_ptr<track_store> tracks_;
+    std::shared_ptr<track_paths> paths_;
     library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;
     folder_sync* folders_ = nullptr;
