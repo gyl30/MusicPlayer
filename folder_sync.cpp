@@ -5,7 +5,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QJsonObject>
 #include <algorithm>
 #include <utility>
 #include <unordered_set>
@@ -50,17 +49,29 @@ QString stamp(const QFileInfo& info)
 }
 
 // 目录离线、不可读或枚举中断时，不能把不完整的结果当成删除。
-std::optional<folder_state> enumerate(const QString& dir, bool recursive, QStringList& children, QFileInfoList& others)
+std::optional<folder_state> enumerate(const QString& dir, bool recursive, const QJsonObject& previous,
+                                      QStringList& children, QFileInfoList& others)
 {
     const QFileInfo parent(dir);
     if (!parent.isDir() || !parent.isReadable() || parent.isSymLink())
         return {};
     folder_state state{recursive, identity(parent), {}};
+    QStringList names;
     std::error_code error;
     std::filesystem::directory_iterator it(parent.filesystemFilePath(), error);
     for (; !error && it != std::filesystem::directory_iterator(); it.increment(error))
+        names.append(QFileInfo(it->path()).fileName());
+    if (error) return {};
+    const auto base = dir.endsWith('/') ? dir : dir + '/';
+    names.sort();
+    auto prefix = previous.constBegin();
+    const auto copy_prefix = [&]
     {
-        const QFileInfo file(it->path());
+        for (auto it = previous.constBegin(); it != prefix; ++it) state.files.insert(it.key(), it.value());
+    };
+    for (const auto& name : std::as_const(names))
+    {
+        const QFileInfo file(base + name);
         if (file.isSymLink())
             continue;
         if (recursive && file.isDir() && !file.isHidden())
@@ -68,12 +79,30 @@ std::optional<folder_state> enumerate(const QString& dir, bool recursive, QStrin
         if (!file.isFile())
             continue;
         if (!file.isHidden() && is_audio_filename(file.fileName()))
-            state.files.insert(file.filePath(), stamp(file));
+        {
+            const auto path = file.filePath();
+            const auto value = stamp(file);
+            if (state.files.isEmpty())
+            {
+                if (prefix != previous.constEnd() && prefix.key() == path && prefix.value() == value)
+                {
+                    ++prefix;
+                    continue;
+                }
+                copy_prefix();
+            }
+            state.files.insert(path, value);
+        }
         else
             others.append(file);
     }
-    if (error || !QFileInfo(dir).isDir() || identity(QFileInfo(dir)) != state.identity)
+    if (!QFileInfo(dir).isDir() || identity(QFileInfo(dir)) != state.identity)
         return {};
+    if (state.files.isEmpty())
+    {
+        if (prefix == previous.constEnd()) state.files = previous;
+        else copy_prefix();
+    }
     return state;
 }
 }    // namespace
@@ -121,11 +150,9 @@ static folder_changes compare_folders(const folder_snapshot& previous, QList<fol
         visited.insert(dir);
         QStringList children;
         QFileInfoList others;
-        auto now = enumerate(dir, previous.value(dir).recursive || recursive.count(dir) != 0, children, others);
-        if (!now)
-            continue;
         const auto old = previous.value(dir);
-        if (!old.identity.isEmpty() && old.identity != now->identity)
+        auto now = enumerate(dir, old.recursive || recursive.count(dir) != 0, old.files, children, others);
+        if (!now || (!old.identity.isEmpty() && old.identity != now->identity))
             continue;
         for (const auto& child : children)
         {
@@ -134,40 +161,49 @@ static folder_changes compare_folders(const folder_snapshot& previous, QList<fol
             pending.append(child);
         }
         result.folders.insert(dir, *now);
-        QSet<QString> ignored;
-        for (auto it = old.files.cbegin(); it != old.files.cend(); ++it)
+        if (old.files == now->files)
         {
-            auto* song = find_song(it.key());
+            for (auto it = old.files.constBegin(); it != old.files.constEnd(); ++it)
+                if (auto* song = find_song(it.key())) song->accounted = true;
+            continue;
+        }
+        QSet<QString> ignored;
+        for (auto it = old.files.constBegin(); it != old.files.constEnd(); ++it)
+        {
+            const auto path = it.key();
+            auto* song = find_song(path);
             if (!song) continue;
-            if (!now->files.contains(it.key()))
+            const auto current = now->files.value(path);
+            if (current.isUndefined())
             {
-                const QFileInfo file(it.key());
+                const QFileInfo file(path);
                 if (missing(file))
                 {
                     // 文件临时隐藏或改为非音频扩展名时，保留原歌单记录。
                     for (const auto& other : std::as_const(others)) ignored.insert(stamp(other));
                     others.clear();
-                    if (ignored.contains(it.value())) continue;
-                    result.original_ids.insert(it.key(), song->id);
-                    lost[it.value()].append(it.key());
+                    if (ignored.contains(it.value().toString())) continue;
+                    result.original_ids.insert(path, song->id);
+                    lost[it.value().toString()].append(path);
                     song->accounted = true;
                 }
             }
-            else if (it.value() != now->files.value(it.key()))
-                result.modified.append(it.key());
+            else if (it.value() != current)
+                result.modified.append(path);
         }
         // 单独添加文件时，首次只记录同目录其他文件，不把它们一起导入。
         const bool discover = previous.contains(dir) || now->recursive;
-        for (auto it = now->files.cbegin(); it != now->files.cend(); ++it)
+        for (auto it = now->files.constBegin(); it != now->files.constEnd(); ++it)
         {
-            auto* song = find_song(it.key());
+            const auto path = it.key();
+            auto* song = find_song(path);
             if (song) song->accounted = true;
-            if (!discover || old.files.contains(it.key()))
+            if (!discover || old.files.contains(path))
                 continue;
             if (!song)
-                found[it.value()].append(it.key());
+                found[it.value().toString()].append(path);
             else if (previous.contains(dir))
-                result.modified.append(it.key());
+                result.modified.append(path);
         }
     }
     for (const auto& song : std::as_const(songs))
@@ -193,9 +229,7 @@ static QByteArray encode(const folder_snapshot& snapshot)
     QJsonObject folders;
     for (auto it = snapshot.cbegin(); it != snapshot.cend(); ++it)
     {
-        QJsonObject files;
-        for (auto file = it->files.cbegin(); file != it->files.cend(); ++file) files.insert(file.key(), file.value());
-        folders.insert(it.key(), QJsonObject{{"recursive", it->recursive}, {"identity", it->identity}, {"files", files}});
+        folders.insert(it.key(), QJsonObject{{"recursive", it->recursive}, {"identity", it->identity}, {"files", it->files}});
     }
     return QJsonDocument(folders).toJson(QJsonDocument::Compact);
 }
@@ -210,8 +244,7 @@ static folder_snapshot decode(const QByteArray& bytes)
         auto& folder = result[it.key()];
         folder.recursive = obj["recursive"].toBool();
         folder.identity = obj["identity"].toString();
-        const auto files = obj["files"].toObject();
-        for (auto file = files.begin(); file != files.end(); ++file) folder.files.insert(file.key(), file.value().toString());
+        folder.files = obj["files"].toObject();
     }
     return result;
 }

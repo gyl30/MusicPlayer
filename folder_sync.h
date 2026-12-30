@@ -3,6 +3,7 @@
 
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
+#include <QJsonObject>
 #include <QMap>
 #include <QSet>
 #include <QTimer>
@@ -18,7 +19,7 @@ struct folder_state
 {
     bool recursive = false;
     QString identity;
-    QMap<QString, QString> files;
+    QJsonObject files;
     bool operator==(const folder_state& other) const
     {
         return recursive == other.recursive && identity == other.identity && files == other.files;

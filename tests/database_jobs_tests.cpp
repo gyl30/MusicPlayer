@@ -161,6 +161,40 @@ private slots:
         QCOMPARE(db.get_library_songs().size(), 3);
     }
 
+    void removing_last_file_preserves_matching_prefix()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto first = dir.filePath("01-保留.wav");
+#ifdef Q_OS_UNIX
+        const auto last = dir.path() + "/:删除.wav";
+#else
+        const auto last = dir.filePath("02-删除.wav");
+#endif
+        QVERIFY(QFile(first).open(QIODevice::WriteOnly));
+        QVERIFY(QFile(last).open(QIODevice::WriteOnly));
+        database_manager db;
+        QVERIFY(db.initialize());
+        QVERIFY(db.add_songs_to_library({last, first}));
+
+        folder_sync sync(&db, this);
+        QStringList files;
+        connect(&sync, &folder_sync::synchronized, this, [&](const folder_changes& changes)
+        {
+            files = changes.folders.value(dir.path()).files.keys();
+        });
+        sync.request(true);
+        QTRY_COMPARE(files, QStringList({first, last}));
+        QVERIFY(QFile::remove(last));
+        sync.request(true);
+        QTRY_COMPARE(files, QStringList{first});
+        QCOMPARE(db.get_library_songs().size(), 1);
+        QVERIFY(QFile::remove(first));
+        sync.request(true);
+        QTRY_VERIFY(files.isEmpty());
+        QVERIFY(db.get_library_songs().isEmpty());
+    }
+
     void audio_filenames()
     {
         QStringList names{"", "封面.jpg", "曲目.mp3.bak", "mp4", "a.Mp3", ".flac"};
