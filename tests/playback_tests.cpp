@@ -3974,17 +3974,28 @@ private slots:
     void latest_seek()
     {
         playback_controller controller;
-        QSignalSpy info(&controller, &playback_controller::track_info_ready);
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
         QSignalSpy done(&controller, &playback_controller::seek_completed);
+        QSignalSpy finished(&controller, &playback_controller::seek_finished);
         controller.play_file(tone_);
-        QTRY_COMPARE_WITH_TIMEOUT(info.count(), 1, 1000);
-        QTest::qWait(100);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
         controller.seek(1000);
         controller.seek(3000);
         controller.seek(6000);
-        QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() && done.last().first().toLongLong() == 6000, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1500);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.last().first().toLongLong(), 6000);
         controller.seek(2000);
-        QTRY_COMPARE_WITH_TIMEOUT(done.last().first().toLongLong(), 2000, 1000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 1000);
+        QCOMPARE(done.count(), 2);
+        QCOMPARE(done.last().first().toLongLong(), 2000);
+
+        // 放弃当前会话的排队跳转，下一首只应用它自己的起播位置。
+        controller.seek(4000);
+        controller.play_file(tone_, 1000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 3, 1500);
+        QCOMPARE(done.count(), 3);
+        QCOMPARE(done.last().first().toLongLong(), 1000);
         controller.stop();
     }
 

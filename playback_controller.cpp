@@ -125,7 +125,7 @@ void playback_controller::prepare_next(const QString& path)
     const QFileInfo file(path);
     if (next_ && next_->matches(file)) return;
     cancel_preparation();
-    if (path.isEmpty() || !is_media_loaded_ || is_seeking_ || !file.isFile() || !file.isReadable()) return;
+    if (path.isEmpty() || !is_media_loaded_ || seek_target_ms_ || !file.isFile() || !file.isReadable()) return;
 
     if (!standby_) standby_ = create_decoder();
     next_ = std::make_unique<prepared_track>(++session_id_counter_, file);
@@ -135,7 +135,7 @@ void playback_controller::prepare_next(const QString& path)
 
 void playback_controller::confirm_next(const QString& path, float normalization)
 {
-    if (!next_ || !next_->first || !player_ || is_paused_ || is_seeking_ || pending_error_ ||
+    if (!next_ || !next_->first || !player_ || is_paused_ || seek_target_ms_ || pending_error_ ||
         !is_media_loaded_ || !next_->matches(QFileInfo(path))) return;
 
     QMetaObject::invokeMethod(player_, [player = player_, session = current_session_id_, format = next_->format,
@@ -256,8 +256,7 @@ void playback_controller::reset_session()
     is_paused_ = false;
     total_duration_ms_ = 0;
     last_position_ms_ = 0;
-    is_seeking_ = false;
-    pending_seek_ms_ = -1;
+    seek_target_ms_.reset();
     pending_error_.reset();
     playback_start_position_ms_ = 0;
     current_session_id_ = 0;
@@ -282,7 +281,7 @@ void playback_controller::pause_resume()
         LOG_INFO("暂停 session {}", current_session_id_);
         QMetaObject::invokeMethod(player_, "pause_feeding", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_));
     }
-    else
+    else if (!seek_target_ms_)
     {
         LOG_INFO("恢复 session {}", current_session_id_);
         QMetaObject::invokeMethod(player_, "resume_feeding", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_));
@@ -303,23 +302,27 @@ void playback_controller::seek(qint64 position_ms)
         return;
     }
 
-    if (is_seeking_)
-    {
-        LOG_DEBUG("跳转排队 session {} target_ms {}", current_session_id_, position_ms);
-        pending_seek_ms_ = position_ms;
-        return;
-    }
+    if (std::exchange(seek_target_ms_, position_ms)) return;
 
     cancel_preparation();
-    is_seeking_ = true;
 
     if (player_ != nullptr)
     {
         QMetaObject::invokeMethod(player_, "pause_feeding", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_));
     }
 
-    LOG_INFO("跳转 session {} target_ms {}", current_session_id_, position_ms);
-    QMetaObject::invokeMethod(decoder_, "seek", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_), Q_ARG(qint64, position_ms));
+    // 同一批输入只让解码器定位最后一次。切歌后旧回调不能取走新会话的目标。
+    QMetaObject::invokeMethod(this, [this, session = current_session_id_]
+    {
+        if (session == current_session_id_) dispatch_seek();
+    }, Qt::QueuedConnection);
+}
+
+void playback_controller::dispatch_seek()
+{
+    dispatched_seek_ms_ = *seek_target_ms_;
+    LOG_INFO("跳转 session {} target_ms {}", current_session_id_, dispatched_seek_ms_);
+    QMetaObject::invokeMethod(decoder_, "seek", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_), Q_ARG(qint64, dispatched_seek_ms_));
 }
 
 void playback_controller::set_normalization_gain(float factor)
@@ -392,7 +395,7 @@ void playback_controller::create_player()
 
 void playback_controller::on_player_ready(qint64 session_id)
 {
-    if (session_id != current_session_id_ || !is_media_loaded_ || is_seeking_)
+    if (session_id != current_session_id_ || !is_media_loaded_ || seek_target_ms_)
     {
         return;
     }
@@ -413,7 +416,7 @@ void playback_controller::on_player_ready(qint64 session_id)
 
 void playback_controller::resume_decoding(qint64 session_id)
 {
-    if (session_id != current_session_id_ || !is_media_loaded_ || is_seeking_)
+    if (session_id != current_session_id_ || !is_media_loaded_ || seek_target_ms_)
     {
         return;
     }
@@ -458,7 +461,7 @@ void playback_controller::report_pending_error()
 
 void playback_controller::on_buffer_level_low(qint64 session_id)
 {
-    if (session_id != current_session_id_ || !is_playing_ || is_seeking_)
+    if (session_id != current_session_id_ || !is_playing_ || seek_target_ms_)
     {
         return;
     }
@@ -468,7 +471,7 @@ void playback_controller::on_buffer_level_low(qint64 session_id)
 
 void playback_controller::on_progress_update(qint64 session_id, qint64 current_ms)
 {
-    if (session_id != current_session_id_ || !is_playing_ || is_paused_ || is_seeking_)
+    if (session_id != current_session_id_ || !is_playing_ || is_paused_ || seek_target_ms_)
     {
         return;
     }
@@ -483,7 +486,7 @@ void playback_controller::on_playback_completed(qint64 session_id)
         LOG_DEBUG("忽略过期会话的播放结束 session {} current {}", session_id, current_session_id_);
         return;
     }
-    if (!is_media_loaded_ || is_seeking_) return;
+    if (!is_media_loaded_ || seek_target_ms_) return;
     if (pending_error_)
     {
         is_playing_ = false;
@@ -503,15 +506,19 @@ void playback_controller::on_playback_completed(qint64 session_id)
 
 void playback_controller::on_decoder_seek_finished(qint64 session_id, qint64 actual_seek_ms)
 {
-    if (session_id != current_session_id_ || !is_media_loaded_ || !is_seeking_)
+    if (session_id != current_session_id_ || !is_media_loaded_ || !seek_target_ms_)
     {
         return;
     }
     if (actual_seek_ms < 0)
     {
         LOG_WARN("跳转失败 session {}", session_id);
-        is_seeking_ = false;
-        pending_seek_ms_ = -1;
+        if (*seek_target_ms_ != dispatched_seek_ms_)
+        {
+            dispatch_seek();
+            return;
+        }
+        seek_target_ms_.reset();
         resume_decoding(session_id);
         if (!is_paused_ && player_ != nullptr)
         {
@@ -524,32 +531,31 @@ void playback_controller::on_decoder_seek_finished(qint64 session_id, qint64 act
     LOG_DEBUG("解码器跳转完成 session {} actual_ms {}", session_id, actual_seek_ms);
     // 跳转后重新解码，先前的错误不再有效。
     pending_error_.reset();
-    emit seek_completed(actual_seek_ms);
+    last_position_ms_ = actual_seek_ms;
     QMetaObject::invokeMethod(player_, "handle_seek", Qt::QueuedConnection,
                               Q_ARG(qint64, session_id), Q_ARG(qint64, actual_seek_ms));
 }
 
 void playback_controller::on_player_seek_handled(qint64 session_id)
 {
-    if (session_id != current_session_id_ || !is_media_loaded_ || !is_seeking_)
+    if (session_id != current_session_id_ || !is_media_loaded_ || !seek_target_ms_)
     {
         return;
     }
-    is_seeking_ = false;
-    if (pending_seek_ms_ >= 0)
+    if (*seek_target_ms_ != dispatched_seek_ms_)
     {
-        const qint64 position_ms = pending_seek_ms_;
-        pending_seek_ms_ = -1;
-        seek(position_ms);
+        dispatch_seek();
         return;
     }
 
+    seek_target_ms_.reset();
     if (!is_paused_)
     {
         QMetaObject::invokeMethod(player_, "resume_feeding", Qt::QueuedConnection, Q_ARG(qint64, session_id));
     }
     resume_decoding(session_id);
-    emit seek_finished(true);
+    emit seek_completed(last_position_ms_);
+    if (session_id == current_session_id_ && !seek_target_ms_) emit seek_finished(true);
 }
 
 void playback_controller::on_metadata_ready(qint64 session_id, const QMap<QString, QString>& metadata)

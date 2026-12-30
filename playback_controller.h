@@ -79,6 +79,7 @@ class playback_controller : public QObject
     void create_player();
     void cleanup_player();
     void resume_decoding(qint64 session_id);
+    void dispatch_seek();
     // source 是出错的组件名，只用于日志。
     void fail_session(const char* source, qint64 session_id, const QString& error_message, const QString& detail);
     void report_pending_error();
@@ -96,8 +97,8 @@ class playback_controller : public QObject
     std::atomic<qint64> session_id_counter_{0};
     qint64 current_session_id_ = 0;
     bool is_paused_ = false;
-    bool is_seeking_ = false;
-    qint64 pending_seek_ms_ = -1;
+    std::optional<qint64> seek_target_ms_;
+    qint64 dispatched_seek_ms_ = 0;
     qint64 playback_start_position_ms_ = 0;
     // 解码中途的错误（说明和细节），等缓冲的声音播完后再报告。
     std::optional<std::pair<QString, QString>> pending_error_;
