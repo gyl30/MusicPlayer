@@ -1192,6 +1192,14 @@ private slots:
         QCOMPARE(model->rowCount(), 4099);
         QVERIFY(!view.currentIndex().parent().isValid());
         emit manager.library_changed();
+        view.set_filter("10.wav");
+        view.focus_first_match();
+        view.set_filter("11.wav");
+        view.song_paths();
+        QVERIFY(!view.currentIndex().isValid());
+        view.set_filter({});
+        QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/test/4100"));
+        emit manager.library_changed();
     }
 
     void library_grouping()

@@ -312,6 +312,7 @@ void music_library_view::set_filter(const QString& keyword)
 {
     const auto filter = keyword.trimmed();
     if (filter_ == filter) return;
+    focus_pending_ = false;
     filter_ = filter;
     if (isVisible()) update_rows([&] { model_->filter(filter_); });
 }
