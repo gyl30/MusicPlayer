@@ -27,7 +27,7 @@ impl SongRow {
             hint: row.tooltip().unwrap_or_default().into(),
             artist: row.artist().into(),
             album: row.album().into(),
-            duration: row.duration.as_str().into(),
+            duration: row.duration().into(),
             header: row.id().is_none(),
             striped: row.striped,
             expanded: row.expanded,

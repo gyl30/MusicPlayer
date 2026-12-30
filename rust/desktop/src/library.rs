@@ -7,7 +7,6 @@ pub struct Row {
     pub list: Option<PlaylistId>,
     song: Option<Arc<Track>>,
     header: String,
-    pub duration: String,
     pub striped: bool,
     pub expanded: bool,
     pub expandable: bool,
@@ -20,13 +19,6 @@ impl Row {
             list,
             song: Some(t.clone()),
             striped: index % 2 == 1,
-            duration: if t.unavailable {
-                "失效".into()
-            } else if t.duration_ms == 0 {
-                "--:--".into()
-            } else {
-                clock(t.duration_ms)
-            },
             ..Default::default()
         }
     }
@@ -56,6 +48,15 @@ impl Row {
 
     pub fn album(&self) -> &str {
         self.song.as_ref().map_or("", |song| &song.album)
+    }
+
+    pub fn duration(&self) -> String {
+        match &self.song {
+            None => String::new(),
+            Some(song) if song.unavailable => "失效".into(),
+            Some(song) if song.duration_ms == 0 => "--:--".into(),
+            Some(song) => clock(song.duration_ms),
+        }
     }
 
     pub fn tooltip(&self) -> Option<String> {
@@ -936,6 +937,25 @@ mod tests {
             tree: Arc::new(tree),
             playlists: Arc::new(lists),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn duration_distinguishes_headers_unavailable_and_unknown_tracks() {
+        assert_eq!(Row::default().duration(), "");
+        for (unavailable, duration_ms, expected) in [
+            (true, 0, "失效"),
+            (true, 62_000, "失效"),
+            (false, 0, "--:--"),
+            (false, 62_000, "1:02"),
+            (false, 3_723_000, "1:02:03"),
+        ] {
+            let track = Arc::new(Track {
+                unavailable,
+                duration_ms,
+                ..Default::default()
+            });
+            assert_eq!(Row::song(0, &track, None).duration(), expected);
         }
     }
 
