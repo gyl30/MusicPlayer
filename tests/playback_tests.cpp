@@ -1,3 +1,4 @@
+#include "playlist_catalog.h"
 #include <QtTest>
 #include <QtEndian>
 #include <QProcess>
@@ -1312,6 +1313,34 @@ private slots:
     }
 
     // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
+    void library_bulk_import()
+    {
+        playlist_window window;
+        window.show();
+        auto* manager = window.findChild<playlist_manager*>();
+        const auto target = manager->get_all_playlists().first().id;
+        QSqlQuery query;
+        QVERIFY(query.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<320) "
+                           "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                           "SELECT i,'/test/'||i,i||'.wav','曲目 '||i,'歌手','专辑',1000 FROM ids"));
+        window.findChild<QPushButton*>("libraryTabButton")->click();
+        auto* view = window.findChild<music_library_view*>("musicLibraryView");
+        view->set_grouping(music_library_view::grouping::none);
+        const auto paths = view->song_paths();
+        QCOMPARE(paths.size(), 320);
+        view->selectAll();
+        QSignalSpy completed(manager, &playlist_manager::add_songs_finished);
+        view->add_selected_to_playlist(target);
+        QVERIFY(completed.isEmpty());
+        window.findChild<QPushButton*>("playlistTabButton")->click();
+        QTRY_COMPARE(completed.size(), 1);
+        QVERIFY(completed.first().at(1).toBool());
+        QCOMPARE(completed.first().at(2).toLongLong(), paths.size());
+        QStringList saved;
+        for (const auto& song : manager->get_playlist_by_id(target).songs) saved.append(song.file_path);
+        QCOMPARE(saved, paths);
+    }
+
     void library_transaction_changes()
     {
         playlist_manager manager;
@@ -3995,6 +4024,7 @@ private slots:
         auto* manager = window.findChild<playlist_manager*>();
         const qint64 id = manager->get_all_playlists().first().id;
         click_add_button(window, {"添加文件夹"}, root.absolutePath());
+        QTRY_COMPARE(manager->get_playlist_by_id(id).songs.size(), 3);
         QStringList added;
         for (const auto& song : manager->get_playlist_by_id(id).songs) added.append(song.file_path);
         // 递归包含子文件夹，按自然顺序排列，忽略非音频文件。
@@ -4005,9 +4035,7 @@ private slots:
         QVERIFY(QFile::copy(tone_, library_only + "/sub/c.wav"));
         window.findChild<QPushButton*>("libraryTabButton")->click();
         click_add_button(window, {"添加文件夹"}, library_only);
-        bool imported = false;
-        for (const auto& entry : manager->get_library_songs()) imported = imported || entry.song.file_path == library_only + "/sub/c.wav";
-        QVERIFY(imported);
+        QTRY_VERIFY(playlist_catalog::song_id(library_only + "/sub/c.wav").has_value());
         QCOMPARE(manager->get_playlist_by_id(id).songs.size(), 3);
     }
 

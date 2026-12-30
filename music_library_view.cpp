@@ -14,6 +14,7 @@
 #include <algorithm>
 
 #include "confirm_dialog.h"
+#include "music_import.h"
 #include "list_empty_hint.h"
 #include "music_library_view.h"
 #include "filtered_selection_model.h"
@@ -417,31 +418,7 @@ void music_library_view::show_context_menu(const QPoint& position)
 
 void music_library_view::add_selected_to_playlist(qint64 playlist_id)
 {
-    const QStringList paths = selected_paths();
-    if (paths.isEmpty())
-    {
-        return;
-    }
-    const auto existing = playlist_catalog::members(playlist_id, paths);
-    if (!existing)
-    {
-        QMessageBox::warning(this, "读取失败", "歌单读取失败，没有进行任何修改，请稍后重试。");
-        return;
-    }
-    QStringList to_add;
-    for (const QString& path : paths)
-    {
-        if (!existing->contains(path)) to_add.append(path);
-    }
-    if (to_add.isEmpty())
-    {
-        QMessageBox::information(this, "已在歌单中", "所选歌曲都已在该歌单中。");
-        return;
-    }
-    if (!manager_->add_songs_to_playlist(playlist_id, to_add))
-    {
-        warn_save_failed(this, "歌单修改未能保存");
-    }
+    music_import::from_library(this, manager_, playlist_id, selected_paths());
 }
 
 void music_library_view::on_delete_action()

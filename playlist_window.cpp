@@ -1,6 +1,5 @@
 #include <QApplication>
 #include <QCloseEvent>
-#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QScreen>
@@ -9,7 +8,6 @@
 #include <QMenu>
 #include <QAction>
 #include <QFont>
-#include <QCollator>
 #include <QShortcut>
 #include <QKeySequence>
 #include <QTimer>
@@ -30,7 +28,6 @@
 #include <QFileInfo>
 #include <QDropEvent>
 #include <QMimeData>
-#include <QDirIterator>
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -45,7 +42,7 @@
 #include "playlist_model.h"
 #include "playlist_catalog.h"
 #include "playlist_manager.h"
-#include "folder_sync.h"
+#include "music_import.h"
 #include <QToolTip>
 #include "playback_controller.h"
 #include "playback_library.h"
@@ -193,22 +190,6 @@ constexpr qint64 kSeekStepMs = 5000;
 constexpr int kLyricsPanelWidth = 360;
 // 再矮时播放区会被压缩，歌名和进度条重叠。
 constexpr QSize kMinWindowSize{340, 400};
-
-// 文件夹及其子文件夹中的音频文件，按路径自然顺序排列。
-static QStringList audio_files_in_folder(const QString& folder)
-{
-    QStringList files;
-    QDirIterator it(folder, kAudioFilePatterns, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext())
-    {
-        files.append(it.next());
-    }
-    QCollator collator;
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::sort(files.begin(), files.end(), collator);
-    return files;
-}
 
 static void warn_read_failed(QWidget* parent)
 {
@@ -536,6 +517,8 @@ void playlist_window::setup_ui()
     connect(library_tab, &QPushButton::toggled, this, [this](bool checked)
     {
         list_stack_->setCurrentWidget(checked ? static_cast<QWidget*>(library_view_) : song_tree_widget_);
+        focus_after_search_ = false;
+        if (!checked) apply_song_filter();
     });
     connect(library_view_, &music_library_view::play_requested, this, &playlist_window::play_library_song);
     connect(library_view_, &music_library_view::review_changed, playback_library_, &playback_library::set_review);
@@ -780,7 +763,11 @@ void playlist_window::setup_connections()
         on_tree_item_double_clicked(playlist_model::entry(index), index.column());
     });
 
-    connect(search_edit_, &QLineEdit::textChanged, this, &playlist_window::apply_song_filter);
+    connect(search_edit_, &QLineEdit::textChanged, this, [this]
+    {
+        focus_after_search_ = false;
+        apply_song_filter();
+    });
     connect(search_edit_, &QLineEdit::textChanged, library_view_, &music_library_view::set_filter);
     connect(new QShortcut(QKeySequence::Find, this), &QShortcut::activated, this, &playlist_window::open_search);
     connect(new QShortcut(Qt::Key_Escape, search_edit_, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &playlist_window::close_search);
@@ -1353,6 +1340,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
 
 void playlist_window::apply_song_filter()
 {
+    if (library_page_active()) return;
     const auto keyword = search_edit_->text().trimmed();
     filter_pending_ = !keyword.isEmpty() && !song_tree_widget_->playlists()->prepare_filter(search_ready_);
     if (filter_pending_) return;
@@ -1593,7 +1581,8 @@ void playlist_window::show_add_menu(QPushButton* add_button)
     const int target_index = choice.value(1).toInt();
     if (target_index < 0)
     {
-        import_to_library(source);
+        if (source == import_source::files) music_import::choose_files(this, playlist_manager_);
+        else music_import::choose_folder(this, playlist_manager_);
         return;
     }
     context_menu_item_ = song_tree_widget_->topLevelItem(target_index);
@@ -1619,9 +1608,7 @@ void playlist_window::on_add_songs_action()
     }
     const qint64 playlist_id = context_menu_item_->data(0, Qt::UserRole).toLongLong();
 
-    const QStringList files =
-        QFileDialog::getOpenFileNames(this, "选择要添加的音乐文件", "", QString("音频文件 (%1)").arg(kAudioFilePatterns.join(' ')));
-    add_files_to_playlist(playlist_id, files);
+    music_import::choose_files(this, playlist_manager_, playlist_id);
 }
 
 bool playlist_window::library_page_active() const { return list_stack_->currentWidget() == library_view_; }
@@ -1633,34 +1620,7 @@ void playlist_window::on_add_folder_action()
         return;
     }
     const qint64 playlist_id = context_menu_item_->data(0, Qt::UserRole).toLongLong();
-    add_files_to_playlist(playlist_id, choose_folder_audio_files());
-}
-
-QStringList playlist_window::choose_folder_audio_files()
-{
-    const QString folder = QFileDialog::getExistingDirectory(this, "选择要添加的文件夹");
-    if (folder.isEmpty())
-    {
-        return {};
-    }
-    playlist_manager_->watch_folder(folder);
-    const QStringList files = audio_files_in_folder(folder);
-    if (files.isEmpty())
-    {
-        QMessageBox::information(this, "没有可添加的音乐", "所选文件夹中没有支持的音频文件。");
-    }
-    return files;
-}
-
-void playlist_window::import_to_library(import_source source)
-{
-    const QStringList files = source == import_source::files
-        ? QFileDialog::getOpenFileNames(this, "选择要导入音乐库的文件", "", QString("音频文件 (%1)").arg(kAudioFilePatterns.join(' ')))
-        : choose_folder_audio_files();
-    if (!files.isEmpty() && !playlist_manager_->add_songs_to_library(files))
-    {
-        warn_save_failed(this, "音乐库修改未能保存");
-    }
+    music_import::choose_folder(this, playlist_manager_, playlist_id);
 }
 
 void playlist_window::play_library_song(const QString& file_path)
@@ -1672,49 +1632,6 @@ void playlist_window::play_library_song(const QString& file_path)
     else playback_library_->cancel();
     play_current();
     select_playing_item();
-}
-
-void playlist_window::add_files_to_playlist(qint64 playlist_id, const QStringList& files)
-{
-    if (!files.isEmpty())
-    {
-        auto known_paths = playlist_catalog::members(playlist_id, files);
-        if (!known_paths)
-        {
-            warn_read_failed(this);
-            return;
-        }
-        QStringList files_to_add;
-        int duplicate_count = 0;
-        for (const QString& file : files)
-        {
-            if (known_paths->contains(file))
-            {
-                duplicate_count++;
-                continue;
-            }
-
-            known_paths->insert(file, 0);
-            files_to_add.append(file);
-        }
-
-        if (files_to_add.isEmpty())
-        {
-            QMessageBox::information(this, "重复歌曲", "选择的歌曲已存在于当前歌单。");
-            return;
-        }
-
-        if (!playlist_manager_->add_songs_to_playlist(playlist_id, files_to_add))
-        {
-            warn_save_failed(this, "歌单修改未能保存");
-            return;
-        }
-
-        if (duplicate_count > 0)
-        {
-            QMessageBox::information(this, "已跳过重复歌曲", QString("已添加 %1 首歌曲，跳过 %2 首已存在的歌曲。").arg(files_to_add.count()).arg(duplicate_count));
-        }
-    }
 }
 
 playlist_window::song_selection playlist_window::selected_songs() const
@@ -1824,30 +1741,7 @@ void playlist_window::handle_file_drop(const QList<QUrl>& urls, const QPoint& po
     }
     const qint64 playlist_id = (target->parent() != nullptr ? target->parent() : target)->data(0, Qt::UserRole).toLongLong();
 
-    QStringList files;
-    for (const QUrl& url : urls)
-    {
-        const QFileInfo info(url.toLocalFile());
-        if (info.isDir())
-        {
-            playlist_manager_->watch_folder(info.absoluteFilePath());
-            files.append(audio_files_in_folder(info.absoluteFilePath()));
-        }
-        else if (info.isFile() && QDir::match(kAudioFilePatterns, info.fileName()))
-        {
-            files.append(info.absoluteFilePath());
-        }
-    }
-    // 拖放结束后再弹出提示，避免阻塞拖动来源程序。
-    QTimer::singleShot(0, this, [this, playlist_id, files]
-    {
-        if (files.isEmpty())
-        {
-            QMessageBox::information(this, "没有可添加的音乐", "拖入的文件或文件夹中没有支持的音频文件。");
-            return;
-        }
-        add_files_to_playlist(playlist_id, files);
-    });
+    music_import::drop(this, playlist_manager_, playlist_id, urls);
 }
 
 void playlist_window::on_cleanup_invalid_action()

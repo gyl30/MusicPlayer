@@ -125,16 +125,13 @@ class playlist_window : public QMainWindow
     // 编辑歌单名称，playlist_id 为 -1 时新建歌单；text 为空时使用原来的名称。
     void edit_playlist_name(qint64 playlist_id, const QString& text = {});
     void save_playlist_name(qint64 playlist_id, const QString& name);
-    void add_files_to_playlist(qint64 playlist_id, const QStringList& files);
     enum class import_source
     {
         files,
         folder
     };
     void show_add_menu(QPushButton* add_button);
-    void import_to_library(import_source source);
     // 让用户选择文件夹并返回其中（含子文件夹）的音频文件；取消或没有音频文件时为空。
-    QStringList choose_folder_audio_files();
     void play_library_song(const QString& file_path);
     void open_search();
     void close_search();
