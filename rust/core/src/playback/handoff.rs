@@ -413,8 +413,11 @@ mod tests {
             .unwrap();
         assert_eq!(sound.next(), Some(0.25));
         control.lock().unwrap().position = Position::Seek(100);
-        let remaining = sound.skip(159).collect::<Vec<_>>();
-        assert_eq!(remaining, vec![-0.5; 3200]);
+        let remaining = sound.collect::<Vec<_>>();
+        let stale = remaining.iter().take_while(|&&s| s == 0.25).count();
+        assert!(stale < 16 * 2);
+        assert_eq!((stale + 1) % 2, 0);
+        assert_eq!(&remaining[stale..], &[-0.5; 3200]);
     }
 
     #[test]
@@ -470,8 +473,11 @@ mod tests {
             .unwrap();
         assert!(sound.next().unwrap() > 0.);
         control.lock().unwrap().position = Position::Seek(100);
-        let remaining = sound.skip(439).collect::<Vec<_>>();
-        assert_eq!(remaining.len(), 8820);
+        let samples = sound.collect::<Vec<_>>();
+        let stale = samples.len() - 8820;
+        assert!(stale < 44 * 2);
+        assert_eq!((stale + 1) % 2, 0);
+        let remaining = &samples[stale..];
         assert!(
             remaining
                 .as_chunks::<2>()

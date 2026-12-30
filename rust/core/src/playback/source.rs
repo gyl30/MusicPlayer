@@ -94,8 +94,8 @@ pub(super) struct Format {
 }
 
 // Rodio 向下取整到采样数。保留半个采样的舍入余量，确保 44.1 kHz 等频率下的更新落在帧边界。
-fn control_period(rate: SampleRate, channels: ChannelCount) -> Duration {
-    let frames = (rate.get() / 200).max(1) as f64;
+fn control_period(rate: SampleRate, channels: ChannelCount, hz: u32) -> Duration {
+    let frames = (rate.get() / hz).max(1) as f64;
     Duration::from_secs_f64((frames + 0.5 / f64::from(channels.get())) / f64::from(rate.get()))
 }
 
@@ -122,7 +122,7 @@ impl Format {
             source.try_seek(Duration::from_millis(position))?;
         }
         let clock = control.clone();
-        let period = control_period(source.sample_rate(), source.channels());
+        let period = control_period(source.sample_rate(), source.channels(), 1000);
         // 设备断开后可能再无音频回调，控制线程不能同步等待 Player::try_seek。
         let controlled = source.periodic_access(period, move |track| {
             let Ok(mut state) = clock.try_lock() else {
@@ -150,7 +150,7 @@ impl Format {
         let converted = UniformSourceIterator::new(controlled, self.channels, self.rate);
         let gain = control.lock().unwrap().gain;
         Ok(Box::new(converted.amplify(gain).periodic_access(
-            control_period(self.rate, self.channels),
+            control_period(self.rate, self.channels, 200),
             move |source| {
                 if let Ok(state) = control.try_lock() {
                     source.set_factor(state.gain);
