@@ -1279,6 +1279,36 @@ private slots:
     }
 
     // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
+    void large_library_order()
+    {
+        const QLocale original;
+        DEFER(QLocale::setDefault(original));
+        const QStringList titles{"a", "A", "第 10 首", "第 2 首", "听歌", "É", "é", "R&amp;B", "R&B", "🎵", ""};
+        QList<Song> songs;
+        QList<LibrarySong> library;
+        for (int i = 0; i < 4096; ++i)
+        {
+            const int n = i * 7919 % 4096;
+            songs.append({QString("/order/%1").arg(i), QString("Song %1.wav").arg(n % 9), 1000,
+                          titles.at(n % titles.size()), QString("歌手 %1").arg(n % 7), "专辑"});
+            library.append({songs.last(), {}, i + 1});
+        }
+        for (const auto& locale : {QLocale::c(), QLocale(QLocale::Chinese, QLocale::China)})
+        {
+            QLocale::setDefault(locale);
+            QStringList expected;
+            for (auto pos : sorted_song_order(songs)) expected.append(songs.at(pos).file_path);
+            music_library_model model(nullptr);
+            model.load(library, library_grouping::none, false);
+            QCOMPARE(model.paths(), expected);
+            model.regroup(library_grouping::album);
+            QCOMPARE(model.paths(), expected);
+            model.filter("R&B");
+            QVERIFY(model.rowCount() > 0);
+            QCOMPARE(model.rowCount(model.index(0, 0)), 2 * (4096 / titles.size()));
+        }
+    }
+
     void library_title_order()
     {
         const QStringList paths = tagged_songs({{"order-1.mp3", "Song 10", "甲"}, {"order-2.mp3", "song 2", "Zed"}, {"order-3.mp3", "Song 2", "Beta"},

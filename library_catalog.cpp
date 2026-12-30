@@ -10,7 +10,7 @@
 #include <QSqlQuery>
 #include <QUuid>
 #include <algorithm>
-
+#include <vector>
 
 library_catalog::library_catalog(library_grouping mode, std::shared_ptr<const track_search> index)
     : mode(mode), index(std::move(index)) {}
@@ -113,10 +113,36 @@ void library_catalog::organize()
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     sort_groups(collator);
+    for (auto& bucket : groups) sort_members(bucket.members, collator);
+}
+
+void library_catalog::sort_members(QList<int>& members, const QCollator& collator) const
+{
     const auto before = [&](int a, int b) { return less(a, b, collator); };
-    for (auto& bucket : groups)
-        if (!std::is_sorted(bucket.members.cbegin(), bucket.members.cend(), before))
-            std::sort(bucket.members.begin(), bucket.members.end(), before);
+    const auto sorted = [&] { return std::is_sorted(members.cbegin(), members.cend(), before); };
+    if (sorted()) return;
+
+    // Qt 6.2 的 C 区域排序键忽略了不区分大小写的设置。
+    if (members.size() >= 1024 && collator.locale().language() != QLocale::C)
+    {
+        struct keyed_row
+        {
+            int pos;
+            QCollatorSortKey title;
+        };
+        std::vector<keyed_row> keys;
+        keys.reserve(members.size());
+        for (int pos : std::as_const(members))
+            keys.push_back({pos, collator.sortKey(rows.at(pos).key.title)});
+        std::sort(keys.begin(), keys.end(), [&](const keyed_row& a, const keyed_row& b)
+        {
+            if (const int result = a.title.compare(b.title)) return result < 0;
+            return before(a.pos, b.pos);
+        });
+        std::transform(keys.cbegin(), keys.cend(), members.begin(), [](const keyed_row& item) { return item.pos; });
+        if (sorted()) return;
+    }
+    std::stable_sort(members.begin(), members.end(), before);
 }
 
 bool library_catalog::less(int left, int right, const QCollator& collator) const

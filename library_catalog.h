@@ -52,6 +52,7 @@ struct library_catalog
 
    private:
     void sort_groups(const QCollator& collator);
+    void sort_members(QList<int>& members, const QCollator& collator) const;
     bool less(int left, int right, const QCollator& collator) const;
     QHash<qint64, int> seconds_;
     mutable QStringList paths_;
