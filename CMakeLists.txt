@@ -109,7 +109,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Multimedia Svg Sql Core5Compat Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Svg Sql Core5Compat Concurrent)
 find_package(SDL2 REQUIRED)
 find_package(Boost REQUIRED)
 
@@ -206,7 +206,7 @@ target_compile_options(musicplayer_core PUBLIC
 target_include_directories(musicplayer_core SYSTEM PUBLIC "${spdlog_SOURCE_DIR}/include" ${SDL2_INCLUDE_DIRS})
 target_link_options(musicplayer_core INTERFACE ${SANITIZER_LINK_FLAGS})
 target_link_libraries(musicplayer_core PUBLIC
-    Qt6::Widgets Qt6::Multimedia Qt6::Svg Qt6::Sql Qt6::Core5Compat Qt6::Concurrent
+    Qt6::Widgets Qt6::Svg Qt6::Sql Qt6::Core5Compat Qt6::Concurrent
     SDL2::SDL2 Boost::boost FFmpeg
 )
 

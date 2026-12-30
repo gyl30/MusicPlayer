@@ -48,21 +48,6 @@ static int output_channel_count(int channels)
     }
 }
 
-static AVSampleFormat get_av_sample_format(QAudioFormat::SampleFormat format)
-{
-    switch (format)
-    {
-        case QAudioFormat::Int16:
-            return AV_SAMPLE_FMT_S16;
-        case QAudioFormat::Int32:
-            return AV_SAMPLE_FMT_S32;
-        case QAudioFormat::Float:
-            return AV_SAMPLE_FMT_FLT;
-        default:
-            return AV_SAMPLE_FMT_S16;
-    }
-}
-
 // 同目录同名的 .lrc 或 .LRC 文件内容，不存在时为空。
 static QString read_external_lyrics(const QString& audio_path, QList<QFileInfo>* sidecars)
 {
@@ -230,7 +215,8 @@ void audio_decoder::decoding_loop()
     }
 
     // MP3 去掉编码延迟后，首帧可能只剩约 1 毫秒。
-    const auto preload_bytes = static_cast<size_t>(target_format_.bytesForDuration(kPreloadMs * 1000));
+    const auto preload_frames = static_cast<quint64>(target_format_.sample_rate) * kPreloadMs / 1000;
+    const auto preload_bytes = preload_frames * target_format_.bytes_per_frame();
     bool has_output = false;
     int decode_error = 0;
     int read_error = 0;
@@ -484,18 +470,15 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avcodec_open2", ffmpeg_error_string(ret));
     }
 
-    target_format_.setSampleRate(std::max(codec_ctx_->sample_rate, kMinOutputSampleRate));
-    target_format_.setChannelCount(output_channel_count(codec_ctx_->ch_layout.nb_channels));
-    target_format_.setSampleFormat(QAudioFormat::Int16);
-    target_ffmpeg_fmt_ = get_av_sample_format(target_format_.sampleFormat());
+    target_format_ = {std::max(codec_ctx_->sample_rate, kMinOutputSampleRate), output_channel_count(codec_ctx_->ch_layout.nb_channels)};
 
     AVChannelLayout target_ch_layout;
-    av_channel_layout_default(&target_ch_layout, target_format_.channelCount());
+    av_channel_layout_default(&target_ch_layout, target_format_.channels);
 
     ret = swr_alloc_set_opts2(&swr_ctx_,
                               &target_ch_layout,
-                              target_ffmpeg_fmt_,
-                              target_format_.sampleRate(),
+                              AV_SAMPLE_FMT_S16,
+                              target_format_.sample_rate,
                               &codec_ctx_->ch_layout,
                               codec_ctx_->sample_fmt,
                               codec_ctx_->sample_rate,
@@ -543,7 +526,7 @@ int audio_decoder::process_frame(AVFrame* frame)
     // MP3 解码器在参数变化后的第一帧上仍标注旧采样率，上下文中的值才是这一帧的。
     frame->sample_rate = codec_ctx_->sample_rate;
 
-    if (frame->sample_rate < target_format_.sampleRate() / kMaxUpsampleRatio)
+    if (frame->sample_rate < target_format_.sample_rate / kMaxUpsampleRatio)
     {
         LOG_WARN("跳过采样率异常的音频帧 session {} sample_rate {}", session_id_, frame->sample_rate);
         return AVERROR_INVALIDDATA;
@@ -596,9 +579,9 @@ int audio_decoder::process_frame(AVFrame* frame)
 int audio_decoder::convert_frame(const AVFrame* frame)
 {
     av_frame_unref(converted_frame_);
-    converted_frame_->format = target_ffmpeg_fmt_;
-    converted_frame_->sample_rate = target_format_.sampleRate();
-    av_channel_layout_default(&converted_frame_->ch_layout, target_format_.channelCount());
+    converted_frame_->format = AV_SAMPLE_FMT_S16;
+    converted_frame_->sample_rate = target_format_.sample_rate;
+    av_channel_layout_default(&converted_frame_->ch_layout, target_format_.channels);
     return swr_convert_frame(swr_ctx_, converted_frame_, frame);
 }
 
@@ -618,7 +601,7 @@ void audio_decoder::flush_resampler()
 void audio_decoder::emit_converted(qint64 timestamp_ms)
 {
     const int converted_samples = converted_frame_->nb_samples;
-    const int bytes_per_frame = av_get_bytes_per_sample(target_ffmpeg_fmt_) * target_format_.channelCount();
+    const int bytes_per_frame = target_format_.bytes_per_frame();
     if (converted_samples <= 0 || bytes_per_frame <= 0)
     {
         return;
@@ -631,7 +614,7 @@ void audio_decoder::emit_converted(qint64 timestamp_ms)
 
     if (seek_target_exact_ms_ >= 0)
     {
-        const qint64 frame_duration_ms = (static_cast<qint64>(converted_samples) * 1000) / target_format_.sampleRate();
+        const qint64 frame_duration_ms = (static_cast<qint64>(converted_samples) * 1000) / target_format_.sample_rate;
         const qint64 packet_end_ms = timestamp_ms + frame_duration_ms;
         if (packet_end_ms <= seek_target_exact_ms_)
         {
@@ -640,7 +623,7 @@ void audio_decoder::emit_converted(qint64 timestamp_ms)
 
         if (timestamp_ms < seek_target_exact_ms_)
         {
-            qint64 samples_to_skip = ((seek_target_exact_ms_ - timestamp_ms) * target_format_.sampleRate()) / 1000;
+            qint64 samples_to_skip = ((seek_target_exact_ms_ - timestamp_ms) * target_format_.sample_rate) / 1000;
             samples_to_skip = qBound<qint64>(0, samples_to_skip, static_cast<qint64>(converted_samples));
             const qint64 bytes_to_skip = samples_to_skip * bytes_per_frame;
             if (bytes_to_skip >= packet_size)

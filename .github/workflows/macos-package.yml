@@ -31,7 +31,7 @@ jobs:
         with:
           version: 6.9.3
           arch: clang_64
-          modules: qtmultimedia qt5compat
+          modules: qt5compat
       - name: 安装 SDL2、Boost 和 FFmpeg（arm64）
         if: matrix.arch == 'arm64'
         run: brew install sdl2 boost ffmpeg pkg-config

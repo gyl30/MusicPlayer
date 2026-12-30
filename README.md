@@ -69,7 +69,7 @@ Slint 沿用原有 Rust 曲库、歌单和自己的会话设置，Qt 版数据�
 公开分发前须明确授权，并核对所用 FFmpeg 构建及其他依赖的许可。
 见 [第三方组件说明](packaging/THIRD_PARTY_NOTICES.md)。
 
-需要 CMake 3.21+、C++17、Qt6 Widgets/Multimedia/Svg/Sql/Core5Compat/Concurrent（Linux 还需 Qt6 DBus）、SDL2、Boost，
+需要 CMake 3.21+、C++17、Qt6 Widgets/Svg/Sql/Core5Compat/Concurrent（Linux 还需 Qt6 DBus）、SDL2、Boost，
 以及 FFmpeg 5.1 或更新版本。使用与目标编译器、架构一致的依赖。
 CMake 首次配置会下载并校验 spdlog 1.15.3 源码，只使用头文件。离线构建时可加
 `-DFETCHCONTENT_SOURCE_DIR_SPDLOG=/绝对路径/spdlog-1.15.3` 指向已解压的同版本源码。
@@ -79,7 +79,7 @@ Debian 12 的系统依赖：
 
 ```sh
 sudo apt-get install build-essential cmake pkg-config qt6-base-dev \
-  qt6-multimedia-dev qt6-svg-dev qt6-5compat-dev libsdl2-dev libboost-dev \
+  qt6-svg-dev qt6-5compat-dev libsdl2-dev libboost-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
   libqt6sql6-sqlite ffmpeg dpkg-dev file
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON

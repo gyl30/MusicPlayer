@@ -258,20 +258,20 @@ private:
 
     struct decode_result
     {
-        QAudioFormat format;
+        pcm_format format;
         qint64 duration_ms = 0;
         std::vector<qint16> samples;
         QStringList errors;
         int finished = 0;
 
-        double seconds() const { return static_cast<double>(samples.size()) / format.channelCount() / format.sampleRate(); }
+        double seconds() const { return static_cast<double>(samples.size()) / format.channels / format.sample_rate; }
 
         // 第一声道在 [from, to) 秒内的过零频率，用来判断音高即播放速度。
         double frequency(double from, double to) const
         {
-            const auto channels = static_cast<size_t>(format.channelCount());
-            const auto begin = static_cast<size_t>(from * format.sampleRate());
-            const auto end = std::min(static_cast<size_t>(to * format.sampleRate()), samples.size() / channels);
+            const auto channels = static_cast<size_t>(format.channels);
+            const auto begin = static_cast<size_t>(from * format.sample_rate);
+            const auto end = std::min(static_cast<size_t>(to * format.sample_rate), samples.size() / channels);
             int crossings = 0;
             for (size_t i = begin + 1; i < end; ++i)
             {
@@ -286,7 +286,7 @@ private:
     {
         std::atomic<bool> done{false};
         audio_decoder decoder;
-        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const QAudioFormat& format)
+        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const pcm_format& format)
         {
             result.duration_ms = duration_ms;
             result.format = format;
@@ -5309,8 +5309,8 @@ private slots:
             QCOMPARE(result->errors, QStringList());
             QCOMPARE(result->finished, 1);
             QCOMPARE(result->duration_ms, 12000);
-            QCOMPARE(result->format.sampleRate(), 48000);
-            QCOMPARE(result->format.channelCount(), 1);
+            QCOMPARE(result->format.sample_rate, 48000);
+            QCOMPARE(result->format.channels, 1);
         }
         QCOMPARE(first.samples.size(), size_t{12 * 48000});
         QVERIFY(first.samples == replay.samples);
@@ -5502,7 +5502,7 @@ private slots:
             decode_all(file, result);
             QCOMPARE(result.errors, QStringList());
             // SDL 不支持 3、5 声道，下混为立体声；其余保持原样。
-            QCOMPARE(result.format.channelCount(), channels == 3 || channels == 5 ? 2 : channels);
+            QCOMPARE(result.format.channels, channels == 3 || channels == 5 ? 2 : channels);
             QVERIFY2(std::abs(result.seconds() - 0.5) < 0.01, qPrintable(QString::number(result.seconds())));
             const double pitch = result.frequency(0.1, 0.4);
             QVERIFY2(std::abs(pitch - 440) < 10, qPrintable(QString::number(pitch)));
@@ -5749,7 +5749,7 @@ private slots:
         qint64 duration = -1;
         QList<qint64> times;
         audio_decoder decoder;
-        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const QAudioFormat&)
+        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const pcm_format&)
         {
             duration = duration_ms;
             decoder.resume_decoding();
@@ -5813,9 +5813,7 @@ private slots:
         sinks.push_back(sink);
         DEFER(sinks.pop_back());
         audio_player player;
-        QAudioFormat format;
-        format.setSampleRate(44100);
-        format.setChannelCount(1);
+        const pcm_format format{44100, 1};
         player.start_playback(1, format);
         // 起播时队列本来就是空的，不算欠载。
         QTest::qWait(300);
@@ -5949,10 +5947,7 @@ private slots:
     void pause_at_end()
     {
         audio_player player;
-        QAudioFormat format;
-        format.setSampleRate(48000);
-        format.setChannelCount(1);
-        format.setSampleFormat(QAudioFormat::Int16);
+        const pcm_format format{48000, 1};
         QSignalSpy finished(&player, &audio_player::playback_finished);
         QSignalSpy ready(&player, &audio_player::playback_ready);
         player.start_playback(1, format);
@@ -6021,10 +6016,7 @@ private slots:
     void callback_ownership()
     {
         audio_player player;
-        QAudioFormat format;
-        format.setSampleRate(48000);
-        format.setChannelCount(1);
-        format.setSampleFormat(QAudioFormat::Int16);
+        const pcm_format format{48000, 1};
         const Qt::HANDLE owner = QThread::currentThreadId();
         std::atomic<Qt::HANDLE> release_thread{nullptr};
         player.start_playback(1, format);
@@ -6306,22 +6298,18 @@ private slots:
         audio_player player;
         player.set_volume(100);
         QSignalSpy finished(&player, &audio_player::playback_finished);
-        QAudioFormat format;
-        format.setSampleFormat(QAudioFormat::Int16);
-        format.setChannelCount(1);
+        pcm_format format{44100, 1};
         const auto path = [&](int i) { return temp_.filePath(QString("device-%1.raw").arg(i)); };
         const auto samples = [](int i) { return QByteArray(1026, static_cast<char>(i)); };
         player.request_stop(1);
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(path(0)));
-        format.setSampleRate(44100);
         player.start_prepared(1, format, std::make_shared<audio_packet>());
         QVERIFY(!QFile::exists(path(0)));
         for (int i = 1; i <= 4; ++i)
         {
             qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(path(i)));
-            format.setSampleRate(i < 3 ? 44100 : 48000);
-            if (i == 4) format.setChannelCount(2);
-            const auto data = samples(i).repeated(format.channelCount());
+            format = {i < 3 ? 44100 : 48000, i == 4 ? 2 : 1};
+            const auto data = samples(i).repeated(format.channels);
             auto packet = std::make_shared<audio_packet>();
             packet->data.assign(data.begin(), data.end());
             player.start_prepared(i + 1, format, packet);
@@ -6351,10 +6339,7 @@ private slots:
         const auto restore_audio = use_disk_audio();
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(output));
 
-        QAudioFormat format;
-        format.setSampleRate(48000);
-        format.setChannelCount(1);
-        format.setSampleFormat(QAudioFormat::Int16);
+        const pcm_format format{48000, 1};
         // 满幅锯齿波，包含 S16 的两个极值。
         QByteArray source(4800 * 2, Qt::Uninitialized);
         for (int i = 0; i < 4800; ++i)

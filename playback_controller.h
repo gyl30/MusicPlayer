@@ -2,7 +2,6 @@
 #define PLAYBACK_CONTROLLER_H
 
 #include <QObject>
-#include <QAudioFormat>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -59,7 +58,7 @@ class playback_controller : public QObject
     void playback_paused(bool is_paused);
 
    private slots:
-    void on_duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
+    void on_duration_ready(qint64 session_id, qint64 duration_ms, const pcm_format& format);
     void on_decoder_seek_finished(qint64 session_id, qint64 actual_seek_ms);
     void on_player_ready(qint64 session_id);
     void on_player_seek_handled(qint64 session_id);

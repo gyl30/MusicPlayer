@@ -6,7 +6,6 @@
 #include <QObject>
 #include <QTimer>
 #include <QElapsedTimer>
-#include <QAudioFormat>
 #include <SDL_audio.h>
 #include <boost/lockfree/spsc_queue.hpp>
 
@@ -21,9 +20,9 @@ class audio_player : public QObject
     ~audio_player() override;
     void set_background(bool value);
     bool driver_changed() const { return driver_ != qgetenv("SDL_AUDIODRIVER"); }
-    void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
+    void start_prepared(qint64 session_id, const pcm_format& format, const std::shared_ptr<audio_packet>& first);
 
-    void set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization);
+    void set_continuation(qint64 session, const pcm_format& format, const std::shared_ptr<audio_packet>& first, float normalization);
 
     // 取消可能正在等待空位的入队，允许控制线程随后等待解码线程退出。
     void request_stop(qint64 session) { retired_through_.store(session); }
@@ -39,7 +38,7 @@ class audio_player : public QObject
     void buffer_level_high(qint64 session_id);
 
    public slots:
-    void start_playback(qint64 session_id, const QAudioFormat& format);
+    void start_playback(qint64 session_id, const pcm_format& format);
     void retire_stream();
     void stop_playback();
     void enqueue_packet(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
@@ -51,8 +50,8 @@ class audio_player : public QObject
 
    private:
     bool is_playing() const { return session_id_ > retired_through_.load(); }
-    bool compatible(const QAudioFormat& format) const;
-    bool open_device(const QAudioFormat& format);
+    bool compatible(const pcm_format& format) const;
+    bool open_device(const pcm_format& format);
     void fill_audio_buffer(Uint8* stream, int len);
     static void audio_callback(void* userdata, Uint8* stream, int len);
     void clear_queue();
@@ -84,7 +83,7 @@ class audio_player : public QObject
     std::atomic<qint64> bytes_processed_by_device_{0};
 
     QTimer* release_timer_ = nullptr;
-    QAudioFormat device_format_;
+    pcm_format device_format_;
     bool background_ = false;
     qint64 last_notified_ms_ = -1;
     QTimer* progress_timer_ = nullptr;

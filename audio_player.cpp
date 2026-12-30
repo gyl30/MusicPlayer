@@ -134,17 +134,17 @@ void audio_player::on_playback_completed_internal()
     emit playback_finished(session_id_);
 }
 
-void audio_player::start_playback(qint64 session_id, const QAudioFormat& format)
+void audio_player::start_playback(qint64 session_id, const pcm_format& format)
 {
     start_prepared(session_id, format, {});
 }
 
-bool audio_player::open_device(const QAudioFormat& format)
+bool audio_player::open_device(const pcm_format& format)
 {
     SDL_AudioSpec desired_spec;
     SDL_zero(desired_spec);
-    desired_spec.freq = format.sampleRate();
-    desired_spec.channels = static_cast<uint8_t>(format.channelCount());
+    desired_spec.freq = format.sample_rate;
+    desired_spec.channels = static_cast<uint8_t>(format.channels);
     desired_spec.format = AUDIO_S16LSB;
     desired_spec.silence = 0;
     const Uint16 fallback_samples = device_buffer_samples(desired_spec.freq, kDeviceBufferSamples);
@@ -182,12 +182,12 @@ bool audio_player::open_device(const QAudioFormat& format)
     return true;
 }
 
-bool audio_player::compatible(const QAudioFormat& format) const
+bool audio_player::compatible(const pcm_format& format) const
 {
-    return device_id_ != 0 && audio_spec_.freq == format.sampleRate() && audio_spec_.channels == format.channelCount();
+    return device_id_ != 0 && audio_spec_.freq == format.sample_rate && audio_spec_.channels == format.channels;
 }
 
-void audio_player::set_continuation(qint64 session, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first, float normalization)
+void audio_player::set_continuation(qint64 session, const pcm_format& format, const std::shared_ptr<audio_packet>& first, float normalization)
 {
     if (session != session_id_ || device_id_ == 0) return;
     if (first && (!compatible(format) || !decoder_finished_ || !progress_timer_->isActive())) return;
@@ -200,7 +200,7 @@ void audio_player::set_continuation(qint64 session, const QAudioFormat& format, 
     SDL_UnlockAudioDevice(device_id_);
 }
 
-void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
+void audio_player::start_prepared(qint64 session_id, const pcm_format& format, const std::shared_ptr<audio_packet>& first)
 {
     if (session_id <= retired_through_.load()) return;
     release_timer_->stop();

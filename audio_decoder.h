@@ -2,7 +2,6 @@
 #define AUDIO_DECODER_H
 
 #include <QObject>
-#include <QAudioFormat>
 #include <atomic>
 #include <memory>
 #include <thread>
@@ -44,7 +43,7 @@ class audio_decoder : public QObject
     void seek(qint64 session_id, qint64 position_ms);
 
    signals:
-    void duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format);
+    void duration_ready(qint64 session_id, qint64 duration_ms, const pcm_format& format);
     void first_packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& first, const QList<QFileInfo>& sidecars);
     void packet_ready(qint64 session_id, const std::shared_ptr<audio_packet>& packet);
     void seek_finished(qint64 session_id, qint64 actual_seek_ms);
@@ -95,8 +94,7 @@ class audio_decoder : public QObject
     int audio_stream_index_ = -1;
     qint64 seek_target_exact_ms_ = -1;
     AVRational time_base_;
-    QAudioFormat target_format_;
-    AVSampleFormat target_ffmpeg_fmt_ = AV_SAMPLE_FMT_NONE;
+    pcm_format target_format_;
     // 已送入重采样器的内容的结束时间。
     qint64 accumulated_ms_ = 0;
 

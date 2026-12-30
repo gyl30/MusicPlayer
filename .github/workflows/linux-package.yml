@@ -19,7 +19,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential cmake ninja-build pkg-config \
-            qt6-base-dev qt6-multimedia-dev qt6-svg-dev qt6-5compat-dev qt6-qpa-plugins \
+            qt6-base-dev qt6-svg-dev qt6-5compat-dev qt6-qpa-plugins \
             libqt6sql6-sqlite libsdl2-dev libboost-dev \
             libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
             ffmpeg fonts-noto-cjk dpkg-dev file python3

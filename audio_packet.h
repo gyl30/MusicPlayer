@@ -7,6 +7,14 @@
 #include <QString>
 #include <QList>
 
+struct pcm_format
+{
+    int sample_rate = 0;
+    int channels = 0;
+
+    int bytes_per_frame() const { return channels * static_cast<int>(sizeof(int16_t)); }
+};
+
 struct audio_packet
 {
     int64_t ms;
@@ -28,6 +36,7 @@ struct LyricLine
     qint64 clipped_ms = 0;  // 正 offset 使行首早于零的部分。
 };
 
+Q_DECLARE_METATYPE(pcm_format);
 Q_DECLARE_METATYPE(std::shared_ptr<audio_packet>);
 Q_DECLARE_METATYPE(QList<LyricLine>);
 

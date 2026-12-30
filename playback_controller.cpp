@@ -22,7 +22,7 @@ struct playback_controller::prepared_track
     struct stat identity{};
 #endif
     qint64 duration_ms = 0;
-    QAudioFormat format;
+    pcm_format format;
     QMap<QString, QString> metadata;
     QByteArray cover;
     QList<LyricLine> lyrics;
@@ -61,6 +61,7 @@ struct playback_controller::prepared_track
 
 playback_controller::playback_controller(QObject* parent) : QObject(parent)
 {
+    qRegisterMetaType<pcm_format>();
     qRegisterMetaType<std::shared_ptr<audio_packet>>("std::shared_ptr<audio_packet>");
     qRegisterMetaType<QMap<QString, QString>>("QMap<QString, QString>");
     qRegisterMetaType<QByteArray>("QByteArray");
@@ -350,7 +351,7 @@ void playback_controller::set_volume(int volume_percent)
     }
 }
 
-void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_ms, const QAudioFormat& format)
+void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_ms, const pcm_format& format)
 {
     if (next_ && next_->session == session_id)
     {
@@ -371,7 +372,7 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
     if (session_id != current_session_id_) return;
     if (!player_) create_player();
     QMetaObject::invokeMethod(player_, "start_playback", Qt::QueuedConnection,
-                              Q_ARG(qint64, session_id), Q_ARG(QAudioFormat, format));
+                              Q_ARG(qint64, session_id), Q_ARG(pcm_format, format));
 }
 
 void playback_controller::create_player()
