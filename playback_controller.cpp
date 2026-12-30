@@ -131,7 +131,7 @@ void playback_controller::prepare_next(const QString& path)
     if (!standby_) standby_ = create_decoder();
     next_ = std::make_unique<prepared_track>(++session_id_counter_, file);
     QMetaObject::invokeMethod(standby_, "prepare_decoding", Qt::QueuedConnection,
-                              Q_ARG(qint64, next_->session), Q_ARG(QString, path));
+                              Q_ARG(qint64, next_->session), Q_ARG(QString, path), Q_ARG(pcm_format, output_format_));
 }
 
 void playback_controller::confirm_next(const QString& path, float normalization)
@@ -163,6 +163,7 @@ void playback_controller::activate_prepared()
     connect_stream();
 
     current_session_id_ = track->session;
+    output_format_ = track->format;
     total_duration_ms_ = track->duration_ms;
     last_position_ms_ = 0;
     LOG_INFO("接续预解码歌曲 session {} file {}", current_session_id_, track->path.toStdString());
@@ -365,6 +366,7 @@ void playback_controller::on_duration_ready(qint64 session_id, qint64 duration_m
         return;
     }
     LOG_DEBUG("收到音频信息 session {} duration_ms {}", session_id, duration_ms);
+    output_format_ = format;
     total_duration_ms_ = duration_ms;
     is_media_loaded_ = true;
     emit track_info_ready(duration_ms);

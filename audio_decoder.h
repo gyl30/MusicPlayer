@@ -36,7 +36,7 @@ class audio_decoder : public QObject
    public slots:
     // info_only 为真时只读取标签、封面和歌词，不解码，也不报告错误。
     void start_decoding(qint64 session_id, const QString& file, bool info_only = false);
-    void prepare_decoding(qint64 session_id, const QString& file);
+    void prepare_decoding(qint64 session_id, const QString& file, pcm_format output);
     void resume_decoding();
     void pause_decoding();
     void shutdown();
@@ -54,7 +54,7 @@ class audio_decoder : public QObject
 
    private:
     enum class mode { playback, metadata, preload };
-    void begin_session(qint64 session_id, const QString& file, mode purpose);
+    void begin_session(qint64 session_id, const QString& file, mode purpose, pcm_format output = {});
     void decoding_loop();
     void publish_prepared_audio();
 

@@ -92,6 +92,7 @@ class playback_controller : public QObject
     audio_player* player_ = nullptr;
 
     bool is_playing_ = false;
+    pcm_format output_format_;
     bool is_media_loaded_ = false;
     qint64 total_duration_ms_ = 0;
     qint64 last_position_ms_ = 0;

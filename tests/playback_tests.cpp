@@ -6067,21 +6067,29 @@ private slots:
     void prepared_song_handoff_data()
     {
         QTest::addColumn<int>("frames");
-        QTest::newRow("short by one") << 24575;
-        QTest::newRow("aligned") << 24576;
-        QTest::newRow("one over") << 24577;
+        QTest::addColumn<int>("channels");
+        QTest::addColumn<int>("next_rate");
+        QTest::newRow("short by one") << 24575 << 1 << 48000;
+        QTest::newRow("aligned") << 24576 << 1 << 48000;
+        QTest::newRow("one over") << 24577 << 1 << 48000;
+        QTest::newRow("resampled mono into stereo") << 24577 << 2 << 32000;
+        QTest::newRow("downsampled mono") << 24575 << 1 << 96000;
     }
 
     void prepared_song_handoff()
     {
         QFETCH(int, frames);
+        QFETCH(int, channels);
+        QFETCH(int, next_rate);
         const auto restore_audio = use_disk_audio();
         const auto pcm = temp_.filePath("handoff.raw");
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
         const auto first = temp_.filePath("one.wav");
         const auto next = temp_.filePath("two.wav");
-        encode({"-f", "lavfi", "-i", "aevalsrc=0.125:s=48000:d=0.6", "-af", QString("atrim=end_sample=%1").arg(frames), first});
-        encode({"-f", "lavfi", "-i", "aevalsrc=-0.25:s=48000:d=0.4", "-metadata", "title=Second", next});
+        const auto level = channels == 1 ? "0.125" : "0.125|0.125";
+        encode({"-f", "lavfi", "-i", QString("aevalsrc=%1:s=48000:d=0.6").arg(level),
+                "-af", QString("atrim=end_sample=%1").arg(frames), first});
+        encode({"-f", "lavfi", "-i", QString("aevalsrc=-0.25:s=%1:d=0.4").arg(next_rate), "-metadata", "title=Second", next});
         write_file(temp_.filePath("two.lrc"), "[00:00.00]Second");
         playback_controller controller;
         controller.set_volume(100);
@@ -6131,11 +6139,11 @@ private slots:
         {
             const auto sample = qFromLittleEndian<qint16>(data.constData() + i);
             if (sample == 4096 && negative == 0) ++positive;
-            else if (sample == -4096) ++negative;
-            else QVERIFY(sample == 0 && (positive == 0 || negative == 19200));
+            else if (std::abs(sample + 4096) <= (next_rate == 48000 ? 0 : 1)) ++negative;
+            else QVERIFY(sample == 0 && (positive == 0 || negative == 19200 * channels));
         }
-        QCOMPARE(positive, frames);
-        QCOMPARE(negative, 19200);
+        QCOMPARE(positive, frames * channels);
+        QCOMPARE(negative, 19200 * channels);
     }
 
     void manual_song_switch_data()

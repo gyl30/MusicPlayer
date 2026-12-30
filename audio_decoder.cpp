@@ -123,18 +123,19 @@ void audio_decoder::start_decoding(qint64 session_id, const QString& file, bool 
     begin_session(session_id, file, info_only ? mode::metadata : mode::playback);
 }
 
-void audio_decoder::prepare_decoding(qint64 session_id, const QString& file)
+void audio_decoder::prepare_decoding(qint64 session_id, const QString& file, pcm_format output)
 {
-    begin_session(session_id, file, mode::preload);
+    begin_session(session_id, file, mode::preload, output);
 }
 
-void audio_decoder::begin_session(qint64 session_id, const QString& file, mode purpose)
+void audio_decoder::begin_session(qint64 session_id, const QString& file, mode purpose, pcm_format output)
 {
     shutdown();
 
     session_id_ = session_id;
     file_path_ = file;
     purpose_ = purpose;
+    target_format_ = output;
     sidecars_.clear();
     if (purpose == mode::preload) first_packet_ = std::make_shared<audio_packet>();
     is_running_ = true;
@@ -470,7 +471,12 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avcodec_open2", ffmpeg_error_string(ret));
     }
 
-    target_format_ = {std::max(codec_ctx_->sample_rate, kMinOutputSampleRate), output_channel_count(codec_ctx_->ch_layout.nb_channels)};
+    const int channels = codec_ctx_->ch_layout.nb_channels;
+    const bool compatible = target_format_.sample_rate >= 44100 && target_format_.sample_rate <= 96000 &&
+                            codec_ctx_->sample_rate >= kMinOutputSampleRate &&
+                            (target_format_.channels == channels || (channels == 1 && target_format_.channels == 2));
+    if (!compatible)
+        target_format_ = {std::max(codec_ctx_->sample_rate, kMinOutputSampleRate), output_channel_count(channels)};
 
     AVChannelLayout target_ch_layout;
     av_channel_layout_default(&target_ch_layout, target_format_.channels);
@@ -487,6 +493,12 @@ bool audio_decoder::open_audio_context(const QString& file_path)
     if (ret != 0)
     {
         return fail("swr_alloc_set_opts2", ffmpeg_error_string(ret));
+    }
+    if (channels == 1 && target_format_.channels == 2)
+    {
+        const double duplicate[] = {1.0, 1.0};
+        ret = swr_set_matrix(swr_ctx_, duplicate, 1);
+        if (ret < 0) return fail("swr_set_matrix", ffmpeg_error_string(ret));
     }
     ret = swr_init(swr_ctx_);
     if (ret != 0)
