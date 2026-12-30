@@ -7,7 +7,8 @@
 #include <unordered_set>
 #include <QMap>
 #include <QSqlDatabase>
-#include <QThreadPool>
+#include <optional>
+#include "database_jobs.h"
 #include "playlist_data.h"
 #include "analysis/measurement.h"
 
@@ -37,11 +38,14 @@ class database_manager : public QObject
     // 旧文件已移走，清除导入标记。
     void finish_import();
 
-    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr, QList<track_id>* created = nullptr);
+    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr,
+                               QList<track_id>* created = nullptr);
     transfer_result transfer_songs(const playlist_transfer& request, QMap<qint64, playlist_delta>& changes);
     bool unlink_songs(qint64 playlist_id, const QList<qint64>& ids);
     QList<LibrarySong> get_library_songs(bool* ok = nullptr);
     bool add_songs_to_library(const QStringList& file_paths, QList<track_id>* created = nullptr);
+    using add_callback = std::function<void(bool, const QList<track_id>&, const QList<track_id>&)>;
+    void add_songs_async(std::optional<qint64> playlist, const QStringList& paths, add_callback done);
     // 删除歌曲记录并移出所有歌单，affected_playlist_ids 返回受影响的歌单。
     bool delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
     bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids, QList<track_id>* created = nullptr);
@@ -64,13 +68,9 @@ class database_manager : public QObject
 
    private:
     bool open_database();
-    // 由调用方负责事务。
-    bool append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr, QList<track_id>* created = nullptr);
-
-   private:
-    QSqlDatabase& writer();
+    void run_job(QSqlDatabase& db, const database_jobs::job& job);
     QSqlDatabase db_;
-    QThreadPool jobs_;
+    database_jobs jobs_;
 };
 
 #endif

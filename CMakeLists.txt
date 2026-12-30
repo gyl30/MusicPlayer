@@ -158,6 +158,7 @@ set(MUSICPLAYER_SOURCES
     playlist_manager.cpp
     folder_sync.cpp
     database_manager.cpp
+    database_jobs.cpp
     default_cover.cpp
     song_scanner.cpp
     analysis/library_analysis.cpp
@@ -236,6 +237,12 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     find_program(FFMPEG_EXECUTABLE ffmpeg REQUIRED)
+    add_executable(database_jobs_tests tests/database_jobs_tests.cpp)
+    target_link_libraries(database_jobs_tests PRIVATE musicplayer_core Qt6::Test)
+    target_include_directories(database_jobs_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME database_jobs COMMAND database_jobs_tests)
+    set_tests_properties(database_jobs PROPERTIES TIMEOUT 20 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(playback_tests tests/playback_tests.cpp)
     target_link_libraries(playback_tests PRIVATE musicplayer_core Qt6::Test)
     target_include_directories(playback_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

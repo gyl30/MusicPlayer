@@ -13,7 +13,6 @@
 #include "log.h"
 #include "database_manager.h"
 #include "folder_sync.h"
-#include "scoped_exit.h"
 #include "search_blocks.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
@@ -30,21 +29,11 @@ static bool read_completed(const QSqlQuery& query, const char* what)
     return true;
 }
 
-database_manager::database_manager(QObject* parent) : QObject(parent)
-{
-    jobs_.setMaxThreadCount(1);
-}
-
-// 先完成旧路径的扫描和计数，避免读事务升级写锁失败，或把结果写到同名新文件。
-QSqlDatabase& database_manager::writer()
-{
-    jobs_.waitForDone();
-    return db_;
-}
+database_manager::database_manager(QObject* parent) : QObject(parent) {}
 
 database_manager::~database_manager()
 {
-    jobs_.waitForDone();
+    jobs_.drain();
     const QString connection_name = db_.connectionName();
     if (db_.isOpen())
     {
@@ -282,6 +271,7 @@ static bool setup_search_generation(QSqlDatabase db)
 
 bool database_manager::initialize()
 {
+    if (db_.isOpen()) return true;
     if (!open_database())
     {
         return false;
@@ -307,12 +297,13 @@ bool database_manager::initialize()
     // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
     upgrade_song_tags(db_);
     if (!setup_search_generation(db_)) LOG_WARN("无法初始化搜索缓存，按需读取曲目");
+    jobs_.start(db_.connectionName(), [this](QSqlDatabase& db, const database_jobs::job& job) { run_job(db, job); });
     return true;
 }
 
 Playlist database_manager::create_playlist(const QString& name)
 {
-    (void)this;
+    const auto edit = jobs_.edit();
     Playlist new_playlist;
     new_playlist.name = name;
 
@@ -332,7 +323,7 @@ Playlist database_manager::create_playlist(const QString& name)
 
 bool database_manager::delete_playlist(qint64 playlist_id)
 {
-    (void)this;
+    const auto edit = jobs_.edit();
     QSqlQuery query;
     query.prepare("DELETE FROM Playlists WHERE playlist_id = :id");
     query.bindValue(":id", playlist_id);
@@ -346,7 +337,7 @@ bool database_manager::delete_playlist(qint64 playlist_id)
 
 bool database_manager::rename_playlist(qint64 playlist_id, const QString& new_name)
 {
-    (void)this;
+    const auto edit = jobs_.edit();
     QSqlQuery query;
     query.prepare("UPDATE Playlists SET name = :name WHERE playlist_id = :id");
     query.bindValue(":name", new_name);
@@ -451,6 +442,9 @@ namespace
 class song_queries
 {
    public:
+    explicit song_queries(const QSqlDatabase& db, QStringList* new_paths = nullptr)
+        : lookup_(db), insert_(db), new_paths_(new_paths) {}
+
     qint64 get_or_create(const QString& file_path, QList<track_id>* created = nullptr)
     {
         if (lookup_.lastQuery().isEmpty() && !lookup_.prepare("SELECT song_id FROM Songs WHERE file_path=?"))
@@ -478,6 +472,7 @@ class song_queries
         {
             const auto id = insert_.lastInsertId().toLongLong();
             if (created) created->append(id);
+            if (new_paths_) new_paths_->append(file_path);
             return id;
         }
 
@@ -488,6 +483,7 @@ class song_queries
    private:
     QSqlQuery lookup_;
     QSqlQuery insert_;
+    QStringList* new_paths_;
 };
 }
 
@@ -536,23 +532,11 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
     return songs;
 }
 
-bool database_manager::add_songs_to_library(const QStringList& file_paths, QList<track_id>* created)
-{
-    write_transaction transaction(writer(), __func__);
-    if (!transaction.active()) return false;
-    song_queries songs;
-    QList<track_id> inserted;
-    for (const QString& path : file_paths)
-        if (songs.get_or_create(path, &inserted) == -1) return false;
-    if (!transaction.commit()) return false;
-    if (created) created->swap(inserted);
-    return true;
-}
-
 bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
 {
     affected_playlist_ids.clear();
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
     QList<qint64> pending;
     QSqlQuery query_playlists;
@@ -589,6 +573,8 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         }
     }
     if (!transaction.commit()) return false;
+    jobs_.invalidate_scans(file_paths);
+    jobs_.discard_counts(file_paths);
     emit scan_invalidated(file_paths);
     affected_playlist_ids.swap(pending);
     std::sort(affected_playlist_ids.begin(), affected_playlist_ids.end());
@@ -610,7 +596,8 @@ static bool delete_links(QSqlDatabase db, qint64 playlist_id, const QList<track_
 
 bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids)
 {
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     return transaction.active() && delete_links(db_, playlist_id, ids) && transaction.commit();
 }
 
@@ -680,7 +667,8 @@ transfer_result database_manager::transfer_songs(const playlist_transfer& reques
 {
     const bool reorder = request.source == request.target;
     if (reorder && request.mode == song_transfer::copy) return transfer_result::success;
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return transfer_result::write_failed;
     QSqlQuery query(db_);
     if (!query.prepare("SELECT s.song_id,src.position,dst.song_id,s.file_name,s.title,s.artist,s.album,s.duration_ms "
@@ -715,20 +703,10 @@ transfer_result database_manager::transfer_songs(const playlist_transfer& reques
     return transfer_result::success;
 }
 
-bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added, QList<track_id>* created)
+static bool append_songs(QSqlDatabase& db, qint64 playlist_id, const QStringList& file_paths,
+                         QList<track_id>* added = nullptr, QList<track_id>* created = nullptr, QStringList* new_paths = nullptr)
 {
-    write_transaction transaction(writer(), __func__);
-    if (!transaction.active()) return false;
-    QList<track_id> inserted, links;
-    if (!append_songs(playlist_id, file_paths, &links, &inserted) || !transaction.commit()) return false;
-    if (added) added->swap(links);
-    if (created) created->swap(inserted);
-    return true;
-}
-
-bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added, QList<track_id>* created)
-{
-    QSqlQuery query_max_pos;
+    QSqlQuery query_max_pos(db);
     query_max_pos.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id = :id");
     query_max_pos.bindValue(":id", playlist_id);
 
@@ -744,10 +722,10 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
         return false;
     }
 
-    QSqlQuery query_insert;
+    QSqlQuery query_insert(db);
     query_insert.prepare("INSERT OR IGNORE INTO PlaylistSongs (playlist_id, song_id, position) VALUES (:pid, :sid, :pos)");
 
-    song_queries songs;
+    song_queries songs(db, new_paths);
     for (const QString& path : file_paths)
     {
         qint64 song_id = songs.get_or_create(path, created);
@@ -769,9 +747,68 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
     return true;
 }
 
+static bool add_songs(QSqlDatabase& db, std::optional<qint64> playlist, const QStringList& paths,
+                      QList<track_id>* added, QList<track_id>* created, QStringList* new_paths = nullptr)
+{
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return false;
+    QList<track_id> links, inserted;
+    if (playlist)
+    {
+        if (!append_songs(db, *playlist, paths, &links, &inserted, new_paths)) return false;
+    }
+    else
+    {
+        song_queries songs(db, new_paths);
+        for (const auto& path : paths)
+            if (songs.get_or_create(path, &inserted) == -1) return false;
+    }
+    if (!transaction.commit()) return false;
+    if (added) added->append(links);
+    if (created) created->append(inserted);
+    return true;
+}
+
+bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& paths,
+                                             QList<qint64>* added, QList<track_id>* created)
+{
+    const auto edit = jobs_.edit();
+    QStringList new_paths;
+    if (!add_songs(db_, playlist_id, paths, added, created, &new_paths)) return false;
+    jobs_.discard_counts(new_paths);
+    if (!new_paths.isEmpty()) emit scan_requested(new_paths);
+    return true;
+}
+
+bool database_manager::add_songs_to_library(const QStringList& paths, QList<track_id>* created)
+{
+    const auto edit = jobs_.edit();
+    QStringList new_paths;
+    if (!add_songs(db_, std::nullopt, paths, nullptr, created, &new_paths)) return false;
+    jobs_.discard_counts(new_paths);
+    if (!new_paths.isEmpty()) emit scan_requested(new_paths);
+    return true;
+}
+
+void database_manager::add_songs_async(std::optional<qint64> playlist, const QStringList& paths, add_callback done)
+{
+    if (!db_.isOpen())
+    {
+        QMetaObject::invokeMethod(this, [done] { done(false, {}, {}); }, Qt::QueuedConnection);
+        return;
+    }
+    jobs_.enqueue([this, playlist, paths, done = std::move(done)](QSqlDatabase& db)
+    {
+        QList<track_id> added, created;
+        const bool ok = db.isOpen() && add_songs(db, playlist, paths, &added, &created);
+        QMetaObject::invokeMethod(this, [done, ok, added, created] { done(ok, added, created); }, Qt::QueuedConnection);
+    });
+}
+
 bool database_manager::import_playlists(const QList<Playlist>& playlists, const QString& source_id)
 {
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     if (!query.exec("CREATE TABLE IF NOT EXISTS ImportedSources (source_id TEXT PRIMARY KEY)"))
@@ -796,7 +833,7 @@ bool database_manager::import_playlists(const QList<Playlist>& playlists, const 
         const qint64 id = create_playlist(playlist.name).id;
         QStringList paths;
         for (const auto& song : playlist.songs) paths.append(song.file_path);
-        if (id == -1 || !append_songs(id, paths))
+        if (id == -1 || !append_songs(db_, id, paths))
         {
             return false;
         }
@@ -806,6 +843,7 @@ bool database_manager::import_playlists(const QList<Playlist>& playlists, const 
 
 void database_manager::finish_import()
 {
+    const auto edit = jobs_.edit();
     QSqlQuery query(db_);
     if (!query.exec("DROP TABLE IF EXISTS ImportedSources"))
     {
@@ -816,10 +854,11 @@ void database_manager::finish_import()
 bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids, QList<track_id>* created)
 {
     changed_ids.clear();
-    QList<track_id> inserted;
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
-    song_queries songs;
+    QList<track_id> inserted;
+    song_queries songs(db_);
     QList<qint64> pending;
     for (auto it = playlists.constBegin(); it != playlists.constEnd(); ++it)
     {
@@ -922,19 +961,9 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
         }
     }
     if (!transaction.commit()) return false;
-    changed_ids.swap(pending);
     if (created) created->swap(inserted);
+    changed_ids.swap(pending);
     return true;
-}
-
-template <typename Operation>
-static void run_database_job(const QString& source, Operation operation)
-{
-    const auto name = QUuid::createUuid().toString();
-    DEFER(QSqlDatabase::removeDatabase(name));
-    auto db = QSqlDatabase::cloneDatabase(source, name);
-    if (db.open()) operation(db);
-    else LOG_ERROR("打开后台数据库失败 {}", db.lastError().text().toStdString());
 }
 
 static QStringList pending_scan_paths(QSqlDatabase& db)
@@ -958,16 +987,13 @@ static QStringList pending_scan_paths(QSqlDatabase& db)
 
 void database_manager::request_scan()
 {
-    if (!db_.isOpen()) return;
-    jobs_.start([this, source = db_.connectionName()]
-    {
-        run_database_job(source, [this](QSqlDatabase& db) { emit scan_requested(pending_scan_paths(db)); });
-    });
+    if (db_.isOpen()) jobs_.enqueue(database_jobs::scan_request{});
 }
 
 bool database_manager::reset_scan_results(const QStringList& file_paths)
 {
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     query.prepare("UPDATE Songs SET duration_ms = NULL, title = NULL WHERE file_path = :path");
@@ -981,6 +1007,7 @@ bool database_manager::reset_scan_results(const QStringList& file_paths)
         }
     }
     if (!transaction.commit()) return false;
+    jobs_.invalidate_scans(file_paths);
     emit scan_invalidated(file_paths);
     return true;
 }
@@ -1037,38 +1064,55 @@ static bool update_scan_results(QSqlDatabase& db, const QMap<QString, scanned_so
 
 void database_manager::save_scan_results(const QStringList& paths, const QMap<QString, scanned_song>& results)
 {
-    jobs_.start([this, source = db_.connectionName(), paths, results]
-    {
-        QMap<QString, scanned_song> updated;
-        run_database_job(source, [&](QSqlDatabase& db) { update_scan_results(db, results, updated); });
-        emit scan_finished(paths, updated);
-    });
+    if (db_.isOpen()) jobs_.enqueue(database_jobs::scan_batch{paths, results});
+    else emit scan_finished(paths, {});
 }
 
-static void count_play(const QSqlDatabase& db, const QString& file_path)
+static void count_plays(QSqlDatabase& db, const database_jobs::play_counts& counts)
 {
-    // 已从音乐库删除的歌曲没有记录，不重新加入。
+    if (counts.isEmpty()) return;
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return;
     QSqlQuery query(db);
-    query.prepare("UPDATE Songs SET play_count = play_count + 1 WHERE file_path = :path");
-    query.bindValue(":path", file_path);
-    if (!query.exec())
+    query.prepare("UPDATE Songs SET play_count = play_count + ? WHERE file_path = ?");
+    for (auto it = counts.cbegin(); it != counts.cend(); ++it)
     {
-        LOG_WARN("更新播放次数失败 {} {}", file_path.toStdString(), query.lastError().text().toStdString());
+        query.bindValue(0, it.value());
+        query.bindValue(1, it.key());
+        if (!query.exec())
+            LOG_WARN("更新播放次数失败 {} {}", it.key().toStdString(), query.lastError().text().toStdString());
     }
+    transaction.commit();
+}
+
+void database_manager::run_job(QSqlDatabase& db, const database_jobs::job& job)
+{
+    if (const auto* scan = std::get_if<database_jobs::scan_batch>(&job))
+    {
+        QMap<QString, scanned_song> updated;
+        if (db.isOpen()) update_scan_results(db, scan->results, updated);
+        emit scan_finished(scan->paths, updated);
+    }
+    else if (const auto* counts = std::get_if<database_jobs::play_counts>(&job))
+    {
+        if (db.isOpen()) count_plays(db, *counts);
+    }
+    else if (const auto* add = std::get_if<database_jobs::add_songs>(&job))
+    {
+        (*add)(db);
+    }
+    else if (db.isOpen()) emit scan_requested(pending_scan_paths(db));
 }
 
 void database_manager::increment_play_count(const QString& file_path)
 {
-    count_play(writer(), file_path);
+    const auto edit = jobs_.edit();
+    count_plays(db_, {{file_path, 1}});
 }
 
 void database_manager::queue_play_count(const QString& file_path)
 {
-    if (!db_.isOpen()) return;
-    jobs_.start([source = db_.connectionName(), file_path]
-    {
-        run_database_job(source, [&](QSqlDatabase& db) { count_play(db, file_path); });
-    });
+    if (db_.isOpen()) jobs_.count(file_path);
 }
 
 bool database_manager::load_measurements(recording_cache& cache)
@@ -1088,6 +1132,7 @@ bool database_manager::load_measurements(recording_cache& cache)
 
 bool database_manager::store_measurement(const QString& path, const recording_info& m)
 {
+    const auto edit = jobs_.edit();
     QSqlQuery q(db_);
     q.prepare("INSERT OR REPLACE INTO Measurements SELECT song_id,?,?,?,?,?,?,?,?,?,? FROM Songs WHERE file_path=?");
     q.addBindValue(m.bytes);
@@ -1107,7 +1152,8 @@ bool database_manager::store_measurement(const QString& path, const recording_in
 bool database_manager::merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected)
 {
     if (keep == remove) return false;
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
     QSqlQuery q(db_);
     auto lookup = [&](const QString& path) -> qint64
@@ -1131,8 +1177,9 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     q.addBindValue(target);
     q.addBindValue(source);
     if (!q.exec()) return false;
-    q.prepare("UPDATE Songs SET play_count=play_count+(SELECT play_count FROM Songs WHERE song_id=?),"
+    q.prepare("UPDATE Songs SET play_count=play_count+?+(SELECT play_count FROM Songs WHERE song_id=?),"
               "rating=coalesce(rating,(SELECT rating FROM Songs WHERE song_id=?)) WHERE song_id=?");
+    q.addBindValue(jobs_.pending_count(keep) + jobs_.pending_count(remove));
     q.addBindValue(source);
     q.addBindValue(source);
     q.addBindValue(target);
@@ -1140,6 +1187,8 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     q.prepare("DELETE FROM Songs WHERE song_id=?");
     q.addBindValue(source);
     if (!q.exec() || q.numRowsAffected() != 1 || !transaction.commit()) return false;
+    jobs_.invalidate_scans({remove});
+    jobs_.discard_counts({remove, keep});
     emit scan_invalidated({remove});
     return true;
 }
@@ -1172,7 +1221,8 @@ bool database_manager::folder_inputs(const QString& file, std::unordered_set<QSt
 
 bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after, QList<track_id>* created)
 {
-    write_transaction transaction(writer(), __func__);
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     query.prepare("UPDATE FolderState SET snapshot=? WHERE id=1 AND snapshot=?");
@@ -1181,13 +1231,14 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
     if (!query.exec() || query.numRowsAffected() != 1) return false;
 
     // 直接更新路径，保留歌曲 ID、歌单顺序、评分和播放次数。
-    query.prepare("UPDATE Songs SET file_path=?, file_name=?, duration_ms=NULL WHERE file_path=?");
+    query.prepare("UPDATE Songs SET file_path=?, file_name=?, duration_ms=NULL, play_count=play_count+? WHERE file_path=?");
     for (auto it = changes.renamed.cbegin(); it != changes.renamed.cend(); ++it)
     {
         if (!changes.confirmed_missing(it.key()) || !QFileInfo(it.value()).isFile()) return false;
         query.bindValue(0, it.value());
         query.bindValue(1, QFileInfo(it.value()).fileName());
-        query.bindValue(2, it.key());
+        query.bindValue(2, jobs_.pending_count(it.key()));
+        query.bindValue(3, it.key());
         if (!query.exec()) return false;
     }
     query.prepare("DELETE FROM Songs WHERE file_path=?");
@@ -1197,8 +1248,8 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         query.bindValue(0, path);
         if (!query.exec()) return false;
     }
-    song_queries songs;
     QList<track_id> inserted;
+    song_queries songs(db_);
     for (const auto& path : changes.added)
         if (!QFileInfo(path).isFile() || songs.get_or_create(path, &inserted) < 0) return false;
 
@@ -1213,6 +1264,10 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
     }
     if (!transaction.commit()) return false;
     if (created) created->swap(inserted);
-    emit scan_invalidated(changes.renamed.keys() + changes.removed + changes.modified);
+    const auto old_paths = changes.renamed.keys() + changes.removed;
+    const auto invalidated = old_paths + changes.modified;
+    jobs_.discard_counts(old_paths);
+    jobs_.invalidate_scans(invalidated);
+    emit scan_invalidated(invalidated);
     return true;
 }

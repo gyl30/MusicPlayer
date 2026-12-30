@@ -42,6 +42,10 @@ class playlist_manager : public QObject
     void increment_play_count(const QString& file_path);
     void queue_play_count(const QString& file_path);
 
+    // 返回请求号。提交或回滚后，在管理器所在线程发出 add_songs_finished。
+    quint64 add_songs_to_library_async(const QStringList& paths);
+    quint64 add_songs_to_playlist_async(qint64 playlist_id, const QStringList& paths);
+
    public slots:
     bool create_new_playlist(const QString& name);
     bool delete_playlist(qint64 id);
@@ -59,6 +63,7 @@ class playlist_manager : public QObject
     void watch_folder(const QString& folder);
 
    signals:
+    void add_songs_finished(quint64 request_id, bool success, qsizetype added_count);
     void playlist_added(const Playlist& new_playlist);
     void playlist_removed(qint64 playlist_id);
     void playlist_renamed(qint64 playlist_id, const QString& name);
@@ -74,7 +79,11 @@ class playlist_manager : public QObject
    private:
     // 没有旧文件或已导入时返回 true。
     bool perform_migration();
-    void songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created);
+    quint64 add_songs_async(std::optional<qint64> playlist_id, const QStringList& paths);
+    void songs_added(std::optional<qint64> playlist_id, const QList<track_id>& added, const QList<track_id>& created,
+                     bool refresh = false);
+    quint64 next_request_ = 0;
+    quint64 revision_ = 0;
     std::shared_ptr<track_store> tracks_;
     library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;

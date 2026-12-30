@@ -16,6 +16,11 @@
 
 playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(std::make_shared<track_store>())
 {
+    // 后台追加提交后、通知送达前，其他编辑可能已经重排或删除这些行。
+    const auto changed = [this] { ++revision_; };
+    connect(this, &playlist_manager::songs_changed_in_playlist, this, changed);
+    connect(this, &playlist_manager::playlist_removed, this, changed);
+    connect(this, &playlist_manager::library_changed, this, changed);
     connect(this, &playlist_manager::library_changed, this, [this](const library_changes& changes)
     {
         if (changes.reset) tracks_->clear_metadata();
@@ -342,18 +347,41 @@ bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
     return true;
 }
 
-void playlist_manager::songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created)
+quint64 playlist_manager::add_songs_to_playlist_async(qint64 playlist_id, const QStringList& paths)
+{
+    return add_songs_async(playlist_id, paths);
+}
+
+quint64 playlist_manager::add_songs_to_library_async(const QStringList& paths)
+{
+    return add_songs_async(std::nullopt, paths);
+}
+
+quint64 playlist_manager::add_songs_async(std::optional<qint64> playlist_id, const QStringList& paths)
+{
+    const auto request = ++next_request_;
+    db_manager_->add_songs_async(playlist_id, paths,
+        [this, playlist_id, request, revision = revision_](bool ok, const auto& added, const auto& created)
+    {
+        if (ok) songs_added(playlist_id, added, created, revision != revision_);
+        emit add_songs_finished(request, ok, playlist_id ? added.size() : created.size());
+    });
+    return request;
+}
+
+void playlist_manager::songs_added(std::optional<qint64> playlist_id, const QList<qint64>& added, const QList<track_id>& created, bool refresh)
 {
     db_manager_->request_scan();
     folders_->request();
     library_changes changes;
     changes.added = created;
     changes.memberships = !added.isEmpty();
+    if (refresh) changes = library_changes::reload();
     tracks_->library_updated(changes);
     if (!playlist_id) emit library_changed(changes);
     else if (!added.isEmpty())
     {
-        emit songs_changed_in_playlist(*playlist_id, {added, {}});
+        emit songs_changed_in_playlist(*playlist_id, refresh ? playlist_delta{} : playlist_delta{added, {}});
         emit library_updated(changes);
     }
 }
