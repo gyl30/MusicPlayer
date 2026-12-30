@@ -1,5 +1,7 @@
 #include <cmath>
 #include <algorithm>
+#include <cstring>
+#include <QtEndian>
 #include <SDL.h>
 #include "log.h"
 #include "audio_player.h"
@@ -37,13 +39,15 @@ static qint64 pcm_bytes_per_second(const SDL_AudioSpec& spec)
 // SDL 混音音量只有 0 到 128 级，低音量会被截断成静音，因此直接用浮点增益缩放采样。
 static void apply_gain(Uint8* output, const Uint8* input, size_t bytes, float gain)
 {
-    for (size_t offset = 0; offset + sizeof(Sint16) <= bytes; offset += sizeof(Sint16))
+    if (gain == 1.0F)
     {
-        Sint16 sample = 0;
-        SDL_memcpy(&sample, input + offset, sizeof(sample));
-        const float scaled = std::round(static_cast<float>(static_cast<Sint16>(SDL_SwapLE16(sample))) * gain);
-        sample = static_cast<Sint16>(SDL_SwapLE16(static_cast<Sint16>(std::clamp(scaled, -32768.0F, 32767.0F))));
-        SDL_memcpy(output + offset, &sample, sizeof(sample));
+        if (bytes) std::memcpy(output, input, bytes);
+        return;
+    }
+    for (size_t offset = 0; offset + sizeof(qint16) <= bytes; offset += sizeof(qint16))
+    {
+        const float scaled = std::round(qFromLittleEndian<qint16>(input + offset) * gain);
+        qToLittleEndian<qint16>(static_cast<qint16>(std::clamp(scaled, -32768.0F, 32767.0F)), output + offset);
     }
 }
 
