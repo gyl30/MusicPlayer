@@ -113,7 +113,7 @@ fn cover(image: Image, theme: Theme) -> Image {
 
 impl View {
     fn reflow(&mut self, ui: &PlayerWindow) {
-        if !ui.get_lyrics() {
+        if !ui.get_showing_lyrics() {
             return;
         }
         let width = ui.get_lyric_width();
@@ -148,6 +148,7 @@ impl View {
     }
 
     fn highlight(&self, ui: &PlayerWindow) {
+        ui.set_line(self.snapshot.line.map_or(-1, |i| i as i32));
         if let Some(i) = self.snapshot.line
             && let Some(row) = self.lyric_layout.borrow().rows.get(i)
         {
@@ -210,7 +211,6 @@ impl View {
         ui.set_show_artist(next.playlist.is_some() || next.grouping != Grouping::Artist);
         ui.set_show_album(next.playlist.is_some() || next.grouping != Grouping::Album);
         ui.set_grouped(next.grouping != Grouping::None);
-        ui.set_line(next.line.map_or(-1, |i| i as i32));
         if first || last.current != next.current || last.album_label != next.album_label {
             let track = next.current.as_ref();
             ui.set_has_current(track.is_some());
@@ -274,7 +274,7 @@ impl View {
         self.snapshot = next;
         if lyrics_changed {
             self.reflow(ui);
-        } else if highlight && ui.get_lyrics() {
+        } else if highlight && ui.get_showing_lyrics() {
             self.highlight(ui);
         }
         if active || new_lyrics {
@@ -721,12 +721,17 @@ fn main() -> anyhow::Result<()> {
             };
             if let Err(error) = result {
                 eprintln!("无法切换播放器窗口：{error}");
+            } else {
+                ui.set_window_hidden(!ui.window().is_visible());
             }
         });
     });
+    let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         if !tray.close_to_tray() {
             let _ = slint::quit_event_loop();
+        } else if let Some(ui) = weak.upgrade() {
+            ui.set_window_hidden(true);
         }
         slint::CloseRequestResponse::HideWindow
     });

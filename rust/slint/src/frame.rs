@@ -51,7 +51,9 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
     ui.on_window_action(move |action| {
         if let Some(ui) = weak.upgrade() {
             match action.as_str() {
-                "minimize" => ui.window().set_minimized(true),
+                "minimize" => {
+                    ui.window().with_winit_window(|w| w.set_minimized(true));
+                }
                 "maximize" => ui.window().set_maximized(!ui.window().is_maximized()),
                 "close" => {
                     ui.window()
@@ -105,6 +107,11 @@ pub fn install(ui: &PlayerWindow, player: Player, view: Rc<RefCell<View>>) {
                 ..
             } if !wheel.accept(*y) => {
                 return EventResult::PreventDefault;
+            }
+            WindowEvent::Occluded(hidden) if window.is_visible() => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_window_hidden(*hidden);
+                }
             }
             WindowEvent::DroppedFile(path) => {
                 let point = window

@@ -89,6 +89,8 @@ export component PlayerWindow inherits Window {
     in-out property <string> prompt;
     in-out property <bool> editing;
     in-out property <bool> lyrics;
+    in property <bool> window-hidden;
+    out property <bool> showing-lyrics: root.lyrics && !root.window-hidden && !root.minimized;
     in property <bool> zoomed;
     private property <bool> searching;
     out property <bool> search-focused: root.searching && input.has-focus;
@@ -172,7 +174,7 @@ export component PlayerWindow inherits Window {
     private property <length> lyric-delta: root.lyric-target - lyrics-list.content-y;
     Timer {
         interval: 16ms;
-        running: root.lyrics && !hold.running && root.lyric-delta != 0px;
+        running: root.showing-lyrics && !hold.running && root.lyric-delta != 0px;
         triggered => {
             if root.scroll-to != root.lyric-target || root.scroll-phase >= 1 {
                 root.scroll-from = lyrics-list.content-y;
@@ -186,7 +188,10 @@ export component PlayerWindow inherits Window {
         }
     }
     changed editing => { if root.editing {root.searching = false; input.focus(); input.select-all();} }
-    changed lyrics => { root.resize-for-lyrics(root.lyrics); root.reflow-lyrics(); root.resume-follow(); }
+    changed lyrics => { root.resize-for-lyrics(root.lyrics); root.resume-follow(); }
+    changed showing-lyrics => {
+        if root.showing-lyrics { root.reflow-lyrics(); root.align-lyrics(); }
+    }
     in-out property <int> menu-index: -1;
     forward-focus: keys;
     keys := FocusScope {
