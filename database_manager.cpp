@@ -15,6 +15,7 @@
 #include "folder_sync.h"
 #include "library_maintenance.h"
 #include "search_blocks.h"
+#include "scoped_exit.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
 constexpr int kTagTextVersion = 2;
@@ -1184,38 +1185,90 @@ void database_manager::queue_play_count(const QString& file_path)
     if (db_.isOpen()) jobs_.count(file_path);
 }
 
-bool database_manager::load_measurements(recording_cache& cache)
+std::optional<QList<measured_track>> database_manager::load_measurements(
+    const QString& path, bool review, const std::function<bool()>& cancelled)
 {
-    QSqlQuery q(db_);
-    if (!q.exec("SELECT file_path, bytes, modified, loudness, peak, span, high, bitrate, errors, digest, fp "
-                "FROM Measurements JOIN Songs USING(song_id) WHERE length(fp)<=4194304 AND length(digest)=64")) return false;
-    while (q.next())
+    const auto name = QUuid::createUuid().toString();
+    DEFER(QSqlDatabase::removeDatabase(name));
+    auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+    db.setDatabaseName(path);
+    db.setConnectOptions("QSQLITE_OPEN_READONLY");
+    if (!db.open()) return {};
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
+    const auto columns = review ? QStringLiteral(", span, high, bitrate, errors, digest, fp") : QString{};
+    if (!query.exec("SELECT s.song_id,file_path,album,duration_ms,bytes,modified,loudness,peak" + columns +
+                    " FROM Songs s LEFT JOIN Measurements m ON m.song_id=s.song_id "
+                    "AND length(fp)<=4194304 AND length(digest)=64 ORDER BY s.song_id")) return {};
+    QList<measured_track> rows;
+    while (query.next())
     {
-        recording_info info{q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toDouble(),
-                            q.value(4).toDouble(), q.value(5).toDouble(), q.value(6).toDouble(), q.value(7).toInt(),
-                            q.value(8).toBool(), q.value(9).toByteArray(), q.value(10).toByteArray()};
-        cache.insert(q.value(0).toString(), info);
+        if (cancelled()) return {};
+        auto& row = rows.emplaceBack();
+        row.id = query.value(0).toLongLong();
+        row.path = query.value(1).toString();
+        row.album = query.value(2).toString();
+        row.duration_ms = query.value(3).toLongLong();
+        auto& info = row.info;
+        info.bytes = query.isNull(4) ? -1 : query.value(4).toLongLong();
+        info.modified = query.value(5).toLongLong();
+        info.loudness = query.value(6).toDouble();
+        info.peak = query.value(7).toDouble();
+        if (review)
+        {
+            info.range = query.value(8).toDouble();
+            info.high = query.value(9).toDouble();
+            info.bitrate = query.value(10).toInt();
+            info.errors = query.value(11).toBool();
+            info.hash = query.value(12).toByteArray();
+            info.fingerprint = query.value(13).toByteArray();
+        }
     }
-    return read_completed(q, "分析结果");
+    if (!read_completed(query, "读取录音测量结果")) return {};
+    return rows;
 }
 
-bool database_manager::store_measurement(const QString& path, const recording_info& m)
+static bool write_measurements(QSqlDatabase& db, QList<measured_track>& batch)
 {
-    const auto edit = jobs_.edit();
-    QSqlQuery q(db_);
-    q.prepare("INSERT OR REPLACE INTO Measurements SELECT song_id,?,?,?,?,?,?,?,?,?,? FROM Songs WHERE file_path=?");
-    q.addBindValue(m.bytes);
-    q.addBindValue(m.modified);
-    q.addBindValue(m.loudness);
-    q.addBindValue(m.peak);
-    q.addBindValue(m.range);
-    q.addBindValue(m.high);
-    q.addBindValue(m.bitrate);
-    q.addBindValue(m.errors);
-    q.addBindValue(m.hash);
-    q.addBindValue(m.fingerprint.isNull() ? QByteArray("") : m.fingerprint);
-    q.addBindValue(path);
-    return q.exec() && q.numRowsAffected() == 1;
+    batch.removeIf([](const measured_track& track) { return !track.info.current(track.path); });
+    if (batch.isEmpty()) return true;
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return false;
+    QSqlQuery q(db);
+    if (!q.prepare("INSERT OR REPLACE INTO Measurements SELECT song_id,?,?,?,?,?,?,?,?,?,? "
+                   "FROM Songs WHERE song_id=? AND file_path=?")) return false;
+    for (auto& track : batch)
+    {
+        const auto& m = track.info;
+        q.bindValue(0, m.bytes);
+        q.bindValue(1, m.modified);
+        q.bindValue(2, m.loudness);
+        q.bindValue(3, m.peak);
+        q.bindValue(4, m.range);
+        q.bindValue(5, m.high);
+        q.bindValue(6, m.bitrate);
+        q.bindValue(7, m.errors);
+        q.bindValue(8, m.hash);
+        q.bindValue(9, m.fingerprint.isNull() ? QByteArray("") : m.fingerprint);
+        q.bindValue(10, track.id);
+        q.bindValue(11, track.path);
+        if (!q.exec()) return false;
+        if (!q.numRowsAffected()) track.path.clear();
+    }
+    batch.removeIf([](const measured_track& track) { return track.path.isEmpty(); });
+    return transaction.commit();
+}
+
+void database_manager::store_measurements(QList<measured_track> batch, std::function<void(QList<measured_track>)> done)
+{
+    jobs_.enqueue([this, batch = std::move(batch), done = std::move(done)](QSqlDatabase& db) mutable
+    {
+        if (!db.isOpen() || !write_measurements(db, batch)) batch.clear();
+        QMetaObject::invokeMethod(this, [done = std::move(done), batch = std::move(batch)]() mutable
+        {
+            done(std::move(batch));
+        }, Qt::QueuedConnection);
+    });
 }
 
 bool database_manager::merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected)

@@ -1,9 +1,7 @@
 #include "measurement.h"
-#include "../playlist_data.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QRegularExpression>
-#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -41,31 +39,68 @@ std::optional<recording_info> recording_info::parse(const QByteArray& log, const
     return info;
 }
 
-float playback_gain(normalization mode, const QString& path, const QList<Song>& songs, const recording_cache& cache)
+void normalization_index::add(const QString& path, const QString& album, qint64 duration_ms, recording_info info)
+{
+    if (tracks_.contains(path)) remove(path);
+    if (info.peak > -70 && !album.trimmed().isEmpty())
+    {
+        const album_key key{QFileInfo(path).path(), album};
+        auto& summary = albums_[key];
+        const double duration = static_cast<double>(qMax<qint64>(1, duration_ms));
+        summary.energy += duration * std::pow(10., info.loudness / 10.);
+        summary.weight += duration;
+        summary.peak = qMax(summary.peak, info.peak);
+        summary.members.insert(path, duration);
+        membership_.insert(path, key);
+    }
+    tracks_.insert(path, std::move(info));
+}
+
+void normalization_index::remove(const QString& path)
+{
+    tracks_.remove(path);
+    const auto group = albums_.find(membership_.take(path));
+    if (group == albums_.end()) return;
+    group->members.remove(path);
+    if (group->members.isEmpty())
+    {
+        albums_.erase(group);
+        return;
+    }
+    group->energy = group->weight = 0;
+    group->peak = -70;
+    for (auto it = group->members.cbegin(); it != group->members.cend(); ++it)
+    {
+        const auto m = tracks_.constFind(it.key());
+        group->energy += it.value() * std::pow(10., m->loudness / 10.);
+        group->weight += it.value();
+        group->peak = qMax(group->peak, m->peak);
+    }
+}
+
+bool normalization_index::affects(normalization mode, const QString& current, const QString& changed) const
+{
+    if (mode == normalization::off) return false;
+    if (current == changed) return true;
+    if (mode != normalization::album) return false;
+    const auto key = membership_.constFind(current);
+    return key != membership_.cend() && *key == membership_.value(changed);
+}
+
+float normalization_index::gain(normalization mode, const QString& path) const
 {
     if (mode == normalization::off) return 1;
-    const auto current = cache.constFind(path);
-    if (current == cache.cend() || !current->current(path) || current->peak <= -70) return 1;
+    const auto current = tracks_.constFind(path);
+    if (current == tracks_.cend() || !current->current(path) || current->peak <= -70) return 1;
     double loudness = current->loudness;
     double peak = current->peak;
     if (mode == normalization::album)
     {
-        const auto track = std::find_if(songs.cbegin(), songs.cend(), [&](const Song& t){ return t.file_path == path; });
-        if (track != songs.cend() && !track->album.trimmed().isEmpty())
+        const auto album = albums_.constFind(membership_.value(path));
+        if (album != albums_.cend())
         {
-            const QString folder = QFileInfo(path).path();
-            double energy = 0, weight = 0;
-            for (const auto& song : songs)
-            {
-                if (song.album != track->album || QFileInfo(song.file_path).path() != folder) continue;
-                const auto m = cache.constFind(song.file_path);
-                if (m == cache.cend() || m->peak <= -70) continue;
-                const double duration = static_cast<double>(qMax<qint64>(1, song.duration_ms));
-                energy += duration * std::pow(10., m->loudness / 10.);
-                weight += duration;
-                peak = qMax(peak, m->peak);
-            }
-            if (weight > 0) loudness = 10. * std::log10(energy / weight);
+            loudness = 10. * std::log10(album->energy / album->weight);
+            peak = album->peak;
         }
     }
     const double db = std::min({-18. - loudness, -1. - peak, 10.});
@@ -123,11 +158,12 @@ bool similar(const signature& a, const signature& b)
 }
 }
 
-recording_groups match_recordings(const recording_cache& cache)
+recording_groups match_recordings(const recording_cache& cache, const std::function<bool()>& cancelled)
 {
     QVector<signature> tracks;
     for (auto it = cache.cbegin(); it != cache.cend(); ++it)
     {
+        if (cancelled && cancelled()) return {};
         const auto& raw = it->fingerprint;
         if (raw.size() % 4) continue;
         QVector<quint32> words(raw.size()/4);
@@ -138,25 +174,63 @@ recording_groups match_recordings(const recording_cache& cache)
     {
         return a.words.size() == b.words.size() ? a.path < b.path : a.words.size() < b.words.size();
     });
-    QList<QList<const signature*>> groups;
-    qsizetype first = 0;
+    struct group
+    {
+        QList<const signature*> members;
+        bool identical = true;
+    };
+    QList<group> groups;
+    QHash<QByteArray, QList<qsizetype>> by_hash;
+    QList<qsizetype> audible;
     for (const auto& track : std::as_const(tracks))
     {
-        if (QThread::currentThread()->isInterruptionRequested()) return {};
-        while (first < groups.size() && groups[first].first()->words.size() + 80 < track.words.size()) ++first;
-        auto group = std::find_if(groups.begin() + first, groups.end(), [&](const auto& g)
+        if (cancelled && cancelled()) return {};
+        const auto n = track.words.size();
+        const bool comparable = n >= 360 && track.info->peak > -70;
+        auto& exact = by_hash[track.info->hash];
+        qsizetype match = groups.size();
+        const auto search = [&](const QList<qsizetype>& candidates, qsizetype min_words)
         {
-            return std::all_of(g.cbegin(), g.cend(), [&](const auto* other){ return similar(track, *other); });
-        });
-        if (group != groups.end()) group->append(&track);
-        else groups.append(QList<const signature*>{&track});
+            const auto first = std::lower_bound(candidates.cbegin(), candidates.cend(), min_words, [&](qsizetype i, qsizetype words)
+            {
+                return groups.at(i).members.first()->words.size() < words;
+            });
+            for (auto it = first; it != candidates.cend() && *it < match; ++it)
+            {
+                if (cancelled && cancelled()) return;
+                const auto& candidate = groups.at(*it);
+                const auto& members = candidate.members;
+                if ((candidate.identical && track.info->hash == members.first()->info->hash) ||
+                    std::all_of(members.cbegin(), members.cend(), [&](const auto* other) { return similar(track, *other); }))
+                {
+                    match = *it;
+                    break;
+                }
+            }
+        };
+        // 首成员决定候选范围。保留原来的首个匹配组和组内逐一验证，
+        // 长度为 m 的较短指纹须满足 n - m <= m / 10，即 m >= n - n / 11。
+        search(exact, n - 80);
+        if (comparable) search(audible, qMax(n - 80, n - n / 11));
+        if (match == groups.size())
+        {
+            exact.append(match);
+            if (comparable) audible.append(match);
+            groups.append({{&track}, true});
+        }
+        else
+        {
+            auto& candidate = groups[match];
+            candidate.identical &= track.info->hash == candidate.members.first()->info->hash;
+            candidate.members.append(&track);
+        }
     }
     recording_groups results;
     for (const auto& group : std::as_const(groups))
     {
-        if (group.size() < 2) continue;
+        if (group.members.size() < 2) continue;
         QStringList paths;
-        for (const auto* entry : group) paths << entry->path;
+        for (const auto* entry : group.members) paths << entry->path;
         results.append(paths);
     }
     return results;

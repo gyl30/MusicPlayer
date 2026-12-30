@@ -60,8 +60,9 @@ class database_manager : public QObject
     bool reset_scan_results(const QStringList& file_paths);
     void save_scan_results(const QStringList& paths, const QMap<QString, scanned_song>& results);
 
-    bool load_measurements(recording_cache& cache);
-    bool store_measurement(const QString& path, const recording_info& info);
+    static std::optional<QList<measured_track>> load_measurements(
+        const QString& path, bool review, const std::function<bool()>& cancelled);
+    void store_measurements(QList<measured_track> batch, std::function<void(QList<measured_track>)> done);
     bool merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected);
     void increment_play_count(const QString& file_path);
     void queue_play_count(const QString& file_path);

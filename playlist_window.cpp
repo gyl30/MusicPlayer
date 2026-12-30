@@ -838,6 +838,12 @@ void playlist_window::setup_connections()
     {
         controller_->set_normalization_gain(analysis->gain(session_->queue.path()));
     });
+    connect(analysis, &library_analysis::measurements_changed, this, [this, analysis](const QStringList& paths)
+    {
+        const auto& current = queue_.path();
+        if (std::any_of(paths.cbegin(), paths.cend(), [&](const QString& path) { return analysis->affects(current, path); }))
+            controller_->set_normalization_gain(analysis->gain(current));
+    });
     connect(analysis, &library_analysis::merged, this, [this](const QString& removed)
     {
         if (session_->queue.path() == removed) on_stop_requested();

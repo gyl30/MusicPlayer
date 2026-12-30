@@ -541,8 +541,12 @@ private slots:
         manager.increment_play_count(copy);
         manager.increment_play_count(tone_);
         QSignalSpy finished(analysis, &library_analysis::finished);
+        QSignalSpy changed(analysis, &library_analysis::measurements_changed);
         analysis->start(true);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        QStringList measured;
+        for (const auto& batch : std::as_const(changed)) measured += batch.first().toStringList();
+        QCOMPARE(measured.size(), 2);
         QCOMPARE(analysis->cache().size(), 2);
         QCOMPARE(analysis->groups().size(), 1);
         QCOMPARE(analysis->groups().first().size(), 2);
@@ -569,6 +573,22 @@ private slots:
         QCOMPARE(q.value(1).toInt(), 1);
         QVERIFY(QFileInfo::exists(copy));
         QVERIFY(QFileInfo::exists(tone_));
+        q.finish();
+
+        finished.clear();
+        analysis->start(true);
+        analysis->cancel();
+        analysis->start(false);
+        analysis->set_mode(normalization::album);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
+        QVERIFY(!finished.first().first().toBool());
+        QCOMPARE(analysis->cache().size(), 1);
+        QVERIFY(analysis->cache().value(tone_).fingerprint.isEmpty());
+        QVERIFY(analysis->cache().value(tone_).hash.isEmpty());
+        QVERIFY(analysis->gain(tone_) > 1.F);
+        analysis->start(true);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 5000);
+        QVERIFY(!analysis->cache().value(tone_).hash.isEmpty());
     }
 
     void recording_gain_and_matching()
@@ -598,13 +618,28 @@ private slots:
         QCOMPARE(match_recordings(cache).size(), 1);
         cache[copy].fingerprint.replace(300, 1400, QByteArray(1400, 0));
         QVERIFY(match_recordings(cache).isEmpty());
-        QList<Song> songs{{tone_, {}, 1000, {}, {}, "专辑"}, {copy, {}, 1000, {}, {}, "专辑"}};
-        QVERIFY(qAbs(playback_gain(normalization::track, copy, songs, cache) - 1.12202F) < 0.0001F);
-        const auto gain = playback_gain(normalization::album, copy, songs, cache);
+        cache[copy].hash = a.hash;
+        cache[copy].peak = -80;
+        QCOMPARE(match_recordings(cache).size(), 1);
+        cache[copy].hash = b.hash;
+        QVERIFY(match_recordings(cache).isEmpty());
+        normalization_index index;
+        index.add(tone_, "专辑", 1000, a);
+        index.add(copy, "专辑", 1000, b);
+        QVERIFY(qAbs(index.gain(normalization::track, copy) - 1.12202F) < 0.0001F);
+        const auto gain = index.gain(normalization::album, copy);
         QVERIFY(gain < 1.F);
-        QCOMPARE(gain, playback_gain(normalization::album, tone_, songs, cache));
-        cache[copy].bytes += 1;
-        QCOMPARE(playback_gain(normalization::track, copy, songs, cache), 1.F);
+        QCOMPARE(gain, index.gain(normalization::album, tone_));
+        QVERIFY(index.affects(normalization::album, tone_, copy));
+        QVERIFY(!index.affects(normalization::track, tone_, copy));
+        index.add(copy + "/other", "专辑", 20000, b);
+        QCOMPARE(gain, index.gain(normalization::album, tone_));
+        QVERIFY(!index.affects(normalization::album, tone_, copy + "/other"));
+        index.remove(tone_);
+        QCOMPARE(index.gain(normalization::album, copy), index.gain(normalization::track, copy));
+        ++b.bytes;
+        index.add(copy, "专辑", 1000, b);
+        QCOMPARE(index.gain(normalization::track, copy), 1.F);
     }
 
     void database_connection_lifecycle()

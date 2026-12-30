@@ -1,6 +1,9 @@
 #pragma once
 
 #include <QObject>
+#include <QFutureWatcher>
+#include <QThreadPool>
+#include <memory>
 #include <QQueue>
 #include <QSet>
 #include <QTimer>
@@ -10,7 +13,7 @@
 class database_manager;
 class QProcess;
 
-// 所有 SQLite 读写都在主线程。解码在子进程进行，指纹比较使用独立的可取消线程。
+struct analysis_snapshot;
 class library_analysis final : public QObject
 {
     Q_OBJECT
@@ -24,32 +27,41 @@ public:
     void set_mode(normalization mode);
     normalization mode() const { return mode_; }
     float gain(const QString& path) const;
+    bool affects(const QString& current, const QString& changed) const { return index_.affects(mode_, current, changed); }
     bool busy() const { return busy_; }
     QString progress() const;
     const recording_groups& groups() const { return groups_; }
-    const recording_cache& cache() const { return cache_; }
+    const recording_cache& cache() const { return index_.tracks(); }
     bool merge(const QString& keep, const QString& remove);
     QList<LibrarySong> review_rows(const QList<LibrarySong>& library) const;
 
 signals:
     void updated();
+    void measurements_changed(const QStringList& paths);
     void progress_changed(const QString& text);
     void finished(bool review, const QString& message);
     void merged(const QString& removed, const QList<qint64>& playlists);
 
 private:
     void pump();
-    void launch(const QString& path);
+    void launch(measured_track track);
+    void flush();
     void finish();
     database_manager* db_;
     QTimer debounce_;
     normalization mode_ = normalization::off;
-    QList<Song> songs_;
-    recording_cache cache_;
+    normalization_index index_;
+    QThreadPool pool_;
+    QFutureWatcher<std::shared_ptr<analysis_snapshot>>* loading_ = nullptr;
+    quint64 generation_ = 0;
+    qsizetype count_ = 0;
+    qsizetype writing_ = 0;
+    QTimer flush_timer_;
+    QList<measured_track> batch_;
     recording_groups groups_;
-    QQueue<QString> pending_;
+    QQueue<measured_track> pending_;
     QSet<QProcess*> active_;
-    QThread* comparison_ = nullptr;
+    QFutureWatcher<recording_groups>* comparison_ = nullptr;
     int failed_ = 0;
     bool busy_ = false;
     bool review_ = false;

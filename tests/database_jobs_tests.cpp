@@ -22,6 +22,47 @@ private slots:
         QCoreApplication::setApplicationName("writer-test-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
     }
 
+    void measurement_batch()
+    {
+        database_manager db;
+        QVERIFY(db.initialize());
+        QTemporaryFile a, b;
+        QVERIFY(a.open() && b.open());
+        QVERIFY(db.add_songs_to_library({a.fileName(), b.fileName()}));
+        QList<measured_track> batch;
+        QSqlQuery query("SELECT song_id,file_path FROM Songs ORDER BY song_id");
+        while (query.next())
+        {
+            const auto path = query.value(1).toString();
+            recording_info m;
+            m.modified = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+            m.hash = QByteArray(64, 'a');
+            batch.append({query.value(0).toLongLong(), path, {}, 0, m});
+        }
+        query.finish();
+        QCOMPARE(batch.size(), 2);
+        QVERIFY(query.exec(QString("CREATE TRIGGER reject_measurement BEFORE INSERT ON Measurements "
+                                   "WHEN NEW.song_id=%1 BEGIN SELECT RAISE(ABORT,'reject'); END").arg(batch.last().id)));
+        qsizetype saved = -1;
+        const auto done = [&](const QList<measured_track>& rows) { saved = rows.size(); };
+        db.store_measurements(batch, done);
+        QTRY_COMPARE(saved, 0);
+        QVERIFY(query.exec("SELECT COUNT(*) FROM Measurements"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 0);
+        query.finish();
+        QVERIFY(query.exec("DROP TRIGGER reject_measurement"));
+        batch.append(batch.last());
+        ++batch.last().info.bytes;
+        batch[1].id = batch.first().id;
+        db.store_measurements(batch, done);
+        QTRY_COMPARE(saved, 1);
+        QVERIFY(query.exec("SELECT song_id FROM Measurements"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toLongLong(), batch.first().id);
+        QVERIFY(!query.next());
+    }
+
     void pending_edits()
     {
         QSemaphore started, resume;
