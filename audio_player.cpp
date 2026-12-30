@@ -5,6 +5,8 @@
 #include "audio_player.h"
 
 constexpr int kProgressUpdateIntervalMs = 50;
+constexpr int kBackgroundProgressMs = 300;
+constexpr int kReleaseAfterPauseMs = 3000;
 constexpr int kDrainCheckIntervalMs = 3;
 constexpr int kFastDrainWindowMs = 2 * kProgressUpdateIntervalMs;
 constexpr int kPacketEnqueueRetryDelayMs = 2;
@@ -64,6 +66,15 @@ audio_player::audio_player(QObject* parent) : QObject(parent)
         LOG_DEBUG("SDL 音频已初始化 driver {}", SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "");
     }
 
+    release_timer_ = new QTimer(this);
+    release_timer_->setSingleShot(true);
+    connect(release_timer_, &QTimer::timeout, this, [this]
+    {
+        if (!is_playing() || progress_timer_->isActive() || !device_id_ || continuation_) return;
+        // SDL 暂停时回调线程仍定期唤醒。保留解码队列，恢复时只需重开设备。
+        SDL_CloseAudioDevice(device_id_);
+        device_id_ = 0;
+    });
     progress_timer_ = new QTimer(this);
     connect(progress_timer_, &QTimer::timeout, this, &audio_player::update_progress_ui);
 }
@@ -154,6 +165,7 @@ bool audio_player::open_device(const QAudioFormat& format)
         emit playback_error(session_id_, QStringLiteral("打开音频设备失败"), QString::fromUtf8(SDL_GetError()));
         return false;
     }
+    device_format_ = format;
     LOG_INFO("音频设备已打开 session {} driver {} device {} sample_rate {} channels {} format {:#x} buffer_bytes {}",
              session_id_,
              SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "",
@@ -186,6 +198,8 @@ void audio_player::set_continuation(qint64 session, const QAudioFormat& format, 
 void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first)
 {
     if (session_id <= retired_through_.load()) return;
+    release_timer_->stop();
+    last_notified_ms_ = -1;
     const bool continuing = first && first == continuation_;
     const bool reuse = compatible(format) && (continuing || SDL_GetAudioDeviceStatus(device_id_) == SDL_AUDIO_PAUSED);
     if (!reuse) stop_playback();
@@ -225,6 +239,7 @@ void audio_player::start_prepared(qint64 session_id, const QAudioFormat& format,
 
 void audio_player::retire_stream()
 {
+    release_timer_->stop();
     progress_timer_->stop();
     if (device_id_ != 0) SDL_PauseAudioDevice(device_id_, 1);
     session_id_ = 0;
@@ -233,6 +248,7 @@ void audio_player::retire_stream()
 
 void audio_player::stop_playback()
 {
+    release_timer_->stop();
     if (session_id_ == 0 && device_id_ == 0)
     {
         return;
@@ -300,12 +316,8 @@ void audio_player::enqueue_packet(qint64 session_id, const std::shared_ptr<audio
 
 void audio_player::handle_seek(qint64 session_id, qint64 actual_seek_ms)
 {
-    if (session_id != session_id_ || device_id_ == 0)
-    {
-        return;
-    }
-
-    SDL_LockAudioDevice(device_id_);
+    if (session_id != session_id_ || !is_playing()) return;
+    if (device_id_) SDL_LockAudioDevice(device_id_);
     clear_queue();
     playback_start_offset_ms_ = actual_seek_ms;
     bytes_processed_by_device_ = 0;
@@ -313,7 +325,7 @@ void audio_player::handle_seek(qint64 session_id, qint64 actual_seek_ms)
     playback_drained_ = false;
     previous_buffer_full_ = false;
     low_water_mark_triggered_.store(true, std::memory_order_relaxed);
-    SDL_UnlockAudioDevice(device_id_);
+    if (device_id_) SDL_UnlockAudioDevice(device_id_);
     progress_timer_->setInterval(kProgressUpdateIntervalMs);
 
     emit seek_handled(session_id_);
@@ -332,15 +344,17 @@ void audio_player::pause_feeding(qint64 session_id)
         continuation_.reset();
         continuation_requested_ = false;
     }
+    // disk 驱动重新打开时会截断已输出的文件。
+    if (SDL_strcmp(SDL_GetCurrentAudioDriver(), "disk") != 0) release_timer_->start(kReleaseAfterPauseMs);
     LOG_DEBUG("音频设备已暂停 session {}", session_id_);
 }
 
 void audio_player::resume_feeding(qint64 session_id)
 {
-    if (session_id != session_id_ || device_id_ == 0 || !is_playing())
-    {
-        return;
-    }
+    if (session_id != session_id_ || !is_playing()) return;
+    release_timer_->stop();
+    if (!device_id_ && !open_device(device_format_)) return;
+    last_notified_ms_ = -1;
     fast_drain_checks_.invalidate();
     if (!playback_drained_) SDL_PauseAudioDevice(device_id_, 0);
     progress_timer_->start(kProgressUpdateIntervalMs);
@@ -497,5 +511,9 @@ void audio_player::update_progress_ui()
               buffer_latency_ms,
               current_playback_ms);
 
+    // 保留起播后的连续通知，下一首预加载依赖这些进度。
+    if (background_ && last_notified_ms_ >= 3 * kProgressUpdateIntervalMs &&
+        current_playback_ms >= last_notified_ms_ && current_playback_ms - last_notified_ms_ < kBackgroundProgressMs) return;
+    last_notified_ms_ = current_playback_ms;
     emit progress_update(session_id_, current_playback_ms);
 }

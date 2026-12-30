@@ -37,6 +37,7 @@ class playback_controller : public QObject
     void load_track_info(const QString& file_path);
     void seek(qint64 position_ms);
     void stop();
+    void set_background(bool value);
     void pause_resume();
     void set_volume(int volume_percent);
     void set_normalization_gain(float factor);
@@ -97,6 +98,7 @@ class playback_controller : public QObject
     qint64 last_position_ms_ = 0;
     std::atomic<qint64> session_id_counter_{0};
     qint64 current_session_id_ = 0;
+    bool background_ = false;
     bool is_paused_ = false;
     std::optional<qint64> seek_target_ms_;
     qint64 dispatched_seek_ms_ = 0;

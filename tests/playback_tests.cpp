@@ -4039,15 +4039,23 @@ private slots:
         controller.stop();
     }
 
+    void paused_seek_data()
+    {
+        QTest::addColumn<int>("pause_ms");
+        QTest::newRow("short") << 60;
+        QTest::newRow("long") << 3500;
+    }
+
     void paused_seek()
     {
+        QFETCH(int, pause_ms);
         playback_controller controller;
         QSignalSpy progress(&controller, &playback_controller::progress_updated);
         QSignalSpy done(&controller, &playback_controller::seek_finished);
         controller.play_file(tone_);
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
         controller.pause_resume();
-        QTest::qWait(60);
+        QTest::qWait(pause_ms);
         controller.seek(3000);
         QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty(), 1000);
         QTest::qWait(150);
@@ -4056,6 +4064,23 @@ private slots:
         QCOMPARE(progress.last().first().toLongLong(), paused_position);
         controller.pause_resume();
         QTRY_VERIFY_WITH_TIMEOUT(progress.last().first().toLongLong() > paused_position, 1000);
+        controller.stop();
+    }
+
+    void background_progress()
+    {
+        playback_controller controller;
+        QSignalSpy progress(&controller, &playback_controller::progress_updated);
+        controller.set_background(true);
+        controller.play_file(tone_);
+        QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty() && progress.last().first().toLongLong() >= 150, 1000);
+        const auto start = progress.last().first().toLongLong();
+        QTRY_VERIFY_WITH_TIMEOUT(progress.last().first().toLongLong() > start, 1000);
+        QVERIFY(progress.last().first().toLongLong() - start >= 300);
+        controller.set_background(false);
+        progress.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(progress.size() >= 3, 1000);
+        QVERIFY(progress.last().first().toLongLong() - progress.first().first().toLongLong() < 500);
         controller.stop();
     }
 

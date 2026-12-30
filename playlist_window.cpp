@@ -323,9 +323,16 @@ void playlist_window::closeEvent(QCloseEvent* event)
     }
 }
 
+void playlist_window::hideEvent(QHideEvent* event)
+{
+    QMainWindow::hideEvent(event);
+    controller_->set_background(true);
+}
+
 void playlist_window::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    controller_->set_background(isMinimized());
     if (auto* handle = windowHandle()) handle->installEventFilter(this);
 }
 
@@ -738,6 +745,7 @@ void playlist_window::update_lyrics_geometry()
 void playlist_window::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && controller_) controller_->set_background(!isVisible() || isMinimized());
     if (event->type() == QEvent::StyleChange && !window_buttons_.isEmpty()) arrange_title_bar();
     if (event->type() == QEvent::WindowStateChange && lyrics_panel_ != nullptr)
     {

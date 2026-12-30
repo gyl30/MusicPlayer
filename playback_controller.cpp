@@ -262,6 +262,14 @@ void playback_controller::reset_session()
     current_session_id_ = 0;
 }
 
+void playback_controller::set_background(bool value)
+{
+    if (background_ == value) return;
+    background_ = value;
+    if (player_)
+        QMetaObject::invokeMethod(player_, [player = player_, value] { player->set_background(value); }, Qt::QueuedConnection);
+}
+
 void playback_controller::pause_resume()
 {
     if (!is_media_loaded_)
@@ -370,6 +378,7 @@ void playback_controller::create_player()
 {
     player_thread_ = new QThread(this);
     player_ = new audio_player();
+    player_->set_background(background_);
     player_->set_normalization_gain(normalization_gain_);
     player_->set_volume(cached_volume_);
 

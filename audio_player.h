@@ -19,6 +19,7 @@ class audio_player : public QObject
    public:
     explicit audio_player(QObject* parent = nullptr);
     ~audio_player() override;
+    void set_background(bool value) { background_ = value; }
     bool driver_changed() const { return driver_ != qgetenv("SDL_AUDIODRIVER"); }
     void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
 
@@ -82,6 +83,10 @@ class audio_player : public QObject
     qint64 playback_start_offset_ms_ = 0;
     std::atomic<qint64> bytes_processed_by_device_{0};
 
+    QTimer* release_timer_ = nullptr;
+    QAudioFormat device_format_;
+    bool background_ = false;
+    qint64 last_notified_ms_ = -1;
     QTimer* progress_timer_ = nullptr;
     QElapsedTimer fast_drain_checks_;
 
