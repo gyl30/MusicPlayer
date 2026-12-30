@@ -402,8 +402,16 @@ impl Engine {
             if changed {
                 self.invalidate_analysis()?;
             }
+            if changed || changes.manual {
+                self.reload(audio)?;
+            } else if !self.maintain(audio)? {
+                self.preload = Preload::Refresh;
+                self.catalog.invalidate_library();
+                if self.state.playlist.is_none() {
+                    self.catalog.display(&self.db, &mut self.state)?;
+                }
+            }
             self.folders.unavailable = changes.unavailable;
-            self.reload(audio)?;
             let paths = self.db.pending_paths()?;
             if !paths.is_empty() {
                 self.enqueue(paths, ScanKind::Recover)?;

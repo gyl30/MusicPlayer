@@ -480,6 +480,45 @@ fn reloading_and_restoring_agree_after_another_window_deletes_a_playlist() {
 }
 
 #[test]
+fn offline_drive_only_changes_the_library_view() -> Result<()> {
+    let dir = tempdir()?;
+    let song = dir.path().join("断线.wav");
+    let mut db = Library::open(dir.path())?;
+    let list = db.playlists()?[0].id;
+    db.import(
+        Some(list),
+        &[Track {
+            path: song.to_str().unwrap().into(),
+            title: "断线".into(),
+            ..Track::default()
+        }],
+    )?;
+    let mut engine = Engine::new(db, "offline".into())?;
+    let mut audio = Output::default();
+    engine.apply(Command::Search("断".into()), &mut audio)?;
+    let tree = engine.state.tree.clone();
+    let mut offline = folders::Changes::default();
+    offline.unavailable.insert(song.clone());
+    engine.sync_folders(offline, &mut audio)?;
+    assert!(Arc::ptr_eq(&tree, &engine.state.tree));
+    assert_eq!(engine.state.tracks.len(), 1);
+    let id = engine.state.tracks[0].id;
+    engine.apply(Command::Open(None), &mut audio)?;
+    assert!(engine.state.tracks[0].unavailable);
+
+    std::fs::write(&song, [])?;
+    let mut stale = folders::Changes::default();
+    stale.before.push_str("stale");
+    assert!(!engine.sync_folders(stale, &mut audio)?);
+    assert!(engine.state.tracks[0].unavailable);
+    engine.sync_folders(folders::Changes::default(), &mut audio)?;
+    assert_eq!(engine.state.tracks[0].id, id);
+    assert!(!engine.state.tracks[0].unavailable);
+    assert_eq!(engine.state.query, "断");
+    Ok(())
+}
+
+#[test]
 fn opening_library_includes_playlists_imported_by_another_window() -> Result<()> {
     let dir = tempdir()?;
     let mut reader = Engine::new(Library::open(dir.path())?, "reader".into())?;
