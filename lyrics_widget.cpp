@@ -362,8 +362,12 @@ void lyrics_widget::on_animation_timer()
         scroll_clock_.start();
     }
     const double t = qMin(1.0, static_cast<double>(scroll_clock_.elapsed()) / kScrollDurationMs);
-    current_scroll_y_ = scroll_from_ + (target - scroll_from_) * t * t * (3.0 - 2.0 * t);
-    if (t >= 1.0 || scroll_from_ == target) animation_timer_->stop();
+    const double scale = devicePixelRatioF();
+    const auto remaining = qRound64((scroll_from_ - target) * (1.0 - t * t * (3.0 - 2.0 * t)) * scale);
+    if (remaining == 0) animation_timer_->stop();
+    const double next = target + static_cast<double>(remaining) / scale;
+    if (next == current_scroll_y_) return;
+    current_scroll_y_ = next;
     update();
 }
 

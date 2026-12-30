@@ -182,9 +182,9 @@ export component PlayerWindow inherits Window {
                 root.scroll-phase = 0;
             }
             root.scroll-phase = min(1, root.scroll-phase + 16 / 380);
-            lyrics-list.content-y = root.scroll-phase == 1 ? root.scroll-to :
-                root.scroll-from + (root.scroll-to - root.scroll-from) *
-                root.scroll-phase * root.scroll-phase * (3 - 2 * root.scroll-phase);
+            let t = root.scroll-phase;
+            let remaining = (root.scroll-from - root.scroll-to) * (1 - t * t * (3 - 2 * t));
+            lyrics-list.content-y = root.scroll-to + round(remaining / 1phx) * 1phx;
         }
     }
     changed editing => { if root.editing {root.searching = false; input.focus(); input.select-all();} }
