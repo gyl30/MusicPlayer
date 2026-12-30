@@ -1080,6 +1080,13 @@ private slots:
         QCOMPARE(manager->get_playlist_by_id(target).songs.first().file_path, extra);
         QVERIFY(selected.isValid());
         QVERIFY(selected.data(Qt::ToolTipRole).toString().contains(manager->get_playlist_by_id(target).name));
+        QVERIFY(manager->rename_playlist(target, "新的目标"));
+        QVERIFY(selected.data(Qt::ToolTipRole).toString().contains("新的目标"));
+        QVERIFY(manager->remove_songs_from_playlist(target, {0}));
+        QVERIFY(selected.data(Qt::ToolTipRole).toString().contains("未加入歌单"));
+        QVERIFY(manager->add_songs_to_playlist(target, {extra}));
+        QCOMPARE(selected.data(Qt::UserRole).toString(), extra);
+        QVERIFY(selected.data(Qt::ToolTipRole).toString().contains("新的目标"));
 
         QTest::keyClick(&window, Qt::Key_F, Qt::ControlModifier);
         QTest::keyClicks(window.findChild<QLineEdit*>("songSearchEdit"), "extra");

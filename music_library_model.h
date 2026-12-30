@@ -25,7 +25,7 @@ class music_library_model final : public QAbstractItemModel
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
     void load(QList<LibrarySong> entries, grouping mode, bool review);
-    bool update_memberships(const QList<LibrarySong>& entries);
+    bool update_memberships(const playlist_delta& delta);
     bool contains_path(const QString& path) const { return by_path_.find(path) != by_path_.end(); }
     void update_tags(const QMap<QString, scanned_song>& tags);
     void regroup(grouping mode);
@@ -39,7 +39,6 @@ class music_library_model final : public QAbstractItemModel
    private:
     struct details
     {
-        QStringList playlists;
         QString search;
         mutable std::optional<bool> available;
         track_id id = -1;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include "song_delegate.h"
 #include "song_text.h"
+#include "playlist_catalog.h"
 #include "track_store.h"
 
 music_library_model::music_library_model(QObject* parent, std::shared_ptr<track_store> store)
@@ -87,7 +88,9 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
         case Qt::ToolTipRole:
         {
             QStringList tip = song_tooltip_lines(song);
-            tip.append(meta.playlists.isEmpty() ? QStringLiteral("未加入歌单") : QString("所在歌单：%1").arg(meta.playlists.join("、")));
+            const auto playlists = playlist_catalog::playlists_for(meta.id);
+            if (!playlists) tip.append(QStringLiteral("歌单读取失败"));
+            else tip.append(playlists->isEmpty() ? QStringLiteral("未加入歌单") : QString("所在歌单：%1").arg(playlists->join("、")));
             if (!available()) tip.append(QStringLiteral("文件不存在或无法访问"));
             return tip.join('\n');
         }
@@ -129,7 +132,7 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
         by_path_.emplace(entry.song.file_path, songs_.size());
         auto text = song_search_text(entry.song);
         if (snapshot_ && snapshot_->text(entry.id) == text) text = {};
-        details_.append({std::move(entry.playlists), std::move(text), {}, entry.id});
+        details_.append({std::move(text), {}, entry.id});
         songs_.append(std::move(entry.song));
     }
     order_ = sorted_song_order(songs_);
@@ -138,18 +141,16 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
     endResetModel();
 }
 
-bool music_library_model::update_memberships(const QList<LibrarySong>& entries)
+bool music_library_model::update_memberships(const playlist_delta& delta)
 {
-    if (entries.size() != songs_.size()) return false;
-    for (qsizetype i = 0; i < entries.size(); ++i)
-        if (entries[i].song.file_path != songs_[i].file_path) return false;
-
-    for (qsizetype i = 0; i < entries.size(); ++i)
+    if (review_ || (delta.appended.isEmpty() && delta.removed.isEmpty())) return false;
+    for (const auto id : delta.appended + delta.removed)
     {
-        if (details_[i].playlists == entries[i].playlists) continue;
-        details_[i].playlists = entries[i].playlists;
-        const auto idx = find_song(entries[i].song.file_path);
-        if (idx.isValid()) emit dataChanged(idx, idx, {Qt::ToolTipRole});
+        const auto it = std::lower_bound(details_.cbegin(), details_.cend(), id,
+                                        [](const details& item, track_id value) { return item.id < value; });
+        if (it == details_.cend() || it->id != id) return false;
+        const auto cell = index(it->row, 0, index(it->parent_row, 0));
+        if (cell.isValid()) emit dataChanged(cell, cell, {Qt::ToolTipRole});
     }
     return true;
 }

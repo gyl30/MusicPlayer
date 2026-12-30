@@ -21,6 +21,7 @@ std::optional<QList<qint64>> song_ids(qint64 playlist_id);
 std::optional<QMap<QString, qint64>> members(qint64 playlist_id, const QStringList& paths);
 snapshot load(const playlist_manager& source, qint64 playlist_id, const QString& name);
 std::optional<qint64> song_id(const QString& path);
+std::optional<QStringList> playlists_for(track_id id);
 std::optional<Song> read(qint64 id);
 }
 #endif

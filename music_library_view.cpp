@@ -15,6 +15,7 @@
 #include "music_library_view.h"
 #include "filtered_selection_model.h"
 #include "playlist_manager.h"
+#include "playlist_catalog.h"
 #include "analysis/library_analysis.h"
 #include <QToolTip>
 #include "song_delegate.h"
@@ -76,14 +77,10 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     connect(new QShortcut(QKeySequence::Delete, this, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &music_library_view::on_delete_action);
 
     connect(manager_, &playlist_manager::library_changed, this, &music_library_view::refresh_when_visible);
-    const auto playlist_changed = [this]
+    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, [this](qint64, const playlist_delta& delta)
     {
-        if (isVisible()) refresh(!dirty_ && !reviewing_);
-        else dirty_ = true;
-    };
-    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, playlist_changed);
-    connect(manager_, &playlist_manager::playlist_removed, this, playlist_changed);
-    connect(manager_, &playlist_manager::playlist_renamed, this, playlist_changed);
+        if (dirty_ || !model_->update_memberships(delta)) refresh_when_visible();
+    });
     connect(manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
     {
         if (dirty_ || reviewing_ || !isVisible()) return refresh_when_visible();
@@ -145,6 +142,7 @@ QStringList music_library_view::song_paths()
 
 bool music_library_view::contains_path(const QString& path)
 {
+    if (dirty_ && !reviewing_) return playlist_catalog::song_id(path).has_value();
     if (dirty_) refresh();
     return model_->contains_path(path);
 }
@@ -173,7 +171,7 @@ void music_library_view::refresh_when_visible()
     if (isVisible()) refresh();
 }
 
-void music_library_view::refresh(bool memberships_only)
+void music_library_view::refresh()
 {
     bool readable = false;
     auto entries = manager_->get_library_songs(&readable);
@@ -186,7 +184,6 @@ void music_library_view::refresh(bool memberships_only)
         update_empty_hint();
         return;
     }
-    if (memberships_only && model_->update_memberships(entries)) return;
     update_rows([&] { model_->load(std::move(entries), grouping_, reviewing_); });
     setColumnWidth(1, duration_column_width(this, model_->durations()));
 }
@@ -316,15 +313,16 @@ void music_library_view::add_selected_to_playlist(qint64 playlist_id)
     {
         return;
     }
-    QSet<QString> existing;
-    for (const auto& song : manager_->get_playlist_by_id(playlist_id).songs)
+    const auto existing = playlist_catalog::members(playlist_id, paths);
+    if (!existing)
     {
-        existing.insert(song.file_path);
+        QMessageBox::warning(this, "读取失败", "歌单读取失败，没有进行任何修改，请稍后重试。");
+        return;
     }
     QStringList to_add;
     for (const QString& path : paths)
     {
-        if (!existing.contains(path)) to_add.append(path);
+        if (!existing->contains(path)) to_add.append(path);
     }
     if (to_add.isEmpty())
     {

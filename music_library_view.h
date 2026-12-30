@@ -50,7 +50,7 @@ class music_library_view : public QTreeView
     void resizeEvent(QResizeEvent* event) override;
 
    private:
-    void refresh(bool memberships_only = false);
+    void refresh();
     void update_rows(const std::function<void()>& change);
     void refresh_when_visible();
     void update_empty_hint();

@@ -68,6 +68,19 @@ std::optional<qint64> song_id(const QString& path)
     return query.value(0).toLongLong();
 }
 
+std::optional<QStringList> playlists_for(track_id id)
+{
+    QSqlQuery query;
+    if (!query.prepare("SELECT p.name FROM Playlists p JOIN PlaylistSongs ps USING(playlist_id) "
+                       "WHERE ps.song_id=? ORDER BY p.playlist_id")) return {};
+    query.addBindValue(id);
+    if (!query.exec()) return {};
+    QStringList names;
+    while (query.next()) names.append(query.value(0).toString());
+    if (query.lastError().isValid()) return {};
+    return names;
+}
+
 std::optional<Song> read(qint64 id)
 {
     QSqlQuery query;
