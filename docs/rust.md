@@ -2,7 +2,7 @@
 
 在仓库根目录执行命令。通过 rustup 安装 Rust 后，Cargo 会使用
 [`rust-toolchain.toml`](../rust-toolchain.toml) 指定的工具链。
-首次构建需要下载依赖。各界面都是独立的软件包，名称与可执行文件同名。
+首次构建需要下载依赖。默认运行目标是 `musicplayer-slint`。
 
 ## Linux 开发环境
 
@@ -10,48 +10,36 @@
 
 ```sh
 sudo apt-get install build-essential pkg-config libasound2-dev fonts-noto-cjk \
-    libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
+    libfontconfig1-dev libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev
 ```
 
 Cargo 通过 `ffmpeg-next` 链接本机 FFmpeg，启用 `format` 和 `software-resampling`。
 构建时 bindgen 需要 libclang。Rust 版无需先构建 Qt 版。
 
-根据目标补充系统依赖。下表列出 Linux 上主要的附加依赖。
-
-| 目标 | 附加依赖或运行条件 |
-| --- | --- |
-| `musicplayer-egui` | 桌面 OpenGL 或 EGL 驱动 |
-| `musicplayer-gpui` | `libxkbcommon-dev libxkbcommon-x11-dev` 和可用的 GPU 驱动 |
-| `musicplayer-gtk4` | GTK 4.6 或更新版本的 `libgtk-4-dev` |
-| `musicplayer-iced` | 使用 tiny-skia 软件渲染 |
-| `musicplayer-slint` | `libfontconfig1-dev`，使用 winit 和软件渲染 |
-| `musicplayer-tauri` | `libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev`，前端是本地静态文件，无需 Node.js |
-
-使用 rfd 的界面在 Linux 通过桌面门户打开文件选择器，桌面会话需要运行
+Slint 使用 winit 窗口后端和软件渲染。在 Linux 上，rfd 通过桌面门户打开文件选择器，桌面会话需要运行
 `xdg-desktop-portal` 和对应后端。有系统托盘时，关闭窗口会隐藏播放器，
 首次隐藏时会发送桌面通知。没有系统托盘时，关闭窗口会退出程序。
 
 ## 构建与运行
 
-只构建一个版本时无需安装其他 UI 的开发库。以下示例编译 iced，再导入一个本地目录。
-也可以在 `--` 后传入多个文件或文件夹。导入只记录原始路径。
+在仓库根目录构建并运行。可在 `--` 后传入多个文件或文件夹，导入只记录原始路径。
 
 ```sh
-cargo build --locked -p musicplayer-iced
-cargo run --locked -p musicplayer-iced -- "$HOME/Music"
+cargo build --locked
+cargo run --locked -- "$HOME/Music"
+cargo build --release --locked
 ```
 
-全部目标的名称和启动命令见 [README](../README.md#rust-版)。
-发布构建的可执行文件位于 `target/release/`，调试构建位于 `target/debug/`。
+可执行文件名为 `musicplayer-slint`，发布构建位于 `target/release/`，调试构建位于 `target/debug/`。
 
 ## 界面与操作
 
-六个界面分别用各自的框架实现。首次运行时打开「歌单」页，窗口大小为 540 × 740，
+首次运行时打开「歌单」页，窗口大小为 540 × 740，
 最小为 340 × 400。通过右上方的调色板图标可切换亮色、暗色、XP 和 Mac 主题。
 
 系统进入夜间模式时，播放器自动切到暗色。退出夜间模式时，恢复最近使用的亮色、XP 或 Mac 主题。
 例如，白天使用 XP，夜间关闭播放器，第二天打开时会恢复 XP。
-手动选择立即生效，重启后也保留，直到系统再次切换明暗。六个界面分别记忆主题。
+手动选择立即生效，重启后也保留，直到系统再次切换明暗。
 Linux 通过桌面门户的 `org.freedesktop.appearance` 获取配色偏好。
 
 | 操作 | 方法 |
@@ -73,7 +61,7 @@ Linux 通过桌面门户的 `org.freedesktop.appearance` 获取配色偏好。
 搜索支持歌名、文件名、歌手和专辑。歌单页按匹配条目计数，同一首歌出现在两个歌单中会计两次。
 音乐库页按显示的歌曲计数。搜索隐藏的歌曲保留选中状态，操作只针对可见选区。
 打开搜索时，若歌词盖住列表，播放器会收起歌词。
-宽窗口会保留歌词侧栏。各界面分别记住上一次非零音量。
+宽窗口会保留歌词侧栏。播放器会记住上一次非零音量。
 列表宽度小于 460 像素时行高缩至 34 像素，达到 800 像素时分列显示歌名、歌手和专辑。
 窗口管理器、字体和渲染后端会影响具体显示效果。各端的扩展菜单项、滚动条、抗锯齿、
 背景渐变和经典主题控件与 Qt 仍有差异。
@@ -87,11 +75,10 @@ Linux 通过桌面门户的 `org.freedesktop.appearance` 获取配色偏好。
 支持播放 Opus 和读取 WebM 的标签与内嵌歌词。
 播放线程持有播放器和数据库连接，文件夹扫描由另一个线程分批返回结果。
 `player-desktop` 提供行选择、歌单菜单、系统托盘、封面取色和 SVG 图标。
-Tauri 的静态页面通过本地命令接收状态变化。
 
 - Linux 默认数据库通常位于 `~/.local/share/musicplayerrust/library.sqlite3`。
   用环境变量 `MUSICPLAYER_DATA_DIR` 指定其他目录。C++ 版继续使用自己的数据库。
-- 六个 Rust 目标共享歌曲、歌单和播放次数。首次打开旧数据库时会自动补充播放次数字段，
+- Slint 沿用已有 Rust 曲库中的歌曲、歌单和播放次数。首次打开旧数据库时会自动补充播放次数字段，
   移除歌单名的唯一性限制，保留歌单编号、曲目顺序和会话。
   移除歌单曲目保留曲库记录，从音乐库移除会同步移除
   所有歌单中的对应记录。这些操作都保留磁盘上的音频文件。
@@ -100,7 +87,7 @@ Tauri 的静态页面通过本地命令接收状态变化。
 - 导入文件夹时会跳过隐藏项，按完整路径自然排序，例如 disc 2 排在 disc 10 前面。
   首次导入时无法读取的歌曲会保留在原位置。重启或再次导入时，播放器会尝试补全标签和时长。
   同一进程中，读取失败且大小和修改时间未变的文件会跳过自动重试，可以手动刷新。
-- 各目标按可执行文件名分别保存窗口大小、主题、音量、播放模式、当前歌曲和进度。
+- Slint 继续使用自己的会话，保存窗口大小、主题、音量、播放模式、当前歌曲和进度。
   启动后保留上次位置，开始播放后才能跳转。暂停和跳转时立即保存进度，点击停止清空当前歌曲和位置。
 - 支持列表循环、单曲循环、随机和顺序播放。切换页面和搜索不会重置播放队列。
   从音乐库点播时，优先按歌曲所属的第一个歌单续播，无所属歌单时按音乐库续播。
@@ -131,16 +118,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 在 Linux 上使用 Xvfb 和隔离的 D-Bus 会话测试导入、关闭、托盘恢复、退出和会话保存。
-每个用例都创建临时曲库。可以传入一个或多个已构建的可执行文件，省略时检查全部调试目标。
+每个用例都创建临时曲库。可以传入一个或多个已构建的可执行文件，省略时检查 `target/debug/musicplayer-slint`。
 
 ```sh
-sudo apt-get install ffmpeg xvfb xauth dbus-daemon zenity python3-dbus python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil xdotool xclip
+sudo apt-get install ffmpeg xvfb xauth dbus-daemon zenity python3-dbus python3-gi gir1.2-gtk-3.0 python3-xlib python3-pil xdotool
 cargo build --workspace --locked
 /usr/bin/python3 tests/check_rust_ui.py
 /usr/bin/python3 tests/check_rust_ui.py --playback
-/usr/bin/python3 tests/check_rust_ui.py --playback target/debug/musicplayer-iced
 /usr/bin/python3 tests/check_ui_layout.py --qt build-release/MusicPlayer
-/usr/bin/python3 tests/check_ui_layout.py --lyrics --ui egui --ui iced
+/usr/bin/python3 tests/check_ui_layout.py --lyrics --ui slint
 /usr/bin/python3 tests/check_system_theme.py
 /usr/bin/python3 tests/check_ui_drag.py
 /usr/bin/python3 tests/check_ui_interaction.py --qt build-release/MusicPlayer
@@ -150,14 +136,12 @@ cargo build --workspace --locked
 ```
 
 `check_system_theme.py` 使用隔离的桌面门户，检查夜间启动、日间恢复、手动选择和重启后的实际窗口配色。
-可用 `--ui iced` 指定单个界面。
 
 `check_rust_ui.py` 默认用例模拟托盘服务。`--playback` 需要可用的音频输出，使用 xdotool 操作窗口，验证双击播放、
 切歌、暂停、跳转、静音、模式切换和调整窗口大小，重启后核对会话和窗口尺寸。
 
 `check_audio_output.py` 在临时目录启动独立的 PulseAudio 服务，播放静音 WAV。
 它先在播放时断开输出，检查自动切歌和跳转，再在暂停时断开输出。核对播放次数后，按空格继续播放，检查保存的进度是否继续前进。
-默认运行六个 Rust 版本，可用 `--ui iced` 指定一个版本。
 
 ```sh
 sudo apt-get install pulseaudio pulseaudio-utils libasound2-plugins
@@ -166,8 +150,7 @@ sudo apt-get install pulseaudio pulseaudio-utils libasound2-plugins
 
 `check_ui_layout.py` 在 1 倍缩放下采集窗口像素，检查 Tab 焦点变化、340×400 搜索时的
 空歌单排版、502 像素宽时的停止和静音操作，以及 521/522 像素处的布局切换。
-GTK4 另测在首帧显示时立即点击静音，退出后核对保存的音量。
-默认运行六个 Rust 版本，提供 `--qt` 可加入 Qt，重复使用 `--ui` 可限定检查范围。
+默认检查 Slint，提供 `--qt` 可加入 Qt，使用 `--ui` 可限定检查范围。
 `--lyrics` 需要可用的音频输出，使用临时静音 WAV 和 LRC，检查 XP 和 Mac 主题的
 当前歌词文字与背景配色。
 
@@ -179,13 +162,12 @@ GTK4 另测在首帧显示时立即点击静音，退出后核对保存的音量
 搜索部分覆盖空白输入、重复按 Ctrl+F 替换搜索词，以及宽窗口保留歌词侧栏、窄窗口收起覆盖歌词。
 在歌单和音乐库中，先选第六首，再搜索并按回车，检查 Shift+↓ 是否只选中前两首。
 另测输入最后一个字符后立即按回车，检查选中行和第二次回车播放的曲目。
-GPUI 还会通过 xclip 检查复制、剪切和无选区时的剪贴板内容。
-六个 Rust 版本还检查搜索高亮、双击标题定位、输入框内外的 Ctrl+Z，以及撤销后各歌单的顺序。
+Slint 还检查搜索高亮、双击标题定位、输入框内外的 Ctrl+Z，以及撤销后各歌单的顺序。
 暂停播放后分别检查进度条悬停预览、拖动和松手时的实际保存位置。
 用临时 LRC 测试歌词手动和自动回位，并确认点击「回到当前」没有触发下层歌词跳转。
 测试会重复触发空歌单提示，
 并从第二个 SQLite 连接删除待确认的源歌单。测试在会话记录已切到音乐库后才确认，
-退出后检查两首曲目和备份歌单的内容。GTK4 另测先删歌单再按 Delete，旧选区应失效。
+退出后检查两首曲目和备份歌单的内容。先删除源歌单再按 Delete 时，旧选区应失效。
 
 `check_ui_drag.py` 用 GTK 3 创建外部拖放源，把文件拖到第二个歌单，再对第一个歌单
 执行两次换序。每次拖放后都检查 SQLite 中的歌曲归属和顺序。
@@ -226,10 +208,10 @@ PROPTEST_RNG_SEED=20261226 PROPTEST_CASES=2048 cargo test --locked -p player-cor
 核对窗口尺寸，在退出和重启后读取各自的会话设置。点击坐标按 Linux 1 倍缩放标定。
 
 ```sh
-# 默认检查六个 Rust 调试目标。加上 --qt 可以同时检查 C++ 版。
+# 默认检查 Slint 调试目标。加上 --qt 可以同时检查 C++ 版。
 python3 tests/fuzz_ui.py --qt build-release/MusicPlayer --seed 20261226 --steps 20
-# 只重放 GTK4 退出时丢失会话的短序列。
-python3 tests/fuzz_ui.py --ui gtk4 --seed 20261226 --steps 4
+# 只重放 Slint 的前四步。
+python3 tests/fuzz_ui.py --ui slint --seed 20261226 --steps 4
 ```
 
 失败时保留输出中的目标、种子和步骤数。固定 `--seed`，减小 `--steps` 可以重放前缀。

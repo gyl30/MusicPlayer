@@ -170,7 +170,7 @@ if __name__ == "__main__":
         check(Path(sys.argv[2]), *sys.argv[3:])
     else:
         parser = argparse.ArgumentParser(description=__doc__)
-        targets = ["gtk4", "egui", "slint", "iced", "tauri", "gpui"]
+        targets = ["slint"]
         parser.add_argument("--ui", choices=targets, action="append")
         parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
         lyrics = parser.add_mutually_exclusive_group()

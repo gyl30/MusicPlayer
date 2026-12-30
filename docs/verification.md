@@ -1,13 +1,14 @@
 # 播放器响应与回归验证
 
 2026-12-26 在 Ubuntu 22.04、Qt 6.9.3、FFmpeg 9.0.1 环境测量。比较基线为
-`9ba25b3`，工作区保留了此前的 egui 按钮调整。本文分开记录用户看到的变化、核心计算和模型证明。
+`9ba25b3`。下文保留 Qt、Slint 和播放核心的历史测量，测试数量对应当时的工作区。
+当前 Rust 窗口测试使用 Slint。历史数据不能直接代表当前构建的性能。
 
 ## 验证结果
 
 Linux Release 版 Qt 通过 158 项 CTest。Rust 工作区通过 34 项测试，包含需音频设备的用例和
-手动响应基准。额外长测覆盖 8 组属性，各 1,024 次随机输入。Qt 和六个 Rust 界面各完成
-36 步操作及重启核对，另通过 21 组布局和歌词检查。六个 Rust 界面均通过托盘和播放会话测试。
+手动响应基准。额外长测覆盖 8 组属性，各 1,024 次随机输入。Qt 和 Slint 各完成
+36 步操作及重启核对，Slint 通过托盘和播放会话测试。
 首次播放验收中虚拟声卡输出过一次 ALSA I/O 警告，断言通过，完整复跑未再出现。
 本轮未验证实体声卡。版面、功能与线程行为仍可能有未覆盖的情况。
 
@@ -20,13 +21,10 @@ Linux Release 版 Qt 通过 158 项 CTest。Rust 工作区通过 34 项测试，
 
 | 界面 | 原耗时 ms | 现耗时 ms | 提速 |
 | --- | ---: | ---: | ---: |
-| iced | 65.19 | 2.70 | 24.1 倍 |
-| Tauri | 45.15 | 4.51 | 10.0 倍 |
-| GPUI | 78.29 | 14.75 | 5.3 倍 |
 | Slint | 74.00 | 18.21 | 4.1 倍 |
 
 以上覆盖一个可见操作。Xvfb 不包括物理显示器、桌面合成器和扬声器延迟。
-Qt、GTK4、egui 本轮未得出同条件加速比。不能据此声称所有日常操作提速 100 倍。
+Qt 本轮未得出同条件加速比。不能据此声称所有日常操作提速 100 倍。
 
 ## 大曲库操作
 
@@ -46,7 +44,7 @@ Release 测试通过公开的 Player 接口发送命令，每步等待预期快�
 首次搜索按需构造小写字段索引，额外内存随可搜索文本及歌单条目数增长。列表和搜索结果共享
 曲目信息。曲库更新使索引失效，分组切换使曲库索引失效。空闲时切换模式无需预建播放队列。
 Rust 的 Branch.tracks 与 Snapshot.tracks 现使用 TrackList，即 `Arc<[Arc<Track>]>`。
-仓库内六个界面已适配，直接构造这些类型的外部代码需要同步调整。
+直接构造这些类型的外部代码需要同步调整。
 核心发布快照后发出通知，单个界面最多积压一个刷新请求。进度仍由核心定期更新。
 
 ## 2026-12-28 Rust 音乐库搜索与空闲刷新
@@ -62,7 +60,7 @@ Rust 的 Branch.tracks 与 Snapshot.tracks 现使用 TrackList，即 `Arc<[Arc<T
 
 另用 GDB 计数。音乐库页跳过隐藏歌单后，构建索引从 5 次减到 1 次，查询索引从 205 次减到 41 次。
 切回歌单页时仍按当前关键词筛选。歌单重叠较少时，省去的工作也较少。计时不含前端输入延迟和绘制。
-六个 Rust 界面均用真实窗口回放音乐库和歌单搜索，核对回车定位、多选及播放结果。
+Slint 使用真实窗口回放音乐库和歌单搜索，核对回车定位、多选及播放结果。
 
 复测时把 `9014d2f` 的 `rust/core/tests/response.rs` 复制到基线，分别使用独立的 Cargo 构建目录。
 
@@ -76,7 +74,7 @@ cargo test --release --locked -p player-core --test response library_search -- -
 
 ## 2026-12-29 Rust 大歌单移除与撤销
 
-Linux Release 构建，基线为 `d960b4f`。共享核心测到 `2578ca7`，GTK4 窗口测到 `cf7b8e0`。
+Linux Release 构建，比较播放核心的 `d960b4f` 和 `2578ca7`。
 临时曲库包含 1 万首歌和 40 个歌单，
 每个歌单 1,000 首，每首歌出现在 4 个歌单。机器上同时有其他构建任务，新旧版本运行五组，每组交换先后顺序。
 每组先预热一次，再测 11 次移除和撤销。表中是五组中位数的中位数，括号中是组间范围，单位为毫秒。
@@ -85,28 +83,17 @@ Linux Release 构建，基线为 `d960b4f`。共享核心测到 `2578ca7`，GTK4
 |---|---:|---:|
 | 共享核心移除 | 28.74（28.16–30.46） | 9.56（9.27–10.02） |
 | 共享核心撤销 | 27.55（26.99–29.85） | 9.52（9.38–10.11） |
-| GTK4 移除 | 201.07（185.46–381.00） | 8.61（8.27–9.06） |
-| GTK4 撤销 | 188.61（185.12–375.18） | 8.45（8.15–8.91） |
 
 核心测试在目录扫描结束后计时，从发送命令到读取新快照，逐轮改变移除位置。
 另用 GDB 跟踪 SQLite 语句，12 次移除和 12 次撤销每次读取的歌单数从 40 降到 1。
 跨歌单移动会刷新源和目标歌单。音乐库移除或检测到其他窗口写入时仍做全量同步。
 
-GTK4 的五组结果均低于旧版，但旧版组间极差大于两版中位数之差，不能据此推算固定加速倍数。
-
-GTK4 测试使用 Xvfb 和 Cairo，从发送 Delete 或 Ctrl+Z 到第二行像素切换为预期歌曲，
-每次都核对数据库中的完整顺序。另验证移除第四首再撤销后列表顶部保持原位。
-旧版每次编辑首曲要重新绑定 205 行。新版保留未变化的控件，
-位置变化时同步条纹和操作对象。计时只覆盖这台机器上的 GTK4 首曲操作，不能外推到其他界面或整个播放器。
-核心临时库位于默认临时目录，窗口测试临时库位于内存文件系统 `/dev/shm`。
-两条路径的移除位置和存储环境不同，不能直接相减估算绘制时间。
-
-在每个版本的检出目录运行以下命令。界面测试需要 Xvfb、xdotool、Pillow 和 Python Xlib。
+复测时可以另用 Slint 窗口测量从按键到列表更新的延迟。窗口测试需要 Xvfb、xdotool、Pillow 和 Python Xlib。
 
 ```sh
 cargo test --release --locked -p player-core --test response playlist_edit -- --ignored --nocapture
-cargo build --release --locked -p musicplayer-gtk4
-TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/musicplayer-gtk4
+cargo build --release --locked
+TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/musicplayer-slint
 ```
 
 ## 2026-12-29 Rust 切歌、跳转和连续播放
@@ -117,15 +104,7 @@ TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/m
 
 | 测量路径 | 原版 | 新版 |
 |---|---:|---:|
-| GTK4 双击另一首歌到收到新信号 | 115.32（94.73 至 144.28） | 47.53（37.65 至 55.92） |
-| GTK4 拖动进度条松手到收到目标信号 | 90.40（87.29 至 92.64） | 47.73（41.85 至 49.95） |
-| 自然换曲时最长连续静音，10 个衔接点 | 88.03（43.88 至 103.85） | 0（0 至 0） |
 | 核心处理一批连续切歌和跳转命令 | 2112.93（1896.93 至 2579.81） | 66.12（58.93 至 71.25） |
-
-窗口测试在 Xvfb 中操作 GTK4，用独立的 PulseAudio 虚拟声卡录制 44.1 kHz 测试信号。
-每轮双击切歌一次，拖动一次，再观察两次自动换曲。用不同振幅和极性核对曲目与跳转位置，
-以连续 32 个目标样本的第一个所在录音块的接收时间作为终点。时间包含设备与录音缓冲。
-本次 WAV 样本没有首尾静音。这里检查衔接处是否插入静音，未测量爆音，也未验证实体设备和编码填充的影响。
 
 原版每 100 毫秒检查一次曲目是否结束。新版用后台线程预读下一首的开头，音频流在当前曲目结束时
 直接接续已准备好的数据。队列、播放模式或文件版本发生变化时重新核对候选曲目。
@@ -137,41 +116,29 @@ TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playlist.py target/release/m
 播放器会计算每一步的落点，跳过队列中已经过时的播放和跳转请求。此项计时不含界面和出声。
 
 工作区 142 项测试通过，包括 8 种音频格式、重采样恢复、随机顺序、单曲循环和外部删歌。
-六个 Rust 界面的进度跳转测试均通过。Tauri 首次在暂停后断开虚拟声卡时仍检测到音频流，
-两次单独重测和一次六端并行重测均通过，原因尚未确定。其余五端断流恢复测试均通过。
+Slint 的进度跳转和断流恢复检查均通过。
 
-复测时在两个检出目录使用 `566d7ca` 的 `tests/benchmark_playback.py`，
-将 `df1c3e2` 中的 `rust/core/tests/player.rs` 用作基线测试文件。核心测试需要音频输出。
+核心测试需要音频输出。以下命令还会单独测试当前 Slint 窗口的切歌和跳转延迟。
 窗口脚本自建虚拟声卡，依赖 PulseAudio、parec、Xvfb、xdotool、Pillow 和 Python Xlib。
 
 ```sh
 cargo test --locked --release -p player-core --test player rapid_navigation -- --ignored --nocapture
-cargo build --locked --release -p musicplayer-gtk4
-env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4
+cargo build --locked --release
+env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-slint
 ```
 
 在新版窗口测试命令末尾加 `--strict`，当任一衔接点的连续静音超过 1 毫秒时测试会失败。
 
 ## 2026-12-29 Rust 混合格式连播与播放状态
 
-GTK4 Release 在独立 PulseAudio 虚拟声卡上连续播放五段各一秒的正弦信号，
+窗口测试在独立 PulseAudio 虚拟声卡上连续播放五段各一秒的正弦信号，
 依次为 FLAC、MP3、M4A、MP4、FLAC。采样率从 32 到 96 kHz，交替使用双声道和单声道。
 以 44.1 kHz 单声道录下起音后的 4.9 秒，通过过零次数核对顺序。
-下表中每个版本各测三轮，三轮结果一致。近静音指 16 位采样绝对值低于 40。
-
-| 指标 | 修复前 `c51985c` | 修复后 `919ffb3` |
-|---|---:|---:|
-| 最长连续近静音 | 2,064 帧（46.80 毫秒） | 1 帧（0.023 毫秒） |
-| 最大相邻采样差 | 305 | 305 |
-
-单个近静音采样可能来自正弦过零。波形检查只覆盖这些信号，无法推断实体设备或任意录音的听感。
 核心测试另用七段音频逐样本核对六处预读衔接。单独的一秒单声道 M4A 样本原先输出 46,080 帧，
 修复后为 44,100 帧。跳到 900、200 和 0 毫秒后，核对剩余长度并比较开头 1,024 帧与连续解码的波形。
 裁剪 AAC 尾部填充需要音轨时间和尾包时长一致。
 
-给 Tauri 的 WebKit 进程分别注入 1.8、2.2 和 3 秒延迟，旧测试均在暂停操作生效前断流。
-改为等待播放按钮恢复三角图标后，三次都通过。省略空格键时，新测试会在断流前失败。
-六个 Rust 界面的断流恢复与进度跳转检查共 12 项通过。
+断流测试等待播放按钮恢复三角图标后再断开虚拟声卡，防止暂停操作还未生效。
 
 工作区包含需音频设备的测试在内共 148 项通过。播放状态模型另以种子 126291 运行 64 组命令，
 逐批核对播放、暂停、停止、跳转、模式切换、移动、移除与撤销。压力用例发送 519 条切歌命令
@@ -183,8 +150,8 @@ GTK4 Release 在独立 PulseAudio 虚拟声卡上连续播放五段各一秒的�
 ```sh
 cargo test --locked -p player-core --lib playback:: -- --include-ignored
 PROPTEST_RNG_SEED=126291 PROPTEST_CASES=64 cargo test --locked -p player-core --test playback_state -- --ignored --nocapture
-cargo build --locked --release -p musicplayer-gtk4
-env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4 --mixed --strict
+cargo build --locked --release
+env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-slint --mixed --strict
 ```
 
 ## 2026-12-29 Rust 连续播放、重采样与设备切换
@@ -192,15 +159,8 @@ env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_pl
 用 Xvfb 和私有 PulseAudio 复测。设备测试从默认输出切到 48 kHz 虚拟接收器，挂起 1.5 秒，
 恢复后卸载接收器，核对各阶段实际录音、歌曲 ID、保存进度及播放计数。
 该测试模拟音频路由变化，不能验证蓝牙硬件插拔和整机休眠。
-六个 Rust 界面均通过接收器切换、断流恢复和响度均衡与去重测试。工作区共 160 项测试通过。
-虚拟声卡监视器偶尔返回前导静音，原测试在三个界面上超出了 0.25 dB 阈值。
-改为从测试音出现时起连续取样半秒后，六端差值为 0.021 至 0.022 dB。
-关闭均衡的 GTK4 对照差值为 10.47 dB，按预期未通过。
-
-GTK4 的 WAV 测试使用固定电平。测量暂停、恢复和双击切歌时最大的相邻采样差，
-基线 `625895a` 的一次 Debug 录音分别为 3,080、3,116、5,669。加入约 4 毫秒过渡后，
-Debug 与 Release 各测一次均为 24、25、25。自然换曲沿用同一音量曲线。
-Release 的 WAV 两个衔接点均无连续静音，混合格式最长近静音为 1 帧。
+Slint 通过接收器切换、断流恢复和响度均衡与去重测试。
+虚拟声卡监视器偶尔返回前导静音，均衡测试从测试音出现时起连续取样半秒。
 
 重采样测试将 96 kHz 单声道半幅正弦转换到设备采样率，取中间 80% 计算均方根。
 每组五轮。30 kHz 分量超过目标采样率的一半，残留值越小，折回可听频段的杂音越弱。
@@ -219,20 +179,15 @@ Release 的 WAV 两个衔接点均无连续静音，混合格式最长近静音�
 重命名、多个文件同时变化、手动刷新、定时检查和通知溢出均保留全量比较。
 切歌时按内容复用相同封面，最多保留一份不超过 2 MiB 的原图、对应缩略图及八张生成封面。
 
-### 六端资源基线
+### Slint 资源基线
 
-使用 `625895a` 的 Debug 可执行文件，按下表顺序重复三轮，取中位数。
+使用 `625895a` 的 Debug 可执行文件，重复三轮，取中位数。
 启动计时到 X11 窗口可见。空闲和播放各测三秒，统计进程树 CPU 和阶段结束时的比例分摊内存（PSS）。
 100% 表示一个逻辑核，CPU 分辨率约 0.33 个百分点。每次播放录音中至少九成时长为目标信号。
 
 | 前端 | 启动 ms | 空闲 PSS MiB | 播放 PSS MiB | 空闲 CPU % | 播放 CPU % |
 |---|---:|---:|---:|---:|---:|
-| GTK4 | 201 | 101 | 102 | 0.00 | 6.26 |
-| egui | 293 | 189 | 199 | 0.00 | 25.90 |
 | Slint | 609 | 65 | 72 | 0.00 | 11.42 |
-| Iced | 232 | 58 | 64 | 0.00 | 11.91 |
-| Tauri | 337 | 214 | 222 | 0.00 | 18.14 |
-| GPUI | 716 | 212 | 227 | 2.30 | 32.71 |
 
 使用软件渲染，测量期间有并行构建。各轮一分钟系统负载为 14.56 至 36.11，不能据此给真实桌面性能排名。
 当前用户无法读取 RAPL 能量计数器，功率字段为 `null`。资源脚本还需要 python3-psutil。
@@ -243,14 +198,11 @@ Release 的 WAV 两个衔接点均无连续静音，混合格式最长近静音�
 cargo build --locked --workspace
 /usr/bin/python3 -B tests/check_audio_output.py --devices
 /usr/bin/python3 -B tests/benchmark_resources.py
-cargo build --locked --release -p musicplayer-gtk4
-env -u PULSE_LATENCY_MSEC /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-gtk4 --fades
+cargo build --locked --release
+env -u PULSE_LATENCY_MSEC /usr/bin/python3 -B tests/benchmark_playback.py target/release/musicplayer-slint --fades
 ```
 
-GTK4 Release 短测持续 90 秒，五首歌曲共触发 91 次播放。第 5、35、65、90 秒采样时打开的文件描述符
-均为 33 个，线程数依次为 64、63、63、63，RSS 依次为 182144、182696、183344、183344 KiB。
-
-8 小时长测循环播放五段混合格式的合成信号。每次检查播放计数和 GTK4 主进程资源，
+8 小时长测循环播放五段混合格式的合成信号。每次检查播放计数和 Slint 主进程资源，
 连续五秒无声、各曲播放次数相差超过一次或整段采样期间计数停滞时失败。
 标准输出包含经过秒数、累计播放次数、RSS（KiB）、线程数和文件描述符数。
 观察预热后的持续增长趋势，短测通过不能排除长时间运行泄漏。
@@ -262,9 +214,9 @@ GTK4 Release 短测持续 90 秒，五首歌曲共触发 91 次播放。第 5、
     CARGO_TARGET_DIR=$(mktemp -d)
     export CARGO_TARGET_DIR CARGO_INCREMENTAL=0
     trap 'cargo clean --offline --target-dir "$CARGO_TARGET_DIR"' EXIT
-    cargo build --release --locked --offline -p musicplayer-gtk4 -j6
+    cargo build --release --locked --offline -j6
     env -u PULSE_LATENCY_MSEC TMPDIR=/dev/shm /usr/bin/python3 -B tests/benchmark_playback.py \
-        "$CARGO_TARGET_DIR/release/musicplayer-gtk4" --soak 28800
+        "$CARGO_TARGET_DIR/release/musicplayer-slint" --soak 28800
 )
 ```
 
@@ -277,20 +229,10 @@ GTK4 Release 短测持续 90 秒，五首歌曲共触发 91 次播放。第 5、
 
 | 界面 | 原 CPU % | 现 CPU % |
 |---|---:|---:|
-| egui | 551.69 | 0.50 |
-| GPUI | 63.05 | 1.49 |
-| Iced | 98.44 | 1.00 |
-| GTK4 | 0.99 | 0.99 |
 | Slint | 1.00 | 1.49 |
-| Tauri | 1.49 | 1.45 |
 
-前三项原先在等待回位时持续请求动画帧。最后三项的变化在一个采样刻度以内。
+Slint 的变化在一个采样刻度以内。
 上述数字只代表暂停后浏览歌词的静止区间。实体显示器上的帧率、整机功耗和整体操作速度未测量。
-
-GTK4 的固定电平录音中，静音、取消静音、滚轮减小和增大音量的最大相邻采样差
-从 3249、3055、206、209 降为 25、25、2、2。恢复后的电平仍为 4000，单格调低后为 3750。
-测试还在手动切歌后立即关闭窗口。GPUI 逐帧回收渐变纹理时曾在退出过程中触发
-GPU 驱动崩溃，换用原生渐变后连续十轮正常退出。
 
 `check_ui_interaction.py` 中的 `seek-switch` 检查按住进度条切歌后松手不会改变下一首的进度。
 `artwork` 使用两个纯色封面、三首合成样本，检查切歌时的标题、同专辑封面复用及歌词清空。
@@ -300,11 +242,8 @@ GPU 驱动崩溃，换用原生渐变后连续十轮正常退出。
 ```sh
 cargo build --workspace --locked
 /usr/bin/python3 -B tests/benchmark_resources.py --lyrics
-/usr/bin/python3 -B tests/benchmark_playback.py --strict target/debug/musicplayer-gtk4
-for ui in gtk4 egui gpui iced slint tauri
-do
-    /usr/bin/python3 -B tests/benchmark_playback.py --fades "target/debug/musicplayer-$ui"
-done
+/usr/bin/python3 -B tests/benchmark_playback.py --strict target/debug/musicplayer-slint
+/usr/bin/python3 -B tests/benchmark_playback.py --fades target/debug/musicplayer-slint
 ```
 
 ## 源码范围
@@ -371,8 +310,8 @@ done
 
 | 原行为 | 改变的条件 | 观察结果与检查入口 |
 | --- | --- | --- |
-| 从歌单移除 | 确认前由第二个连接删除源歌单，再等播放器切到音乐库 | 六个 Rust 界面原先都会少一首曲目。现在 `check_ui_interaction.py` 的 `stale` 检查曲库和备份歌单各保留两首，`remove` 检查正常确认仍有效。 |
-| 选区随列表更新 | 先删除来源，再在 GTK4 中按 Delete | `switch` 检查失效选区不会触发音乐库删除。切歌单独更新可见行的播放样式，`list` 检查自然切歌时选区和位置。 |
+| 从歌单移除 | 确认前由第二个连接删除源歌单，再等播放器切到音乐库 | 旧版会少一首曲目。现在 `check_ui_interaction.py` 的 `stale` 检查曲库和备份歌单各保留两首，`remove` 检查正常确认仍有效。 |
+| 选区随列表更新 | 先删除来源，再在 Slint 中按 Delete | `switch` 检查失效选区不会触发音乐库删除。切歌单独更新可见行的播放样式，`list` 检查自然切歌时选区和位置。 |
 | 移动和排序 | 浏览的歌单与编辑目标不同，目标已含重复歌曲或插入点已失效 | `playlist_and_session_trace` 逐步比较三个分支，`bulk_move_preserves_existing_entries_and_rolls_back_stale_destinations` 验证失败回滚。 |
 | 移除播放曲 | 先重排、再移除，或移除后切换播放模式 | `removing_after_a_reorder_uses_the_latest_neighbors` 和 `changing_mode_preserves_removed_track_neighbors` 核对下一首。 |
 | 恢复播放 | 分别删除播放来源、浏览中的歌单、音乐库曲目 | `reloading_and_restoring_agree_after_another_window_deletes_a_playlist` 比较运行中刷新与重开结果。只删除浏览目标时保留有效队列。 |
@@ -397,14 +336,8 @@ python3 tests/check_rust_ui.py
 python3 tests/check_rust_ui.py --playback
 python3 tests/check_ui_layout.py --qt build/MusicPlayer --lyrics
 python3 tests/check_ui_interaction.py --qt build/MusicPlayer
-for ui in qt egui gpui gtk4 iced slint tauri
-do
-    python3 tests/fuzz_ui.py --qt build/MusicPlayer --ui "$ui" --seed 29041 --steps 36
-done
-for ui in slint iced gpui tauri
-do
-    python3 tests/benchmark_ui.py "$ui" "target/debug/musicplayer-$ui"
-done
+python3 tests/fuzz_ui.py --qt build/MusicPlayer --seed 29041 --steps 36
+python3 tests/benchmark_ui.py slint target/debug/musicplayer-slint
 python3 -m venv /tmp/musicplayer-proof
 /tmp/musicplayer-proof/bin/python -m pip install z3-solver
 /tmp/musicplayer-proof/bin/python tests/prove_invariants.py

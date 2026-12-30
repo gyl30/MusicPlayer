@@ -1,6 +1,6 @@
 [workspace]
-members = ["rust/*"]
-default-members = ["rust/egui"]
+members = ["rust/core", "rust/desktop", "rust/slint"]
+default-members = ["rust/slint"]
 resolver = "3"
 
 [workspace.package]
@@ -21,7 +21,4 @@ debug = 0
 
 # 保留业务代码的调试体验，同时让软件渲染器跟上拖放和滚动。
 [profile.dev.package.tiny-skia]
-opt-level = 2
-
-[profile.dev.package.iced_tiny_skia]
 opt-level = 2

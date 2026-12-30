@@ -1,4 +1,4 @@
-//! 窗口由各框架的主线程管理，托盘只通知用户意图。
+//! 窗口由 Slint 主线程管理，托盘只通知用户意图。
 pub mod drop_files;
 mod icons;
 pub mod layout;
@@ -12,8 +12,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-
-pub const WINDOW_TITLE: &str = "音乐播放器";
 
 #[cfg(target_os = "linux")]
 pub fn x11_window_id(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) -> Option<u32> {

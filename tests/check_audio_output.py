@@ -80,7 +80,7 @@ def monitor_rms(env, sink):
         recorder.wait(timeout=3)
 
 
-def check_analysis(ui, window, screen, env, files):
+def check_analysis(ui, window, env, files):
     def output(row):
         click(145, row, 2)
         time.sleep(1.45)
@@ -105,7 +105,7 @@ def check_analysis(ui, window, screen, env, files):
         xdo("key", "space")
         xdo("mousemove", 125, 428, "click", 3)
         time.sleep(.4)
-        if ui in ("qt", "egui"):
+        if qt:
             click(170, 570)
         else:
             xdo("key", "--delay", 140, "End", "Return")
@@ -116,19 +116,14 @@ def check_analysis(ui, window, screen, env, files):
         time.sleep(.3)
         xdo("mousemove", 125, 331, "click", 3)
         time.sleep(.4)
-        if ui == "tauri":
-            xdo("key", "--delay", 140, "Home", "Down", "Down", "Return")
-        else:
-            click(210, 411)
+        click(210, 411)
         time.sleep(.5)
         table = "Songs" if qt else "tracks"
         assert count(table) == 3, "确认前不应修改曲库"
         if qt:
             click(390, 365)
-        elif ui == "iced":
-            click(152, 375)
         else:
-            confirm_remove(ui, window, screen)
+            confirm_remove()
         wait_for(lambda: count(table) == 2, "未合并重复版本")
         assert count("PlaylistSongs" if qt else "entries") == 2
         assert count("measurements") == 2
@@ -218,7 +213,7 @@ def check(binary, mode=None):
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
         time.sleep(1)
         if mode and mode != "devices":
-            check_analysis(mode, window, screen, env, files)
+            check_analysis(mode, window, env, files)
             close_player(screen, window)
             assert player.wait(timeout=8) == 0
             return

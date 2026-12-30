@@ -31,16 +31,6 @@ impl Row {
         }
     }
 
-    pub fn same_content(&self, other: &Self) -> bool {
-        self.list == other.list
-            && self.song == other.song
-            && self.header == other.header
-            && self.duration == other.duration
-            && self.expanded == other.expanded
-            && self.expandable == other.expandable
-            && self.group == other.group
-    }
-
     pub fn id(&self) -> Option<TrackId> {
         self.song.as_ref().map(|song| song.id)
     }
@@ -152,13 +142,6 @@ pub struct Library {
     search_collapsed: HashSet<PlaylistId>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SearchState {
-    Closed,
-    Open,
-    Submitted,
-}
-
 #[derive(Default)]
 pub struct RowUpdate {
     pub rebuilt: bool,
@@ -166,7 +149,7 @@ pub struct RowUpdate {
 }
 
 impl Library {
-    /// 切歌只在需要展开隐藏分支时改变行结构。返回值供原生列表决定是否替换模型。
+    /// 切歌只在需要展开隐藏分支时改变行结构。返回值用于判断是否替换列表模型。
     pub fn sync(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> RowUpdate {
         let rebuilt = self.prepare(previous, state);
         if rebuilt {
@@ -181,8 +164,7 @@ impl Library {
         RowUpdate { rebuilt, reveal }
     }
 
-    /// GTK 需要在替换行之前从原生控件读回原来的选择。
-    pub fn prepare(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> bool {
+    fn prepare(&mut self, previous: Option<&Snapshot>, state: &Snapshot) -> bool {
         if previous.is_some_and(|old| old.query != state.query) {
             self.search_collapsed.clear();
         }
@@ -235,7 +217,7 @@ impl Library {
             }
     }
 
-    pub fn rebuild(&mut self, state: &Snapshot) {
+    fn rebuild(&mut self, state: &Snapshot) {
         self.rows.clear();
         if self.grouping != state.grouping {
             self.collapsed.clear();

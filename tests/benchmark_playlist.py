@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在隔离的 GTK4 窗口测量移除首曲和撤销到下一行更新的时间。"""
+"""在隔离的 Slint 窗口测量移除首曲和撤销到下一行更新的时间。"""
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -87,4 +87,4 @@ if __name__ == "__main__":
     elif len(sys.argv) == 2:
         run_isolated(__file__, Path(sys.argv[1]).resolve(strict=True))
     else:
-        sys.exit("用法：benchmark_playlist.py <musicplayer-gtk4>")
+        sys.exit("用法：benchmark_playlist.py <musicplayer-slint>")

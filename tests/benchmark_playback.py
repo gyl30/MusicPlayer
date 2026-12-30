@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""测量 GTK4 输入到虚拟声卡监视器收到目标信号的时间，以及连续播放时的静音帧数。"""
+"""测量 Slint 输入到虚拟声卡监视器收到目标信号的时间，以及连续播放时的静音帧数。"""
 import argparse
 from contextlib import closing, contextmanager
 import os

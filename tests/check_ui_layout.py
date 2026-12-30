@@ -37,9 +37,9 @@ def click(x, y, count=1):
 
 
 def check_layout(ui, window):
-    # 连续六次 Tab 必须逐步改变可见焦点。Slint 和 WebKit 先经过标题栏按钮。
+    # 连续六次 Tab 必须逐步改变可见焦点。Slint 先经过标题栏按钮。
     previous = capture(window)
-    mode_tab = {"egui": 1, "gpui": 1, "iced": 1, "slint": 4, "tauri": 4}.get(ui)
+    mode_tab = 4 if ui == "slint" else None
     for step in range(1, 7):
         xdo("key", "Tab")
         current = wait_for(lambda: changed_frame(window, previous), f"Tab 第 {step} 步没有可见焦点变化")
@@ -140,23 +140,6 @@ def check_lyrics(ui, window, theme, song):
     return theme, 0, 80
 
 
-def check_first_mute(window):
-    window.configure(x=0, y=0)
-    window.set_input_focus(X.RevertToParent, X.CurrentTime)
-
-    def first_frame():
-        image = capture(window)
-        if image.size == (540, 740) and image.getpixel((515, 112)) == COLORS["Light"]:
-            return image
-
-    first = wait_for(first_frame, "未绘制初始窗口", interval=.005)
-    click(425, 191)
-    red, _, blue = first.getpixel((470, 191))
-    if blue - red < 90:
-        raise AssertionError("首帧音量条未在常规布局位置显示")
-    return "Light", 0, 0
-
-
 def check(ui, binary, case):
     root = profile_root()
     song = sample_song() if case in ("Xp", "Mac") else None
@@ -164,14 +147,10 @@ def check(ui, binary, case):
     screen = display.Display()
     player = subprocess.Popen(args, env=player_env(root / "rust"))
     try:
-        interval = .005 if case == "first-mute" else .08
-        window = wait_for(lambda: visible_player(screen), "播放器未启动", 12, interval)
-        if case == "first-mute":
-            expected = check_first_mute(window)
-        else:
-            xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
-            time.sleep(0.8)
-            expected = check_lyrics(ui, window, case, song) if song else check_layout(ui, window)
+        window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
+        xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
+        time.sleep(0.8)
+        expected = check_lyrics(ui, window, case, song) if song else check_layout(ui, window)
         close_player(screen, window)
         if player.wait(timeout=8):
             raise RuntimeError("播放器退出异常")
@@ -198,8 +177,6 @@ def main():
     for ui in targets:
         binary = args.qt if ui == "qt" else Path(f"target/debug/musicplayer-{ui}")
         cases = ["layout", "Xp", "Mac"] if args.lyrics else ["layout"]
-        if ui == "gtk4":
-            cases.append("first-mute")
         for case in cases:
             run_isolated(__file__, ui, binary.resolve(strict=True), case)
 

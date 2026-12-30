@@ -164,16 +164,10 @@ def transfer(ui, screen, window, output):
             highlight = capture(window).getpixel((370, y))
             xdo("mousemove", 124, y, "click", 3, "mousemove", 1190, 805)
             # 首项是播放，随后依次是添加到歌单、移动到歌单。
-            if ui == "egui":
-                xdo("mousemove", 178, y + 20 + 29 * count)
-            else:
-                xdo("key", "--delay", 100, "Home", *(["Down"] * count), "Right")
+            xdo("key", "--delay", 100, "Home", *(["Down"] * count), "Right")
             time.sleep(.35)
             capture(screen.screen().root).crop((0, 0, 700, 780)).save(output / f"{ui}-{action}.png")
-            if ui == "egui":
-                click(275, y + 24 + 29 * count)
-            else:
-                xdo("key", "Return")
+            xdo("key", "Return")
             wait_for(lambda: songs(target) == original[:count], f"{action} 目标歌单内容错误")
             expected = original if count == 1 else original[:1] + original[2:]
             if songs(source) != expected:

@@ -21,7 +21,7 @@ def run_isolated(script, *args, timeout=60):
         env = dict(os.environ, MUSICPLAYER_TEST_ROOT=tmp,
                    XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "share"),
                    XDG_CACHE_HOME=str(root / "cache"), GDK_BACKEND="x11", NO_AT_BRIDGE="1",
-                   GSK_RENDERER="cairo", WEBKIT_DISABLE_DMABUF_RENDERER="1", QT_QPA_PLATFORM="xcb")
+                   QT_QPA_PLATFORM="xcb")
         env.pop("WAYLAND_DISPLAY", None)
         subprocess.run([
             "xvfb-run", "-a", "-s", "-screen 0 1300x850x24",

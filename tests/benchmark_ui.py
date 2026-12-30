@@ -36,7 +36,7 @@ def measure(ui, binary):
         window.set_input_focus(X.RevertToParent, X.CurrentTime)
         screen.sync()
         time.sleep(1)
-        for _ in range(4 if ui in ("slint", "tauri") else 1):
+        for _ in range(4):
             key("Tab")
             time.sleep(.16)
 
@@ -73,7 +73,7 @@ def measure(ui, binary):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--child"]:
         measure(*sys.argv[2:])
-    elif len(sys.argv) == 3 and sys.argv[1] in {"slint", "iced", "gpui", "tauri", "egui"}:
+    elif len(sys.argv) == 3 and sys.argv[1] == "slint":
         run_isolated(__file__, sys.argv[1], Path(sys.argv[2]).resolve(strict=True))
     else:
-        sys.exit("用法：benchmark_ui.py <egui|gpui|slint|iced|tauri> <可执行文件>")
+        sys.exit("用法：benchmark_ui.py slint <可执行文件>")

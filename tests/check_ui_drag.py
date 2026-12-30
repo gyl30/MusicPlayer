@@ -2,7 +2,6 @@
 """在独立 X11 会话里从外部窗口拖入歌曲，再按行的上下半区排序。"""
 import argparse
 from contextlib import closing
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -33,7 +32,7 @@ def file_source(uri):
     Gtk.main()
 
 
-def exercise(ui, db, path):
+def exercise(db, path):
     def songs(playlist):
         return [row[0] for row in db.execute(
             "SELECT path FROM entries JOIN tracks ON track=tracks.id WHERE list=? ORDER BY position",
@@ -62,17 +61,6 @@ def exercise(ui, db, path):
         wait_for(lambda: songs(first) == expected, f"拖动 {start} → {end} 后顺序不对")
         time.sleep(.3)
 
-    if ui == "gtk4":
-        xdo("mousemove", 110, 370, "mousedown", 1)
-        xdo("mousemove", 127, 370, "mousemove", 143, 370)
-        with db:
-            db.execute("DELETE FROM entries WHERE list=? AND track=(SELECT id FROM tracks WHERE path=?)",
-                       (first, original[0]))
-        time.sleep(2)
-        xdo("mousemove", 145, 350, "mousemove", 151, 382)
-        xdo("mousemove", 157, 382, "mouseup", 1)
-        wait_for(lambda: songs(first) == [original[2], original[1]], "行号改变后没有拖动原曲目")
-
 
 def check(ui):
     root = profile_root()
@@ -84,7 +72,7 @@ def check(ui):
         window = wait_for(lambda: visible_player(screen), "播放器未启动", 12)
         xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
         with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
-            exercise(ui, db, paths[3])
+            exercise(db, paths[3])
         close_player(screen, window)
         if player.wait(timeout=8):
             raise RuntimeError("播放器退出异常")

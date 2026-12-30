@@ -119,26 +119,6 @@ def check_locate(window, db):
     wait_for(lambda: songs() == original, "撤销未恢复原歌单顺序")
 
 
-def check_clipboard(window):
-    def clipboard():
-        return subprocess.run(["xclip", "-selection", "clipboard", "-o"],
-                              capture_output=True, timeout=3).stdout.decode()
-
-    xdo("key", "--delay", 100, "ctrl+f")
-    xdo("type", "sample-09")
-    xdo("key", "--delay", 100, "ctrl+f", "ctrl+c")
-    wait_for(lambda: clipboard() == "sample-09", "复制未写入剪贴板")
-    xdo("key", "--delay", 100, "Right", "shift+Left", "shift+Left", "ctrl+x")
-    wait_for(lambda: clipboard() == "09", "剪切应只写入选中文字")
-    xdo("key", "--delay", 100, "ctrl+x")
-    if clipboard() != "09":
-        raise AssertionError("没有选区时不应清空剪贴板")
-    xdo("key", "--delay", 100, "ctrl+a", "ctrl+x")
-    wait_for(lambda: clipboard() == "sample-", "剪切后剩余文字错误")
-    wait_for(lambda: sum(max(p) < 165 for p in capture(window).crop((35, 356, 210, 385)).getdata()) < 10,
-             "剪切后搜索结果未清空")
-
-
 def check_pages(window):
     click(45, 246)
     click(120, 410)
@@ -456,19 +436,11 @@ def gtk_dialog(window, screen):
                  and w.get_geometry().width > 100), None)
 
 
-def confirm_remove(ui, window, screen):
-    if ui == "gtk4":
-        target = wait_for(lambda: gtk_dialog(window, screen), "移除确认框未出现")
-        xdo("windowfocus", target.id, "key", "Tab", "Return")
-    elif ui in ("slint", "gpui"):
-        xdo("key", "Down", "Return")
-    elif ui == "tauri":
-        xdo("key", "Tab", "Return")
-    else:
-        click(*{"iced": (151, 365), "egui": (177, 380)}[ui])
+def confirm_remove():
+    xdo("key", "Down", "Return")
 
 
-def check_cleanup(ui, window, screen, db, paths):
+def check_cleanup(window, db, paths):
     def counts():
         return db.execute("SELECT (SELECT count(*) FROM tracks), count(*) FROM entries").fetchone()
 
@@ -485,16 +457,11 @@ def check_cleanup(ui, window, screen, db, paths):
         if counts() != (2, 2):
             raise AssertionError("未确认就清理了失效记录")
         if cancel:
-            if ui == "gtk4":
-                dialog = wait_for(lambda: gtk_dialog(window, screen), "未显示清理确认框")
-                xdo("windowfocus", dialog.id)
             xdo("key", "Escape")
             time.sleep(.3)
             xdo("windowfocus", window.id)
-        elif ui == "egui":
-            click(181, 380)
         else:
-            confirm_remove(ui, window, screen)
+            confirm_remove()
     wait_for(lambda: counts() == (2, 1), "歌单清理应保留音乐库中的记录")
     remaining = db.execute("SELECT path FROM tracks JOIN entries ON entries.track=tracks.id").fetchone()
     if remaining != (str(paths[0]),) or not paths[0].is_file():
@@ -504,7 +471,7 @@ def check_cleanup(ui, window, screen, db, paths):
 REMOVAL_CASES = ("remove", "menu-remove", "library-remove", "library-undo", "stale", "switch")
 
 
-def check_remove(ui, window, screen, db, case):
+def check_remove(window, screen, db, case):
     wait_for(lambda: db.execute("SELECT count(*) FROM entries").fetchone()[0] == 2,
              "临时歌单未就绪")
     db.execute("PRAGMA foreign_keys=ON")
@@ -530,18 +497,12 @@ def check_remove(ui, window, screen, db, case):
         click(120, 290)
         xdo("key", "Delete")
         time.sleep(.4)
-        if ui == "gtk4":
-            dialog = wait_for(lambda: gtk_dialog(window, screen), "未显示音乐库移除确认框")
-            xdo("windowfocus", dialog.id)
         xdo("key", "Escape")
         time.sleep(.3)
         assert songs(source) == songs(backup) == original
         xdo("windowfocus", window.id, "key", "Delete")
         time.sleep(.4)
-        if ui == "iced":
-            click(151, 384)
-        else:
-            confirm_remove(ui, window, screen)
+        confirm_remove()
         wait_for(lambda: songs(source) == songs(backup) == original[1:], "确认后未同步移除歌单引用")
         if case == "library-undo":
             xdo("windowfocus", window.id, "key", "ctrl+z")
@@ -562,10 +523,7 @@ def check_remove(ui, window, screen, db, case):
         if case == "stale":
             with db:
                 db.execute("DELETE FROM lists WHERE id=?", (source,))
-        if ui == "egui":
-            click(176, 465)
-        else:
-            xdo("key", "--delay", 100, "End", "Return")
+        xdo("key", "--delay", 100, "End", "Return")
     if case in ("remove", "menu-remove"):
         wait_for(lambda: songs(source) == original[1:], "未直接从源歌单移除首曲")
     else:
@@ -589,16 +547,10 @@ def check_remove(ui, window, screen, db, case):
     assert songs(backup) == original
 
 
-def check_names(ui, window, screen, root):
+def check_names(ui, window, root):
     def menu(y):
         xdo("mousemove", 170, y, "click", 3)
         time.sleep(.4)
-
-    def focus_editor():
-        time.sleep(.4)
-        if ui == "gtk4":
-            editor = wait_for(lambda: gtk_dialog(window, screen), "歌单编辑器未打开")
-            xdo("windowfocus", editor.id)
 
     qt = ui == "qt"
     path = root / ("share/MusicPlayer/music_library.db" if qt else "rust/library.sqlite3")
@@ -609,21 +561,18 @@ def check_names(ui, window, screen, root):
 
         for count in (1, 2):
             menu(390)
-            if ui == "iced":
-                xdo("key", "Home", "Return")
-            else:
-                click(219, 409)
-            focus_editor()
+            click(219, 409)
+            time.sleep(.4)
             xdo("key", "Return")
             wait_for(lambda: names() == ["默认列表"] + ["新建歌单"] * count, "未保留默认歌单名称或重名歌单")
             xdo("windowfocus", window.id)
             time.sleep(.3)
         menu(330)
-        if ui in ("egui", "qt"):
+        if qt:
             click(219, 437)
         else:
             xdo("key", "Home", "Down", "Down", "Down", "Return")
-        focus_editor()
+        time.sleep(.4)
         xdo("type", "after")
         xdo("key", "Return")
         wait_for(lambda: names() == ["默认列表", "after", "新建歌单"], "改名未替换选中的名称或改错了歌单")
@@ -648,7 +597,7 @@ def check_tooltips(screen):
         time.sleep(.4)
 
 
-def check_import_target(ui, window, screen, db, files):
+def check_import_target(window, screen, db, files):
     source = db.execute("SELECT id FROM lists").fetchone()[0]
     with db:
         target = db.execute("INSERT INTO lists(name) VALUES('接收')").lastrowid
@@ -657,13 +606,7 @@ def check_import_target(ui, window, screen, db, files):
     click(22, 290)
     click(120, 330)
     click(437, 246)
-    if ui == "egui":
-        xdo("mousemove", 476, 281)
-        time.sleep(.4)
-        xdo("mousemove", 380, 301)
-        xdo("click", 1)
-    else:
-        xdo("key", "--delay", 150, "Home", "Right", "End", "Return")
+    xdo("key", "--delay", 150, "Home", "Right", "End", "Return")
 
     def picker():
         dialog = gtk_dialog(window, screen)
@@ -704,7 +647,7 @@ def check(ui, binary, case):
         if ui == "qt" and paths:
             import_qt(window)
         if case == "names":
-            check_names(ui, window, screen, root)
+            check_names(ui, window, root)
         elif case == "tooltips":
             check_tooltips(screen)
         elif case in ("search-playlist", "search-library"):
@@ -728,18 +671,16 @@ def check(ui, binary, case):
             check_pages(window)
         elif case == "boundaries":
             check_boundaries(window)
-        elif case == "clipboard":
-            check_clipboard(window)
         elif case in ("cleanup", "import-target"):
             with closing(sqlite3.connect(root / "rust/library.sqlite3")) as db:
                 if case == "cleanup":
-                    check_cleanup(ui, window, screen, db, paths)
+                    check_cleanup(window, db, paths)
                 else:
-                    check_import_target(ui, window, screen, db, paths)
+                    check_import_target(window, screen, db, paths)
         elif removal:
             database = root / "rust/library.sqlite3"
             with closing(sqlite3.connect(database)) as db:
-                check_remove(ui, window, screen, db, case)
+                check_remove(window, screen, db, case)
             time.sleep(.5)
         elif case == "list":
             check_list(window, ui)
@@ -811,8 +752,6 @@ def main():
         cases.extend(["names", "tooltips", "search-playlist", "search-library", "boundaries", "pages"])
         if ui == "slint":
             cases.append("lyric-seek")
-        if ui == "gpui":
-            cases.append("clipboard")
         for case in cases:
             run_isolated(__file__, ui, binary.resolve(strict=True), case)
 

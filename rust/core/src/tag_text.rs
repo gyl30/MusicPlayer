@@ -4,7 +4,7 @@ use lofty::tag::TagType;
 use regex::Regex;
 use std::{borrow::Cow, sync::LazyLock};
 
-// GTK 的字符串不能包含 NUL。换成等长的空格，保留分隔和歌词字节偏移。
+// 将标签中的 NUL 换成等长的空格，保留分隔和歌词字节偏移。
 pub fn without_nuls(text: &str) -> Cow<'_, str> {
     if text.contains('\0') {
         Cow::Owned(text.replace('\0', " "))

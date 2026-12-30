@@ -6,7 +6,7 @@
 
 ## 跟随系统外观
 
-C++ 和六个 Rust 版本都会在系统进入夜间模式时切到暗色，退出时恢复之前的亮色、XP 或 Mac 主题。
+C++ Qt 和 Rust Slint都会在系统进入夜间模式时切到暗色，退出时恢复之前的亮色、XP 或 Mac 主题。
 手动选择会立即生效并保留到系统下次切换明暗。各版本独立记忆主题，重启后仍可恢复。
 Linux 下自动切换需要桌面门户提供配色偏好，手动切换不依赖门户。
 
@@ -25,7 +25,7 @@ Linux 下自动切换需要桌面门户提供配色偏好，手动切换不依�
 
 ## 响度均衡与智能去重
 
-C++ 和六个 Rust 界面都从 **音乐库** 页的右键菜单进入。先把音乐文件夹导入曲库。
+C++ Qt 和 Rust Slint都从 **音乐库** 页的右键菜单进入。先把音乐文件夹导入曲库。
 分析在本机后台运行，需要系统能从 PATH 找到带 Chromaprint、ebur128、highpass
 和 volumedetect 的 `ffmpeg` 命令。可用 `ffmpeg -hide_banner -h muxer=chromaprint`
 检查指纹输出支持。首次分析需要解码整首歌，右键可取消，再次分析会复用曲库数据库中
@@ -50,21 +50,15 @@ C++ 和六个 Rust 界面都从 **音乐库** 页的右键菜单进入。先把�
 
 ## Rust 版
 
-在仓库根目录执行下列任一命令。将 `run` 改为 `build` 可只编译对应目标。
+Rust 版使用 Slint。在仓库根目录运行或构建发布版。
 
-| 界面 | 运行命令 |
-| --- | --- |
-| egui | `cargo run -p musicplayer-egui` |
-| GPUI | `cargo run -p musicplayer-gpui` |
-| GTK4 | `cargo run -p musicplayer-gtk4` |
-| iced | `cargo run -p musicplayer-iced` |
-| Slint | `cargo run -p musicplayer-slint` |
-| Tauri | `cargo run -p musicplayer-tauri` |
+```sh
+cargo run --locked
+cargo build --release --locked
+```
 
-`cargo build` 默认构建 egui。安装全部系统依赖后，执行
-`cargo build --workspace --release --locked` 可一次构建六个版本。
-六个界面共享 Rust 曲库和播放逻辑，分别保存会话。Qt 版数据保持独立。
-各目标均支持四种主题、歌单树、分组搜索、歌词、拖动排序和系统托盘。
+发布版可执行文件为 `target/release/musicplayer-slint`。
+Slint 沿用原有 Rust 曲库、歌单和自己的会话设置，Qt 版数据保持独立。
 详见 [Rust 构建与验收](docs/rust.md)。
 
 ## C++ 版构建

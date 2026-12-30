@@ -1,61 +1,8 @@
 //! Qt app_frame 的封面取色。切换封面或主题时计算一次，渐变到窗口高度的 55% 结束。
 use player_core::{Snapshot, Theme};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const FADE_TIME: Duration = Duration::from_millis(300);
-
-/// 只在封面或主题变化时取色。切歌从当前帧过渡，换主题直接使用新配色。
-#[derive(Clone, Copy)]
-pub struct Fade {
-    theme: Theme,
-    from: [u8; 3],
-    to: [u8; 3],
-    start: Option<Instant>,
-}
-
-impl Fade {
-    pub fn new(s: &Snapshot) -> Self {
-        let to = target(s);
-        Self {
-            theme: s.theme,
-            from: to,
-            to,
-            start: None,
-        }
-    }
-
-    pub fn update(&mut self, s: &Snapshot) {
-        self.retarget(s.theme, target(s), Instant::now());
-    }
-
-    fn retarget(&mut self, theme: Theme, to: [u8; 3], now: Instant) {
-        if self.theme == theme && self.to == to {
-            return;
-        }
-        let from = self.color(now);
-        self.start = (theme == self.theme && from != to).then_some(now);
-        self.theme = theme;
-        self.from = from;
-        self.to = to;
-    }
-
-    pub fn color(&self, now: Instant) -> [u8; 3] {
-        let Some(start) = self.start else {
-            return self.to;
-        };
-        let t =
-            (now.saturating_duration_since(start).as_secs_f32() / FADE_TIME.as_secs_f32()).min(1.);
-        std::array::from_fn(|i| {
-            let a = f32::from(self.from[i]);
-            (a + (f32::from(self.to[i]) - a) * t).round() as u8
-        })
-    }
-
-    pub fn running(&self, now: Instant) -> bool {
-        self.start
-            .is_some_and(|t| now.saturating_duration_since(t) < FADE_TIME)
-    }
-}
 
 pub fn target(s: &Snapshot) -> [u8; 3] {
     cover_tint(s.theme, s.cover.as_ref().map_or(&[], |png| png.as_slice()))
@@ -130,22 +77,6 @@ fn gradient(top: [u8; 3], base: [u8; 3]) -> image::RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn changing_tracks_mid_fade_is_continuous_but_themes_switch_immediately() {
-        let mut fade = Fade::new(&Snapshot::default());
-        let now = Instant::now();
-        fade.retarget(Theme::Light, [231, 211, 242], now);
-        let half = now + FADE_TIME / 2;
-        assert_eq!(fade.color(half), [241, 231, 247]);
-        fade.retarget(Theme::Light, [221, 231, 227], half);
-        assert_eq!(fade.color(half), [241, 231, 247]);
-        assert_eq!(fade.color(half + FADE_TIME), [221, 231, 227]);
-        assert!(!fade.running(half + FADE_TIME));
-        fade.retarget(Theme::Dark, [35, 28, 40], now + FADE_TIME);
-        assert_eq!(fade.color(now + FADE_TIME), [35, 28, 40]);
-        assert!(!fade.running(now + FADE_TIME));
-    }
 
     #[test]
     fn gradient_preserves_srgb_endpoints_and_direction() {

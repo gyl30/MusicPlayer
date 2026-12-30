@@ -1,11 +1,6 @@
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Weight, Wrap};
 use player_core::{Line, Snapshot, Theme};
-use std::{
-    cell::RefCell,
-    ops::Range,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, ops::Range, sync::Arc, time::Duration};
 
 pub const HOLD: Duration = Duration::from_secs(3);
 
@@ -24,47 +19,6 @@ impl Expansion {
         } else {
             width
         }
-    }
-
-    /// GTK4、GPUI 不能直接设置窗口位置。X11 可用时通过原生窗口操作。
-    #[cfg(target_os = "linux")]
-    pub fn resize_x11(
-        &mut self,
-        open: bool,
-        width: f32,
-        screen: Range<f32>,
-        xid: Option<u32>,
-        scale: f32,
-    ) -> f32 {
-        use x11rb::{
-            connection::Connection,
-            protocol::xproto::{ConfigureWindowAux, ConnectionExt},
-        };
-        let position = xid.and_then(|id| {
-            let (conn, screen) = x11rb::connect(None).ok()?;
-            let root = conn.setup().roots[screen].root;
-            let pos = conn
-                .translate_coordinates(id, root, 0, 0)
-                .ok()?
-                .reply()
-                .ok()?;
-            pos.same_screen
-                .then_some((conn, id, f32::from(pos.dst_x) / scale))
-        });
-        let x = position.as_ref().map(|(_, _, x)| *x);
-        let (target, moved) = self.resize(open, width, x, screen);
-        if let (Some((conn, id, _)), Some(x)) = (position, moved) {
-            let config = ConfigureWindowAux::new().x((x * scale).round() as i32);
-            if conn
-                .configure_window(id, &config)
-                .ok()
-                .and_then(|cookie| cookie.check().ok())
-                .is_none()
-            {
-                self.shift = 0.;
-            }
-        }
-        target
     }
 
     /// 输入和输出均为逻辑像素。窗口系统不提供坐标时只调整宽度。
@@ -223,42 +177,10 @@ impl Layout {
         (height - self.rows.first().map_or(0., |row| row.height)) / 2.
     }
 
-    pub fn trailing(&self, height: f32) -> f32 {
-        (height - self.rows.last().map_or(0., |row| row.height)) / 2.
-    }
-
     pub fn target(&self, line: Option<usize>) -> f32 {
         self.rows
             .get(line.unwrap_or_default())
             .map_or(0., |r| r.center() - self.rows[0].center())
-    }
-
-    // 用相邻两行中心之间的比例记录阅读位置，换行和字号变化后仍停在同一句。
-    fn anchor(&self, offset: f32) -> (usize, f32) {
-        let first = self.rows.first().map_or(0., Row::center);
-        let i = self
-            .rows
-            .partition_point(|row| row.center() <= first + offset)
-            .saturating_sub(1);
-        let start = self.target(Some(i));
-        let span = self.target(Some(i + 1)) - start;
-        (
-            i,
-            if span > 0. {
-                (offset - start) / span
-            } else {
-                0.
-            },
-        )
-    }
-
-    fn anchored_offset(&self, (i, fraction): (usize, f32)) -> f32 {
-        let start = self.target(Some(i));
-        start + (self.target(Some(i + 1)) - start) * fraction
-    }
-
-    pub fn max_offset(&self) -> f32 {
-        self.target(self.rows.len().checked_sub(1))
     }
 
     pub fn visible(&self, height: f32, offset: f32) -> Range<usize> {
@@ -327,94 +249,6 @@ impl<'a> Typesetter<'a> {
     }
 }
 
-#[derive(Default, Clone, Debug)]
-pub struct Scroll {
-    pub layout: Layout,
-    offset: f32,
-    resume: Option<Instant>,
-    motion: Option<Motion>,
-}
-
-impl Scroll {
-    pub fn reflow(&mut self, state: &Snapshot, width: f32, height: f32) -> bool {
-        let holding = self.resume.is_some() && Arc::ptr_eq(&self.layout.source, &state.lyrics);
-        let anchor = holding.then(|| self.layout.anchor(self.offset));
-        if !self.layout.update(state, width, height) {
-            return false;
-        }
-        if let Some(anchor) = anchor {
-            self.offset = self.layout.anchored_offset(anchor);
-        } else {
-            self.reset(state.line);
-        }
-        true
-    }
-
-    pub fn holding(&self) -> bool {
-        self.resume.is_some()
-    }
-
-    pub fn resume_at(&self) -> Option<Instant> {
-        self.resume
-    }
-
-    pub fn offset(&self) -> f32 {
-        self.offset
-    }
-
-    pub fn reset(&mut self, line: Option<usize>) {
-        self.offset = self.layout.target(line);
-        self.resume = None;
-        self.motion = None;
-    }
-
-    pub fn wheel(&mut self, delta: f32, now: Instant) {
-        self.offset = (self.offset + delta).clamp(0., self.layout.max_offset());
-        self.motion = None;
-        self.resume = Some(now + HOLD);
-    }
-
-    /// 仅在动画进行中请求下一帧。手动滚动后由界面在 resume_at 唤醒。
-    pub fn step(&mut self, line: Option<usize>, now: Instant) -> bool {
-        if self.resume.is_some_and(|deadline| now < deadline) {
-            return false;
-        }
-        let target = self.layout.target(line);
-        let distance = target - self.offset;
-        if distance.abs() <= 0.5 {
-            self.reset(line);
-            return false;
-        }
-        let start = self.resume.take().unwrap_or(now);
-        self.offset = Motion::step(&mut self.motion, self.offset, target, start, now);
-        true
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Motion {
-    from: f32,
-    to: f32,
-    start: Instant,
-}
-
-impl Motion {
-    pub fn step(
-        motion: &mut Option<Self>,
-        from: f32,
-        to: f32,
-        start: Instant,
-        now: Instant,
-    ) -> f32 {
-        if motion.as_ref().is_none_or(|m| m.to != to) {
-            *motion = Some(Self { from, to, start });
-        }
-        let m = motion.as_ref().unwrap();
-        let t = (now.saturating_duration_since(m.start).as_secs_f32() / 0.38).min(1.);
-        m.from + (to - m.from) * t * t * (3. - 2. * t)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,9 +311,8 @@ mod tests {
             "a journey through the hills and valleys following the river at dawn",
             "last",
         ]);
-        let mut scroll = Scroll::default();
-        assert!(scroll.reflow(&state, 200., 240.));
-        let layout = &scroll.layout;
+        let mut layout = Layout::default();
+        assert!(layout.update(&state, 200., 240.));
         assert_eq!(layout.rows.len(), 3);
         assert!(layout.rows[1].height > layout.rows[0].height);
         for (i, row) in layout.rows.iter().enumerate() {
@@ -494,13 +327,13 @@ mod tests {
             }
         }
         state.line = Some(2);
-        assert!(!scroll.reflow(&state, 200., 240.));
-        assert!(scroll.reflow(&state, 1000., 180.));
-        assert_eq!(scroll.layout.font(true), 16.);
-        assert_eq!(scroll.offset(), scroll.layout.max_offset());
-        assert_eq!(scroll.layout.rows[1].height, scroll.layout.rows[0].height);
-        assert!(scroll.reflow(&Snapshot::default(), 1000., 180.));
-        assert_eq!(scroll.layout.visible(180., scroll.offset()), 0..0);
+        assert!(!layout.update(&state, 200., 240.));
+        assert!(layout.update(&state, 1000., 180.));
+        assert_eq!(layout.font(true), 16.);
+        assert!(layout.target(state.line) > 0.);
+        assert_eq!(layout.rows[1].height, layout.rows[0].height);
+        assert!(layout.update(&Snapshot::default(), 1000., 180.));
+        assert_eq!(layout.visible(180., layout.target(None)), 0..0);
     }
 
     #[test]
@@ -511,10 +344,9 @@ mod tests {
             "small",
             "last",
         ]);
-        let mut scroll = Scroll::default();
+        let mut layout = Layout::default();
         for (width, height) in [(115., 48.), (115., 181.), (400., 180.), (700., 240.)] {
-            assert!(scroll.reflow(&state, width, height));
-            let layout = &scroll.layout;
+            assert!(layout.update(&state, width, height));
             if height == 48. {
                 assert!(layout.leading(height) < 0.);
             }
@@ -529,99 +361,14 @@ mod tests {
                 }
             }
             state.line = Some(3);
-            assert!(!scroll.reflow(&state, width, height));
+            assert!(!layout.update(&state, width, height));
             state.theme = if state.theme == Theme::Xp {
                 Theme::Mac
             } else {
                 Theme::Xp
             };
-            assert!(scroll.reflow(&state, width, height));
-            assert_eq!(scroll.offset(), scroll.layout.max_offset());
+            assert!(layout.update(&state, width, height));
+            assert!(layout.target(state.line) > 0.);
         }
-    }
-
-    #[test]
-    fn scroll_reverses_from_current_position_and_settles() {
-        let mut motion = None;
-        let start = Instant::now();
-        let mid = start + Duration::from_millis(190);
-        let end = mid + Duration::from_millis(380);
-        let halfway = Motion::step(&mut motion, 0., 100., start, mid);
-        assert_eq!(halfway, 50.);
-        assert_eq!(Motion::step(&mut motion, halfway, 0., mid, mid), halfway);
-        assert_eq!(Motion::step(&mut motion, halfway, 0., mid, end), 0.);
-    }
-
-    #[test]
-    fn manual_scroll_survives_reflow_until_the_deadline_or_song_change() {
-        let mut state = lyrics(&["a"; 10]);
-        state.line = Some(0);
-        let mut scroll = Scroll::default();
-        scroll.reflow(&state, 350., 480.);
-        let start = Instant::now();
-        scroll.wheel(90., start);
-        state.line = Some(1);
-        assert!(scroll.reflow(&state, 420., 480.));
-        assert!(!scroll.step(state.line, start + Duration::from_secs(1)));
-        assert_eq!(scroll.offset(), 90.);
-        state.theme = Theme::Xp;
-        assert!(scroll.reflow(&state, 420., 480.));
-        assert!(!scroll.step(state.line, start + Duration::from_secs(2)));
-        assert_eq!(scroll.offset(), 90.);
-        scroll.step(state.line, start + HOLD + Duration::from_millis(16));
-        assert!(scroll.offset() < 90.);
-
-        scroll.wheel(90., start + HOLD);
-        let next = lyrics(&["new", "song"]);
-        assert!(scroll.reflow(&next, 420., 480.));
-        assert_eq!(scroll.offset(), 0.);
-        assert!(!scroll.step(next.line, start + HOLD));
-    }
-
-    #[test]
-    fn manual_scroll_keeps_reading_position_across_wrapping_and_font_changes() {
-        let state = lyrics(&[
-            "start",
-            "长句换行后依然保持正在阅读的这一句",
-            "next",
-            "last",
-        ]);
-        let mut scroll = Scroll::default();
-        scroll.reflow(&state, 640., 400.);
-        let start = Instant::now();
-        let offset =
-            |layout: &Layout| layout.target(Some(1)) * 0.75 + layout.target(Some(2)) * 0.25;
-        scroll.wheel(offset(&scroll.layout), start);
-        for (width, height) in [(136., 400.), (136., 150.), (640., 400.)] {
-            assert!(scroll.reflow(&state, width, height));
-            assert!((scroll.offset() - offset(&scroll.layout)).abs() < 0.01);
-            assert_eq!(scroll.resume_at(), Some(start + HOLD));
-        }
-    }
-
-    #[test]
-    fn manual_scroll_holds_from_last_input_then_follows_latest_line() {
-        let mut scroll = Scroll::default();
-        scroll.reflow(&lyrics(&["a"; 6]), 350., 480.);
-        let start = Instant::now();
-        let step = scroll.layout.rows[0].height;
-        scroll.wheel(10. * step, start);
-        assert_eq!(scroll.offset(), 5. * step);
-        let last = start + Duration::from_secs(2);
-        scroll.wheel(-step, last);
-        assert!(!scroll.step(Some(1), start + HOLD));
-        assert_eq!(scroll.resume_at(), Some(last + HOLD));
-        assert_eq!(scroll.offset(), 4. * step);
-        let resume = last + HOLD;
-        assert!(scroll.step(Some(2), resume + Duration::from_millis(16)));
-        assert!((2. * step..4. * step).contains(&scroll.offset()));
-        for n in 2..100 {
-            scroll.step(Some(2), resume + Duration::from_millis(n * 16));
-        }
-        assert_eq!(scroll.offset(), 2. * step);
-        scroll.wheel(100., start);
-        scroll.reset(None);
-        assert!(!scroll.step(None, start));
-        assert_eq!(scroll.offset(), 0.);
     }
 }

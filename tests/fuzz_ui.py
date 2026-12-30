@@ -16,9 +16,8 @@ from x11_session import close_player, player_env, profile_root, run_isolated, vi
 
 # 540×740、1 倍缩放时，主题菜单第一项的中心和相邻项间距。
 MENU = {
-    "qt": (466, 283, 29), "egui": (485, 279, 21), "gpui": (409, 269, 32),
-    "gtk4": (492, 286, 30), "iced": (408, 269, 35), "slint": (394, 285, 32),
-    "tauri": (434, 283, 32),
+    "qt": (466, 283, 29),
+    "slint": (394, 285, 32),
 }
 COLORS = {"Light": (251, 251, 252), "Dark": (20, 21, 24),
           "Xp": (236, 233, 216), "Mac": (232, 232, 232)}

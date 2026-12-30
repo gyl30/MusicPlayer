@@ -62,11 +62,6 @@ def check(executable, playback):
     def received_hint():
         return bool(messages)
 
-    def lyrics_and_selection(window):
-        from check_ui_layout import capture
-        frame = capture(window)
-        return frame.width == 900 and frame.getpixel((30, 330)) != frame.getpixel((30, 370))
-
     def imported():
         if not database.exists():
             return False
@@ -129,14 +124,6 @@ def check(executable, playback):
                 exercise(window)
             if with_tray:
                 wait(lambda: watcher.item)
-            check_view = with_tray and Path(executable).name == "musicplayer-gpui"
-            if check_view:
-                from check_ui_layout import click
-                xdo("windowmove", window.id, 0, 0, "windowfocus", window.id)
-                click(22, 290)
-                click(120, 330)
-                click(474, 246)
-                wait(lambda: lyrics_and_selection(window))
             assert messages == expected_messages, messages
             close_player(screen, window)
             if with_tray:
@@ -145,9 +132,7 @@ def check(executable, playback):
                 expected_messages = [("MusicPlayer 仍在运行", "窗口已隐藏到系统托盘，可从托盘图标重新打开或退出。")]
                 item = bus.get_object(watcher.item, "/StatusNotifierItem")
                 item.Activate(0, 0, dbus_interface="org.kde.StatusNotifierItem")
-                restored = wait(visible)
-                if check_view:
-                    wait(lambda: lyrics_and_selection(restored))
+                wait(visible)
                 menu = dbus.Interface(bus.get_object(watcher.item, "/MenuBar"), "com.canonical.dbusmenu")
                 _, layout = menu.GetLayout(0, 1, dbus.Array([], signature="s"))
                 quit_id = next(row[0] for row in layout[2] if row[1].get("label") == "退出")
@@ -200,8 +185,7 @@ if __name__ == "__main__":
     else:
         playback = "--playback" in sys.argv
         binaries = [arg for arg in sys.argv[1:] if arg != "--playback"] or [
-            f"target/debug/musicplayer-{ui}"
-            for ui in ("egui", "gpui", "gtk4", "iced", "slint", "tauri")
+            "target/debug/musicplayer-slint"
         ]
         for binary in binaries:
             run_isolated(__file__, Path(binary).resolve(strict=True), "playback" if playback else "tray")
