@@ -4,6 +4,7 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QTextOption>
+#include <QtConcurrent/QtConcurrentMap>
 #include <QFontMetrics>
 #include <QShowEvent>
 #include <QHideEvent>
@@ -30,6 +31,8 @@ constexpr int kRoundedRowInset = 10;
 lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
 {
     update_fonts();
+    layout_pool_.setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 6));
+    layout_pool_.setExpiryTimeout(2000);
 
     color_normal_ = QColor("#5B616B");
     color_active_ = QColor("#1478E8");
@@ -154,6 +157,7 @@ void lyrics_widget::update_fonts()
 void lyrics_widget::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
+    if (event->type() == QEvent::LayoutDirectionChange) normal_lines_.clear();
     if (event->type() != QEvent::FontChange) return;
     update_fonts();
     start_animation();
@@ -258,6 +262,7 @@ void lyrics_widget::ensure_layout(double scroll)
     if (layout_dirty_)
     {
         active_layout_.clearLayout();
+        normal_lines_.clear();
         line_rects_.clear();
         layout_dirty_ = false;
     }
@@ -269,12 +274,35 @@ void lyrics_widget::ensure_layout(double scroll)
     if (line_rects_.size() > current_index_ && y > bottom) return;
 
     const int max_width = width() - kLineHorizontalPadding * 2;
-    const QFontMetrics fm(font_active_);
-    for (auto i = line_rects_.size(); i < lyrics_.size() && (i <= current_index_ || y <= bottom); ++i)
+    const auto height_at = [lines = lyrics_.constData(), max_width](const QFontMetrics& fm, qsizetype i)
     {
-        const auto rect = fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, lyrics_.at(i).text);
-        line_rects_.append(QRectF(0, y, max_width, rect.height()));
-        y += rect.height() + line_spacing_;
+        return fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, lines[i].text).height();
+    };
+    const int begin = static_cast<int>(line_rects_.size());
+    const int end = current_index_ + 1;
+    if (end - begin >= 128)
+    {
+        line_rects_.resize(end);
+        auto* rows = line_rects_.data();
+        QList<int> chunks;
+        for (int i = begin; i < end; i += 32) chunks.append(i);
+        QtConcurrent::blockingMap(&layout_pool_, chunks, [=, font = font_active_](int start)
+        {
+            const QFontMetrics fm(font);
+            for (int i = start; i < qMin(start + 32, end); ++i) rows[i] = QRectF(0, 0, max_width, height_at(fm, i));
+        });
+        for (int i = begin; i < end; ++i)
+        {
+            rows[i].moveTop(y);
+            y += rows[i].height() + line_spacing_;
+        }
+    }
+    const QFontMetrics fm(font_active_);
+    for (auto i = line_rects_.size(); i < lyrics_.size() && (i < end || y <= bottom); ++i)
+    {
+        const int h = height_at(fm, i);
+        line_rects_.append(QRectF(0, y, max_width, h));
+        y += h + line_spacing_;
     }
 }
 
@@ -310,6 +338,43 @@ void lyrics_widget::on_animation_timer()
     current_scroll_y_ = scroll_from_ + (target - scroll_from_) * t * t * (3.0 - 2.0 * t);
     if (t >= 1.0 || scroll_from_ == target) animation_timer_->stop();
     update();
+}
+
+void lyrics_widget::draw_normal(QPainter& painter, const QRectF& rect, int index)
+{
+    const auto& text = lyrics_.at(index).text;
+    if (!text.contains('\n') && !text.contains('\t'))
+    {
+        auto* layout = normal_lines_.object(index);
+        if (!layout)
+        {
+            layout = new QTextLayout(text, font_normal_);
+            layout->setCacheEnabled(true);
+            QTextOption option(Qt::AlignHCenter);
+            option.setWrapMode(QTextOption::WordWrap);
+            option.setTextDirection(painter.layoutDirection());
+            layout->setTextOption(option);
+            layout->beginLayout();
+            auto row = layout->createLine();
+            if (row.isValid()) row.setLineWidth(rect.width());
+            layout->endLayout();
+            normal_lines_.insert(index, layout);
+        }
+        if (layout->lineCount() > 0)
+        {
+            const auto row = layout->lineAt(0);
+            if (row.textLength() == text.size() && row.naturalTextWidth() <= rect.width())
+            {
+                const qreal h = row.ascent() + row.descent();
+                painter.save();
+                painter.setClipRect(rect, Qt::IntersectClip);
+                layout->draw(&painter, {rect.left(), rect.center().y() - h / 2});
+                painter.restore();
+                return;
+            }
+        }
+    }
+    painter.drawText(rect, Qt::TextWordWrap | Qt::AlignCenter, text);
 }
 
 void lyrics_widget::draw_active(QPainter& painter, const QRectF& rect)
@@ -359,6 +424,7 @@ void lyrics_widget::paintEvent(QPaintEvent* event)
         return;
     }
 
+    const bool relayout = layout_dirty_;
     ensure_layout(current_scroll_y_);
 
     // 歌词会自己滚动，每次绘制时按鼠标的实际位置确定所在行。
@@ -394,6 +460,7 @@ void lyrics_widget::paintEvent(QPaintEvent* event)
         }
         painter.setFont(font_normal_);
         painter.setPen(color_normal_);
-        painter.drawText(line_rect, Qt::TextWordWrap | Qt::AlignCenter, lyrics_[i].text);
+        if (relayout) painter.drawText(line_rect, Qt::TextWordWrap | Qt::AlignCenter, lyrics_.at(i).text);
+        else draw_normal(painter, line_rect, static_cast<int>(i));
     }
 }

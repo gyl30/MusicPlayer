@@ -5,6 +5,8 @@
 #include <QTextLayout>
 #include <QList>
 #include <QTimer>
+#include <QCache>
+#include <QThreadPool>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QColor>
@@ -82,6 +84,7 @@ class lyrics_widget : public QWidget
     void start_animation();
     void update_fonts();
     void ensure_layout(double scroll);
+    void draw_normal(QPainter& painter, const QRectF& rect, int index);
     void draw_active(QPainter& painter, const QRectF& rect);
     [[nodiscard]] int get_line_at_time(qint64 time_ms) const;
     [[nodiscard]] int line_at(const QPointF& position) const;
@@ -89,6 +92,8 @@ class lyrics_widget : public QWidget
    private:
     QList<LyricLine> lyrics_;
     QList<QRectF> line_rects_;
+    QThreadPool layout_pool_;
+    QCache<int, QTextLayout> normal_lines_{48};
 
     int hovered_line_ = -1;
     int current_index_ = -1;

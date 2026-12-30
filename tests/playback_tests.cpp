@@ -3043,6 +3043,13 @@ private slots:
         lyrics.resize(180, 400);
         scroll(-12000);
         QCOMPARE(line_at_center(), qint64(29000));
+
+        for (int i = 30; i < 300; ++i) lines.append({i * 1000, QString("第%1行 宽度改变后会自动折行").arg(i)});
+        lyrics.set_lyrics(lines);
+        lyrics.set_current_time(299000);
+        QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(299000), 2000);
+        lyrics.resize(420, 400);
+        QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(299000), 2000);
     }
 
     void title_marquee()
