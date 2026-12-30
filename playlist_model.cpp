@@ -52,6 +52,8 @@ struct playlist_group
     qint64 id;
     QString name;
     bool unreadable = false;
+    bool search_failed = false;
+    bool awaiting_filter = false;
     playlist_row header;
     std::vector<playlist_row> rows;
     QList<qint64> ids;
@@ -77,7 +79,7 @@ QVariant playlist_row::data(int column, int role) const
         if (role == Qt::UserRole) return group_->id;
         if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::EditRole)
         {
-            const auto count = group_->unreadable ? QStringLiteral("读取失败") : QString::number(group_->count());
+            const auto count = (group_->unreadable || group_->search_failed) ? QStringLiteral("读取失败") : QString::number(group_->count());
             return normalize_display_text(QString("%1 [%2]").arg(group_->name, count));
         }
         return {};
@@ -343,6 +345,8 @@ void playlist_model::release(playlist_group& group)
     group.ids.clear();
     group.search.cancel();
     group.search = {};
+    group.search_failed = false;
+    group.awaiting_filter = false;
     group.hits.clear();
     group.filtered = false;
 }
@@ -388,9 +392,11 @@ void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList
     if (count) endRemoveRows();
     if (size)
     {
-        beginInsertRows(root, 0, static_cast<int>(size) - 1);
+        const bool waiting = !keyword_.isEmpty() && !ids.isEmpty();
+        if (!waiting) beginInsertRows(root, 0, static_cast<int>(size) - 1);
+        group.filtered = group.awaiting_filter = waiting;
         load(group, playlist.songs, std::move(ids));
-        endInsertRows();
+        if (!waiting) endInsertRows();
     }
     group.name = playlist.name;
     group.unreadable = false;
@@ -422,7 +428,7 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     playlist_catalog::search_index cached;
     const auto matches = [&](playlist_row& row)
     {
-        if (!row.track_ && cached.offsets.isEmpty()) return false;
+        if (row.group_->search_failed) return false;
         const auto text = row.track_ ? QStringView(row.track_->search) : cached.at(row.source_);
         return keyword.size() == 1 ? text.contains(keyword.front(), Qt::CaseInsensitive) : matcher.indexIn(text) >= 0;
     };
@@ -441,7 +447,9 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     bool reset = false;
     for (const auto& list : groups_)
     {
-        if (changed_groups && !changed_groups->contains(list.get())) continue;
+        if (changed_groups && (list->awaiting_filter || list->search_failed || !changed_groups->contains(list.get()))) continue;
+        const bool can_refine = refine && !list->awaiting_filter && !list->search_failed;
+        list->awaiting_filter = false;
         QList<int> hits;
         if (!clearing)
         {
@@ -449,11 +457,10 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
             {
                 cached = list->search.result();
                 if (cached.offsets.isEmpty()) cached = playlist_catalog::retry_search(list->id, list->ids);
-                if (cached.offsets.isEmpty())
+                if (list->search_failed != cached.offsets.isEmpty())
                 {
-                    list->unreadable = true;
+                    list->search_failed = cached.offsets.isEmpty();
                     changed(&list->header);
-                    continue;
                 }
             }
             if (changed_groups)
@@ -473,7 +480,7 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
                 const auto& before = list->filtered ? list->hits : all;
                 std::set_symmetric_difference(before.cbegin(), before.cend(), toggles.cbegin(), toggles.cend(), std::back_inserter(hits));
             }
-            else if (refine && list->filtered)
+            else if (can_refine && list->filtered)
             {
                 for (int i : std::as_const(list->hits))
                     if (matches(list->rows[i])) hits.append(i);
@@ -517,7 +524,7 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     }
     for (int i = 0; i < rowCount(); ++i)
     {
-        const bool hide = !clearing && groups_[i]->visible_count() == 0 && !groups_[i]->unreadable;
+        const bool hide = !clearing && groups_[i]->visible_count() == 0 && !groups_[i]->unreadable && !groups_[i]->search_failed;
         if (view_->isRowHidden(i, {}) != hide) view_->setRowHidden(i, {}, hide);
         group(i)->setExpanded(!hide && expanded[i]);
     }

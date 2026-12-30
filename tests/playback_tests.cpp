@@ -3473,9 +3473,13 @@ private slots:
         QCOMPARE(list->child(4099)->text(0), QString("音乐 4100"));
         QCOMPARE(list->child(4099)->text(1), QString("10:00:00"));
         QVERIFY(manager->remove_songs_from_playlist(id, {1, 10}));
+        emit manager->songs_scanned({{"/bench/5.wav", {100000, "其他", {}, {}}}});
         QVERIFY(list->isHidden() || count() == 1);
         QTRY_VERIFY(!list->isHidden() && count() == 1);
         QCOMPARE(list->childCount(), 4098);
+        emit manager->paths_changed({{"/unrelated/old.wav", "/unrelated/new.wav"}}, {});
+        QVERIFY(!list->isHidden());
+        QCOMPARE(count(), 1);
         QCOMPARE(tree->playlists()->find_song(list, "/bench/4100.wav"), list->child(4097));
         search->clear();
         QCOMPARE(count(), 4098);

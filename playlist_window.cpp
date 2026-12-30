@@ -1396,10 +1396,24 @@ void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, co
     for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
     {
         auto* list = song_tree_widget_->topLevelItem(i);
-        bool changed = list->indexed();
+        bool changed = false;
         QStringList selected;
         QString current;
-        if (!changed)
+        if (list->indexed())
+        {
+            const auto id = list->data(0, Qt::UserRole).toLongLong();
+            if (!renamed.isEmpty())
+            {
+                const auto affected = playlist_catalog::members(id, renamed.values());
+                changed = !affected || !affected->isEmpty();
+            }
+            if (!changed && !removed.isEmpty())
+            {
+                const auto ids = playlist_catalog::song_ids(id);
+                changed = !ids || ids->size() != list->childCount();
+            }
+        }
+        else
         {
             for (int j = 0; j < list->childCount() && !changed; ++j)
             {
