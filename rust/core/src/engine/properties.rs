@@ -498,7 +498,7 @@ fn offline_drive_only_changes_the_library_view() -> Result<()> {
     engine.apply(Command::Search("断".into()), &mut audio)?;
     let tree = engine.state.tree.clone();
     let mut offline = folders::Changes::default();
-    offline.unavailable.insert(song.clone());
+    offline.unavailable.insert(engine.state.tracks[0].id);
     engine.sync_folders(offline, &mut audio)?;
     assert!(Arc::ptr_eq(&tree, &engine.state.tree));
     assert_eq!(engine.state.tracks.len(), 1);

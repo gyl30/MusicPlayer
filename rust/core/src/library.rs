@@ -27,22 +27,41 @@ pub(crate) type SharedTracks = HashMap<TrackId, Option<Arc<Track>>>;
 const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(position),-1)+1
     FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING";
 
-fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
-    let tag = |index: usize| -> rusqlite::Result<SmolStr> {
-        Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?).into())
-    };
-    Ok(Track {
-        id: row.get(0)?,
-        path: row.get(1)?,
-        playlist_names: None,
-        group_total: None,
-        review: None,
-        unavailable: false,
-        title: tag(2)?,
-        artist: tag(3)?,
-        album: tag(4)?,
-        duration_ms: row.get::<_, i64>(5)?.max(0) as u64,
-    })
+fn track_reader() -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+    const MAX_SHARED_TAGS: usize = 8192;
+    let mut tags = HashSet::<SmolStr>::new();
+    move |row| {
+        let tag = |index: usize| -> rusqlite::Result<_> {
+            Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?))
+        };
+        let mut shared = |index: usize| -> rusqlite::Result<SmolStr> {
+            let text = tag(index)?;
+            if text.len() <= SmolStr::INLINE_CAP {
+                return Ok(text.into());
+            }
+            if let Some(value) = tags.get(text.as_ref()) {
+                return Ok(value.clone());
+            }
+            if tags.len() >= MAX_SHARED_TAGS {
+                tags.clear();
+            }
+            let value = SmolStr::from(text);
+            tags.insert(value.clone());
+            Ok(value)
+        };
+        Ok(Track {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            playlist_names: None,
+            group_total: None,
+            review: None,
+            unavailable: false,
+            title: tag(2)?.into(),
+            artist: shared(3)?,
+            album: shared(4)?,
+            duration_ms: row.get::<_, i64>(5)?.max(0) as u64,
+        })
+    }
 }
 
 impl Grouping {
@@ -221,6 +240,7 @@ impl Library {
     }
 
     pub fn playlist_tracks(&self, id: PlaylistId, shared: &mut SharedTracks) -> Result<TrackList> {
+        let mut track = track_reader();
         let tracks = self.playlist_rows(id, |row| {
             if !shared.is_empty()
                 && let Some(slot) = shared.get_mut(&row.get::<_, TrackId>(0)?)
@@ -239,11 +259,11 @@ impl Library {
 
     pub fn tracks(&self, list: Option<PlaylistId>, grouping: Grouping) -> Result<Vec<Track>> {
         if let Some(id) = list {
-            return self.playlist_rows(id, track);
+            return self.playlist_rows(id, track_reader());
         }
         let mut stmt = self.0.prepare("SELECT * FROM tracks ORDER BY id")?;
         let mut rows = stmt
-            .query_map([], track)?
+            .query_map([], track_reader())?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         sort_tracks(&mut rows, grouping);
         Ok(rows)
@@ -275,7 +295,7 @@ impl Library {
     pub fn get(&self, id: TrackId) -> Result<Option<Track>> {
         Ok(self
             .0
-            .query_row("SELECT * FROM tracks WHERE id=?", [id], track)
+            .query_row("SELECT * FROM tracks WHERE id=?", [id], track_reader())
             .optional()?)
     }
 
@@ -359,6 +379,12 @@ impl Library {
         }
         tx.commit()?;
         Ok(duplicates)
+    }
+
+    pub fn has_tracks(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("SELECT EXISTS(SELECT 1 FROM tracks)", [], |row| row.get(0))?)
     }
 
     pub fn paths(&self) -> Result<Vec<std::path::PathBuf>> {
@@ -475,7 +501,7 @@ impl Library {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut tracks = tx.prepare("SELECT t.* FROM entries e JOIN tracks t ON e.track=t.id WHERE list=? ORDER BY e.position")?
-            .query_map([list],track)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map([list],track_reader())?.collect::<rusqlite::Result<Vec<_>>>()?;
         sort_tracks(&mut tracks, Grouping::None);
         let ids: Vec<_> = tracks.into_iter().map(|t| t.id).collect();
         replace_order(&tx, list, &ids)?;
@@ -548,6 +574,36 @@ fn track_tags_round_trip_as_text_after_rescan() -> Result<()> {
     assert_eq!(after["title"], "海");
     assert_eq!(after["artist"], "甲");
     assert_eq!(after["album"], title);
+    Ok(())
+}
+
+#[test]
+fn repeated_tags_keep_each_path_and_survive_removing_one_song() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let artist = "同名歌曲测试 · 合作演唱组合";
+    let songs = ["甲/song.wav", "乙/song.wav"].map(|path| Track {
+        path: path.into(),
+        artist: artist.into(),
+        album: artist.into(),
+        ..Default::default()
+    });
+    assert!(!db.has_tracks()?);
+    db.import(None, &songs)?;
+    let rows = db.tracks(None, Grouping::None)?;
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.artist, artist);
+        assert_eq!(row.album, artist);
+        assert_eq!(db.monitored_id(Path::new(&row.path))?, Some(row.id));
+    }
+    db.remove(None, &[rows[0].id])?;
+    assert!(db.has_tracks()?);
+    assert_eq!(db.monitored_id(Path::new(&rows[0].path))?, None);
+    assert_eq!(
+        db.monitored_paths()?,
+        [(std::path::PathBuf::from(&rows[1].path), rows[1].id)]
+    );
     Ok(())
 }
 

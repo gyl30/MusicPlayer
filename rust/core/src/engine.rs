@@ -170,7 +170,7 @@ impl Engine {
         if !pending.is_empty() {
             engine.enqueue(pending, ScanKind::Recover)?;
         }
-        if engine.state.normalization != Normalization::Off && !engine.db.paths()?.is_empty() {
+        if engine.state.normalization != Normalization::Off && engine.db.has_tracks()? {
             engine.analyze(false)?;
         }
         Ok(engine)
@@ -340,7 +340,12 @@ impl Engine {
                 recv(self.folders.results) -> msg => {
                     self.folders.busy = false;
                     match msg {
-                        Ok(result) => result.and_then(|changes| self.sync_folders(changes, &mut audio)),
+                        Ok(Ok(Some(changes))) => self.sync_folders(changes, &mut audio),
+                        Ok(Ok(None)) => {
+                            self.folders.schedule(false);
+                            Ok(false)
+                        }
+                        Ok(Err(error)) => Err(error),
                         Err(_) => break,
                     }
                 },
@@ -385,7 +390,7 @@ impl Engine {
             self.folders.due = crossbeam_channel::after(Duration::from_millis(350));
             return Ok(());
         }
-        self.folders.scan(self.db.folder_state()?, self.db.paths()?)
+        self.folders.scan(&self.db)
     }
 
     fn sync_folders(&mut self, changes: folders::Changes, audio: &mut Output) -> Result<bool> {
@@ -590,7 +595,7 @@ impl Engine {
         if batch.finished
             && self.pending == 0
             && self.state.normalization != Normalization::Off
-            && !self.db.paths()?.is_empty()
+            && self.db.has_tracks()?
         {
             self.analyze(self.want_review && self.state.analysis_progress.is_some())?;
         }
@@ -646,7 +651,7 @@ impl Engine {
                 if mode != Normalization::Off
                     && s.analysis_progress.is_none()
                     && s.duplicate_groups == 0
-                    && !self.db.paths()?.is_empty()
+                    && self.db.has_tracks()?
                 {
                     self.analyze(false)?;
                 }

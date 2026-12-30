@@ -14,7 +14,7 @@ impl Engine {
         self.state.duplicate_groups = 0;
         self.state.analysis_progress = None;
         if (restart_review || self.state.normalization != Normalization::Off)
-            && !self.db.paths()?.is_empty()
+            && self.db.has_tracks()?
         {
             self.analyze(restart_review)?;
         }

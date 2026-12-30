@@ -1,5 +1,5 @@
 //! 目录快照只描述磁盘。曲库中主动移除的歌曲只要仍在原处，就不会再次导入。
-use crate::media;
+use crate::{TrackId, media};
 use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
@@ -104,10 +104,14 @@ impl Pending {
     }
 }
 
+enum Scope {
+    File(PathBuf, Option<TrackId>, HashSet<TrackId>),
+    Full(Vec<(PathBuf, TrackId)>),
+}
+
 struct Request {
-    update: Option<(PathBuf, HashSet<PathBuf>)>,
+    scope: Scope,
     before: String,
-    paths: Vec<PathBuf>,
     roots: HashSet<PathBuf>,
     manual: bool,
 }
@@ -120,7 +124,7 @@ pub(crate) struct Changes {
     pub removed: Vec<PathBuf>,
     pub renamed: Vec<(PathBuf, PathBuf)>,
     pub modified: Vec<PathBuf>,
-    pub unavailable: HashSet<PathBuf>,
+    pub unavailable: HashSet<TrackId>,
     parents: HashMap<PathBuf, String>,
     pub manual: bool,
 }
@@ -159,7 +163,7 @@ fn update_file(folders: &mut BTreeMap<PathBuf, Folder>, path: &Path) -> Option<b
     Some(changed)
 }
 
-fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
+fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Option<Changes>> {
     let mut folders: BTreeMap<PathBuf, Folder> = serde_json::from_str(&req.before)?;
     let mut diff = Changes {
         before: req.before,
@@ -167,26 +171,34 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
         ..Default::default()
     };
     // 新路径、失效文件和目录身份变化都需要回到全量比较，避免拆散跨目录移动。
-    if let Some((path, mut unavailable)) = req.update
-        && let Some(changed) = update_file(&mut folders, &path)
-    {
-        unavailable.remove(&path);
-        diff.unavailable = unavailable;
-        if changed && req.paths.contains(&path) {
-            diff.modified.push(path);
+    let paths = match req.scope {
+        Scope::Full(paths) => paths,
+        Scope::File(path, id, mut unavailable) => {
+            let Some(changed) = update_file(&mut folders, &path) else {
+                return Ok(None);
+            };
+            if let Some(id) = id {
+                unavailable.remove(&id);
+                if changed {
+                    diff.modified.push(path);
+                }
+            }
+            diff.unavailable = unavailable;
+            diff.after = if changed {
+                serde_json::to_string(&folders)?
+            } else {
+                diff.before.clone()
+            };
+            return Ok(Some(diff));
         }
-        diff.after = if changed {
-            serde_json::to_string(&folders)?
-        } else {
-            diff.before.clone()
-        };
-        return Ok(diff);
-    }
-    let songs: HashSet<_> = req.paths.into_iter().collect();
-    diff.unavailable = songs.clone();
+    };
+    let mut songs: HashMap<_, _> = paths.into_iter().collect();
     let mut pending: Vec<_> = songs
-        .iter()
-        .filter_map(|p| p.parent().map(Path::to_owned))
+        .keys()
+        .filter_map(|p| p.parent())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(Path::to_owned)
         .collect();
     pending.extend(folders.keys().cloned());
     let mut recursive = req.roots;
@@ -217,7 +229,7 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
             }
             let mut ignored = HashSet::new();
             for (p, previous) in &old.files {
-                if !songs.contains(p) {
+                if !songs.contains_key(p) {
                     continue;
                 }
                 if let Some(next) = now.files.get(p) {
@@ -238,18 +250,18 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
                     diff.parents
                         .entry(dir.clone())
                         .or_insert_with(|| now.identity.clone());
-                    diff.unavailable.remove(p);
+                    songs.remove(p);
                     gone.entry(previous.clone()).or_default().push(p.clone());
                 }
             }
         }
         // 只选了单个文件时，首次不导入其余同目录文件。
         for (p, stamp) in &now.files {
-            diff.unavailable.remove(p);
+            let known = songs.remove(p).is_some();
             if old.is_some_and(|s| s.files.contains_key(p)) {
                 continue;
             }
-            if songs.contains(p) {
+            if known {
                 if old.is_some() {
                     diff.modified.push(p.clone());
                 }
@@ -261,7 +273,10 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
         pending.extend(children);
         folders.insert(dir, now);
     }
-    diff.unavailable.retain(|p| !p.is_file());
+    diff.unavailable = songs
+        .into_iter()
+        .filter_map(|(p, id)| (!p.is_file()).then_some(id))
+        .collect();
     for (stamp, mut paths) in gone {
         if paths.len() == 1
             && !stamp.starts_with(':')
@@ -276,7 +291,7 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Changes> {
     diff.added.extend(new.into_values().flatten());
     diff.added.sort();
     diff.after = serde_json::to_string(&folders)?;
-    Ok(diff)
+    Ok(Some(diff))
 }
 
 fn watcher(changed: Sender<()>, pending: Arc<Mutex<Pending>>) -> Option<RecommendedWatcher> {
@@ -300,10 +315,10 @@ fn watcher(changed: Sender<()>, pending: Arc<Mutex<Pending>>) -> Option<Recommen
 pub(crate) struct Monitor {
     pending: Arc<Mutex<Pending>>,
     pub changed: Receiver<()>,
-    pub results: Receiver<Result<Changes>>,
+    pub results: Receiver<Result<Option<Changes>>>,
     requests: Option<Sender<Request>>,
     worker: Option<thread::JoinHandle<()>>,
-    pub unavailable: HashSet<PathBuf>,
+    pub unavailable: HashSet<TrackId>,
     pub due: Receiver<std::time::Instant>,
     pub roots: HashSet<PathBuf>,
     pub manual: bool,
@@ -373,20 +388,23 @@ impl Monitor {
         });
     }
 
-    pub fn scan(&mut self, before: String, paths: Vec<PathBuf>) -> Result<()> {
+    pub fn scan(&mut self, db: &crate::library::Library) -> Result<()> {
+        let before = db.folder_state()?;
         let pending = std::mem::take(&mut *self.pending.lock().unwrap());
-        let update = match pending {
-            Pending::File(path) => Some((path, self.unavailable.clone())),
-            Pending::Full => None,
+        let scope = match pending {
+            Pending::File(path) => db
+                .monitored_id(&path)
+                .map(|id| Scope::File(path, id, self.unavailable.clone())),
+            Pending::Full => db.monitored_paths().map(Scope::Full),
             Pending::Idle => return Ok(()),
-        };
+        }
+        .inspect_err(|_| self.schedule(false))?;
         self.requests
             .as_ref()
             .expect("monitor is active")
             .try_send(Request {
-                update,
+                scope,
                 before,
-                paths,
                 roots: self.roots.clone(),
                 manual: self.manual,
             })
@@ -423,21 +441,25 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let request = |before| Request {
-            update: None,
             before,
-            paths: paths.clone(),
+            scope: Scope::Full(paths.iter().cloned().zip(1..).collect()),
             roots: HashSet::new(),
             manual: false,
         };
-        let mut before = compare(request("{}".into()), |_| {}).unwrap().after;
+        let mut before = compare(request("{}".into()), |_| {})
+            .unwrap()
+            .unwrap()
+            .after;
         for n in 1..=5 {
             fs::write(&paths[0], vec![0; n]).unwrap();
             let mut all = 0;
-            let full = compare(request(before.clone()), |_| all += 1).unwrap();
+            let full = compare(request(before.clone()), |_| all += 1)
+                .unwrap()
+                .unwrap();
             let mut reads = 0;
             let mut notified = request(before);
-            notified.update = Some((paths[0].clone(), HashSet::new()));
-            let update = compare(notified, |_| reads += 1).unwrap();
+            notified.scope = Scope::File(paths[0].clone(), Some(1), HashSet::new());
+            let update = compare(notified, |_| reads += 1).unwrap().unwrap();
             assert_eq!(full.modified, [paths[0].clone()]);
             assert_eq!(update.modified, full.modified);
             assert_eq!(update.after, full.after);
@@ -446,6 +468,44 @@ mod tests {
             assert_eq!(reads, 0);
             before = update.after;
         }
+    }
+
+    #[test]
+    fn restoring_one_album_keeps_the_other_song_with_the_same_name_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("甲");
+        let b = tmp.path().join("乙");
+        for album in [&a, &b] {
+            fs::create_dir(album).unwrap();
+            fs::write(album.join("song.wav"), []).unwrap();
+        }
+        let song = a.join("song.wav");
+        let scan = |before, update| {
+            compare(
+                Request {
+                    before,
+                    scope: match update {
+                        None => Scope::Full(vec![(song.clone(), 7), (b.join("song.wav"), 27)]),
+                        Some(ids) => Scope::File(song.clone(), Some(7), ids),
+                    },
+                    roots: HashSet::new(),
+                    manual: false,
+                },
+                |_| {},
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = scan("{}".to_owned(), None);
+        let away = tmp.path().join("offline");
+        fs::rename(&a, &away).unwrap();
+        fs::rename(&b, tmp.path().join("other")).unwrap();
+        let offline = scan(first.after, None);
+        assert_eq!(offline.unavailable, HashSet::from([7, 27]));
+        fs::rename(away, &a).unwrap();
+        let restored = scan(offline.after, Some(offline.unavailable));
+        assert_eq!(restored.unavailable, HashSet::from([27]));
+        assert!(!restored.changed());
     }
 
     #[test]
@@ -482,8 +542,11 @@ mod tests {
             compare(
                 Request {
                     before,
-                    update,
-                    paths: vec![path.clone()],
+                    scope: if update {
+                        Scope::File(path.clone(), Some(1), HashSet::new())
+                    } else {
+                        Scope::Full(vec![(path.clone(), 1)])
+                    },
                     roots: HashSet::from([tmp.path().to_owned()]),
                     manual: false,
                 },
@@ -491,9 +554,10 @@ mod tests {
             )
             .unwrap()
         };
-        let first = scan("{}".to_owned(), None);
+        let first = scan("{}".to_owned(), false).unwrap();
         fs::rename(&path, &target).unwrap();
-        let second = scan(first.after, Some((path.clone(), HashSet::new())));
+        assert!(scan(first.after.clone(), true).is_none());
+        let second = scan(first.after, false).unwrap();
         assert_eq!(second.renamed, [(path, target)]);
         assert!(second.added.is_empty() && second.removed.is_empty());
     }
@@ -507,18 +571,18 @@ mod tests {
         let scan = |before| {
             compare(
                 Request {
-                    update: None,
                     before,
-                    paths: vec![track.clone()],
+                    scope: Scope::Full(vec![(track.clone(), 7)]),
                     roots: HashSet::new(),
                     manual: false,
                 },
                 |_| {},
             )
             .unwrap()
+            .unwrap()
         };
         let first = scan("{}".into());
-        assert!(first.unavailable.contains(&track));
+        assert_eq!(first.unavailable, HashSet::from([7]));
         assert!(first.removed.is_empty());
 
         fs::write(&track, []).unwrap();
