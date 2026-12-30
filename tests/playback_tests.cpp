@@ -1279,6 +1279,69 @@ private slots:
     }
 
     // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
+    void library_cached_order()
+    {
+        const QLocale original;
+        DEFER(QLocale::setDefault(original));
+        QLocale::setDefault(QLocale::c());
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        QSqlQuery q;
+        QVERIFY(q.exec("INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) VALUES "
+                       "(2,'/b','b.wav','Song 2','B','Record',1000),(5,'/a','a.wav','Song 10','A','Record',2000)"));
+        const auto file = QSqlDatabase::database().databaseName();
+        int previews = 0;
+        music_library_model model(nullptr);
+        const auto read = [&](::library_grouping mode)
+        {
+            return library_catalog::read(file, mode, {}, [&](auto order)
+            {
+                ++previews;
+                model.install(std::move(*order));
+            });
+        };
+        using group = ::library_grouping;
+        auto cold = read(group::none);
+        QVERIFY(cold);
+        QCOMPARE(previews, 0);
+        auto hot = read(group::none);
+        QVERIFY(hot);
+        QCOMPARE(previews, 1);
+        QCOMPARE(hot->paths(), cold->paths());
+        QCOMPARE(model.index(0, 0).data(Qt::UserRole).toString(), hot->paths().first());
+        QCOMPARE(model.find_song("/b").data().toString(), QString("Song 2"));
+        QCOMPARE(model.find_song("/b").data(kArtistRole).toString(), QString("B"));
+        model.filter("b.wav");
+        model.install(std::move(*hot));
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.index(0, 0).data().toString(), QString("Song 2"));
+        model.filter({});
+
+        QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
+        QCOMPARE(read(group::none)->paths().first(), QString("/b"));
+        QCOMPARE(previews, 1);
+        QCOMPARE(read(group::artist)->paths().first(), QString("/a"));
+        QCOMPARE(previews, 1);
+        QVERIFY(read(group::artist));
+        QCOMPARE(previews, 2);
+        QCOMPARE(model.find_song("/a").parent().data(Qt::UserRole).toString(), QString("A"));
+        QVERIFY(q.exec("UPDATE Songs SET artist='Z',title='First' WHERE song_id=5"));
+        QCOMPARE(read(group::artist)->paths().first(), QString("/b"));
+        QCOMPARE(read(group::none)->paths().first(), QString("/a"));
+        QCOMPARE(previews, 2);
+        QVERIFY(QFile::resize(file + ".order-0", 65));
+        QCOMPARE(read(group::none)->paths().first(), QString("/a"));
+        QCOMPARE(previews, 2);
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/new',duration_ms=3000 WHERE song_id=5"));
+        auto changed = read(group::none);
+        QCOMPARE(previews, 3);
+        QCOMPARE(model.index(0, 0).data(Qt::UserRole).toString(), QString("/new"));
+        QCOMPARE(changed->rows.last().duration_ms, 3000);
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id=2"));
+        QCOMPARE(read(group::none)->paths(), QStringList{"/new"});
+        QCOMPARE(previews, 3);
+    }
+
     void large_library_order()
     {
         const QLocale original;

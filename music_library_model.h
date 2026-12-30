@@ -21,13 +21,15 @@ class music_library_model final : public QAbstractItemModel
     Qt::ItemFlags flags(const QModelIndex& index) const override;
 
     void install(library_catalog catalog);
+    bool complete_preview(library_catalog& catalog);
     std::shared_ptr<const track_search> snapshot() const;
-    bool empty() const { return catalog_.rows.isEmpty(); }
+    bool empty() const { return catalog_.ids.isEmpty(); }
+    bool preview() const { return !empty() && catalog_.rows.isEmpty(); }
     bool lazy() const { return !empty() && catalog_.eager.isEmpty(); }
     grouping mode() const { return catalog_.mode; }
     void load(QList<LibrarySong> entries, grouping mode, bool review);
     bool update_memberships(const playlist_delta& delta);
-    bool contains_path(const QString& path) const { return catalog_.positions.contains(path); }
+    bool contains_path(const QString& path) const { return position(path) >= 0; }
     void update_tags(const QMap<QString, scanned_song>& tags);
     void regroup(grouping mode);
     void filter(const QString& keyword);
@@ -38,6 +40,7 @@ class music_library_model final : public QAbstractItemModel
     const QSet<QString>& durations() const { return catalog_.durations; }
 
    private:
+    int position(const QString& path) const;
     void project();
     bool is_group(const QModelIndex& index) const;
 

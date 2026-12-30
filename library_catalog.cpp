@@ -1,4 +1,5 @@
 #include "library_catalog.h"
+#include "library_order_cache.h"
 #include "scoped_exit.h"
 #include "song_delegate.h"
 #include "song_text.h"
@@ -22,14 +23,19 @@ bool library_catalog::large()
 }
 
 std::shared_ptr<library_catalog> library_catalog::read(const QString& file, library_grouping mode,
-                                                      std::shared_ptr<const track_search> index)
+                                                      std::shared_ptr<const track_search> index, preview_callback preview,
+                                                      detail level)
 {
     const auto name = QUuid::createUuid().toString();
     DEFER(QSqlDatabase::removeDatabase(name));
     auto db = QSqlDatabase::addDatabase("QSQLITE", name);
     db.setDatabaseName(file);
     db.setConnectOptions("QSQLITE_OPEN_READONLY");
-    if (!db.open()) return {};
+    if (!db.open() || !db.transaction()) return {};
+    library_order_cache cache(db, mode);
+    const auto order = cache.restore();
+    if (order && level == detail::order_only) return order;
+    if (order && preview) preview(std::make_shared<library_catalog>(*order));
     auto result = std::make_shared<library_catalog>(mode, std::move(index));
     QSqlQuery query(db);
     query.setForwardOnly(true);
@@ -49,7 +55,13 @@ std::shared_ptr<library_catalog> library_catalog::read(const QString& file, libr
     }
     if (query.lastError().isValid()) return {};
     query.finish();
-    result->organize();
+    if (!db.commit()) return {};
+    if (order && order->ids == result->ids) result->groups = std::move(order->groups);
+    else
+    {
+        result->organize();
+        cache.save(*result);
+    }
     return result;
 }
 

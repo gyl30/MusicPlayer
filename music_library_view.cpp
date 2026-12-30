@@ -202,11 +202,11 @@ void music_library_view::finish_load()
         if (isVisible()) refresh();
         return;
     }
-    auto catalog = watcher->result();
+    auto catalog = watcher->resultAt(watcher->future().resultCount() - 1);
     dirty_ = read_failed_ = !catalog;
     if (catalog)
     {
-        update_rows([&] { model_->install(std::move(*catalog)); });
+        if (!model_->complete_preview(*catalog)) update_rows([&] { model_->install(std::move(*catalog)); });
         apply_tags();
         setColumnWidth(1, duration_column_width(this, model_->durations()));
     }
@@ -239,9 +239,18 @@ void music_library_view::refresh(bool wait)
         {
             if (loading_ == watcher) finish_load();
         });
-        watcher->setFuture(QtConcurrent::run(&loads_, [file, mode = grouping_, index = model_->snapshot()]
+        connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher](int part)
         {
-            return library_catalog::read(file, mode, index);
+            if (part || watcher != loading_ || reload_ || !filter_.isEmpty() || !isVisible()) return;
+            auto order = watcher->resultAt(part);
+            if (!order || order->ids.isEmpty() || !order->rows.isEmpty()) return;
+            update_rows([&] { model_->install(std::move(*order)); });
+        });
+        using result = std::shared_ptr<library_catalog>;
+        watcher->setFuture(QtConcurrent::run(&loads_, [file, mode = grouping_, index = model_->snapshot()](QPromise<result>& promise)
+        {
+            auto catalog = library_catalog::read(file, mode, index, [&](result order) { promise.addResult(std::move(order)); });
+            promise.addResult(std::move(catalog));
         }));
         update_empty_hint();
         if (wait)
@@ -328,7 +337,7 @@ void music_library_view::update_empty_hint()
 
 void music_library_view::focus_first_match()
 {
-    if (loading_)
+    if (loading_ && (!model_->preview() || !filter_.isEmpty()))
     {
         focus_pending_ = true;
         return;

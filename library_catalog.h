@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QSet>
 #include <memory>
+#include <functional>
 #include <optional>
 #include "song_text.h"
 #include <QBitArray>
@@ -32,7 +33,11 @@ struct library_catalog
 
     explicit library_catalog(library_grouping mode = library_grouping::none, std::shared_ptr<const track_search> index = {});
     static bool large();
-    static std::shared_ptr<library_catalog> read(const QString& file, library_grouping mode, std::shared_ptr<const track_search> index);
+    enum class detail { full, order_only };
+    using preview_callback = std::function<void(std::shared_ptr<library_catalog>)>;
+    static std::shared_ptr<library_catalog> read(const QString& file, library_grouping mode,
+                                                 std::shared_ptr<const track_search> index, preview_callback preview = {},
+                                                 detail level = detail::full);
     void append(track_id id, const Song& song);
     void assign(int pos, const Song& song);
     void organize();

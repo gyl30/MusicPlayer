@@ -58,30 +58,36 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     }
     const int bucket = idx.internalId() ? visible_groups_[idx.parent().row()] : 0;
     const auto source = catalog_.groups[bucket].hits[idx.row()];
-    const auto& meta = catalog_.rows.at(source);
+    if (role == Qt::TextAlignmentRole && idx.column() == 1) return int(Qt::AlignRight | Qt::AlignVCenter);
+    if (role != Qt::DisplayRole && (idx.column() != 0 ||
+        (role != Qt::UserRole && role != kPlayingRole && role != kArtistRole && role != kSearchTextRole &&
+         role != kAlbumRole && role != Qt::ToolTipRole))) return {};
+    const Song* song = nullptr;
+    if (preview() || role == kAlbumRole || role == Qt::ToolTipRole)
+    {
+        song = catalog_.eager.isEmpty() ? store_->lookup(catalog_.ids, source, {}) : &catalog_.eager.at(source);
+        if (!song) return {};
+    }
+    const auto* meta = preview() ? nullptr : &catalog_.rows.at(source);
+    const auto& path = meta ? meta->path : song->file_path;
     const auto available = [&]
     {
-        if (!meta.available) meta.available = QFileInfo(meta.path).isFile();
-        return *meta.available;
+        if (!meta) return QFileInfo(path).isFile();
+        if (!meta->available) meta->available = QFileInfo(path).isFile();
+        return *meta->available;
     };
     if (idx.column() == 1)
-    {
-        if (role == Qt::DisplayRole) return available() ? format_duration_ms(meta.duration_ms) : QStringLiteral("失效");
-        if (role == Qt::TextAlignmentRole) return int(Qt::AlignRight | Qt::AlignVCenter);
-        return {};
-    }
+        return available() ? format_duration_ms(meta ? meta->duration_ms : song->duration_ms) : QStringLiteral("失效");
     switch (role)
     {
-        case Qt::UserRole: return meta.path;
-        case Qt::DisplayRole: return meta.key.title;
-        case kPlayingRole: return meta.path == playing_path_;
-        case kArtistRole: return meta.key.artist;
-        case kSearchTextRole: return catalog_.search_text(source).toString();
+        case Qt::UserRole: return path;
+        case Qt::DisplayRole: return meta ? meta->key.title : song_display_title(*song);
+        case kPlayingRole: return path == playing_path_;
+        case kArtistRole: return meta ? meta->key.artist : song_display_artist(*song);
+        case kSearchTextRole: return meta ? catalog_.search_text(source).toString() : song_search_text(*song);
         case kAlbumRole:
         case Qt::ToolTipRole:
         {
-            const auto* song = catalog_.eager.isEmpty() ? store_->lookup(catalog_.ids, source, {}) : &catalog_.eager.at(source);
-            if (!song) return {};
             if (role == kAlbumRole) return song_display_album(*song);
             QStringList tip = song_tooltip_lines(*song);
             const auto playlists = playlist_catalog::playlists_for(catalog_.ids.at(source));
@@ -94,9 +100,20 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     }
 }
 
+int music_library_model::position(const QString& path) const
+{
+    if (!preview()) return catalog_.positions.value(path, -1);
+    if (path.isEmpty()) return -1;
+    const auto id = playlist_catalog::song_id(path);
+    if (!id) return -1;
+    const auto& ids = catalog_.ids;
+    const auto it = std::lower_bound(ids.cbegin(), ids.cend(), *id);
+    return it != ids.cend() && *it == *id ? static_cast<int>(it - ids.cbegin()) : -1;
+}
+
 QModelIndex music_library_model::find_song(const QString& path) const
 {
-    const auto pos = catalog_.positions.value(path, -1);
+    const auto pos = position(path);
     if (pos < 0) return {};
     const auto& meta = locations_.at(pos);
     return index(meta.row, 0, index(meta.parent, 0));
@@ -123,6 +140,22 @@ void music_library_model::install(library_catalog catalog)
     if (lazy()) store_->clear_metadata();
     project();
     endResetModel();
+}
+
+bool music_library_model::complete_preview(library_catalog& catalog)
+{
+    if (!preview() || !filter_.isEmpty() || catalog.mode != catalog_.mode ||
+        catalog_.ids != catalog.ids || catalog_.groups.size() != catalog.groups.size()) return false;
+    for (int i = 0; i < catalog.groups.size(); ++i)
+    {
+        const auto& old = catalog_.groups.at(i);
+        const auto& group = catalog.groups.at(i);
+        if (old.name != group.name || old.members != group.members) return false;
+    }
+    // 首屏与完整数据来自同一个读事务。只补全元数据，保留索引、选区和滚动位置。
+    catalog.groups = std::move(catalog_.groups);
+    catalog_ = std::move(catalog);
+    return true;
 }
 
 void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool review)
@@ -220,7 +253,7 @@ void music_library_model::filter(const QString& keyword)
 void music_library_model::project()
 {
     const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
-    locations_.resize(catalog_.rows.size());
+    locations_.resize(catalog_.ids.size());
     auto* locations = locations_.data();
     visible_groups_.clear();
     for (int i = 0; i < catalog_.groups.size(); ++i)
@@ -228,6 +261,10 @@ void music_library_model::project()
         auto& group = catalog_.groups[i];
         group.hits = {};
         if (filter_.isEmpty()) group.hits = group.members;
+        else if (preview())
+        {
+            for (auto id : std::as_const(group.members)) locations[id] = {};
+        }
         else
         {
             for (auto id : std::as_const(group.members))
