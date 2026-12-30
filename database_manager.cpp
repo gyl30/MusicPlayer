@@ -537,11 +537,9 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
     return true;
 }
 
-bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids)
+static bool delete_links(QSqlDatabase db, qint64 playlist_id, const QList<track_id>& ids)
 {
-    write_transaction transaction(writer(), __func__);
-    if (!transaction.active()) return false;
-    QSqlQuery query(db_);
+    QSqlQuery query(db);
     if (!query.prepare("DELETE FROM PlaylistSongs WHERE playlist_id=? AND song_id=?")) return false;
     query.bindValue(0, playlist_id);
     for (const auto id : ids)
@@ -549,7 +547,114 @@ bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids
         query.bindValue(1, id);
         if (!query.exec() || query.numRowsAffected() != 1) return false;
     }
-    return transaction.commit();
+    return true;
+}
+
+bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids)
+{
+    write_transaction transaction(writer(), __func__);
+    return transaction.active() && delete_links(db_, playlist_id, ids) && transaction.commit();
+}
+
+static transfer_result place_tracks(QSqlDatabase db, const playlist_transfer& request, const QList<track_id>& selected,
+                                    QMap<qint64, playlist_delta>& changes)
+{
+    if (selected.isEmpty()) return transfer_result::success;
+    const bool reorder = request.source == request.target;
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
+    QList<track_id> order;
+    QHash<track_id, qint64> previous;
+    qint64 first = 0;
+    const bool append = request.position < 0 && !reorder;
+    if (append)
+    {
+        query.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id=?");
+        query.addBindValue(request.target);
+        if (!query.exec() || !query.next()) return transfer_result::read_failed;
+        const auto last = query.value(0).isNull() ? -1 : query.value(0).toLongLong();
+        if (last > std::numeric_limits<qint64>::max() - selected.size()) return transfer_result::write_failed;
+        first = last + 1;
+        order = selected;
+    }
+    else
+    {
+        query.prepare("SELECT song_id,position FROM PlaylistSongs WHERE playlist_id=? ORDER BY position,song_id");
+        query.addBindValue(request.target);
+        if (!query.exec()) return transfer_result::read_failed;
+        const QSet<track_id> moved(selected.cbegin(), selected.cend());
+        qsizetype insert_at = 0;
+        while (query.next())
+        {
+            const auto id = query.value(0).toLongLong();
+            const bool before = request.position < 0 || previous.size() < request.position;
+            previous.insert(id, query.value(1).toLongLong());
+            if (reorder && moved.contains(id)) continue;
+            order.append(id);
+            if (before) ++insert_at;
+        }
+        if (query.lastError().isValid()) return transfer_result::read_failed;
+        auto tail = order.mid(insert_at);
+        order.resize(insert_at);
+        order.append(selected);
+        order.append(tail);
+    }
+    query.finish();
+    if (!query.prepare("INSERT INTO PlaylistSongs(playlist_id,song_id,position) VALUES(?,?,?) "
+                       "ON CONFLICT(playlist_id,song_id) DO UPDATE SET position=excluded.position"))
+        return transfer_result::write_failed;
+    query.bindValue(0, request.target);
+    for (qsizetype i = 0; i < order.size(); ++i)
+    {
+        const auto id = order.at(i);
+        const auto old = previous.constFind(id);
+        if (old != previous.cend() && *old == first + i) continue;
+        query.bindValue(1, id);
+        query.bindValue(2, first + i);
+        if (!query.exec() || query.numRowsAffected() != 1) return transfer_result::write_failed;
+        auto& delta = changes[request.target];
+        if (append) delta.appended.append(id);
+    }
+    return transfer_result::success;
+}
+
+transfer_result database_manager::transfer_songs(const playlist_transfer& request, QMap<qint64, playlist_delta>& changes)
+{
+    const bool reorder = request.source == request.target;
+    if (reorder && request.mode == song_transfer::copy) return transfer_result::success;
+    write_transaction transaction(writer(), __func__);
+    if (!transaction.active()) return transfer_result::write_failed;
+    QSqlQuery query(db_);
+    if (!query.prepare("SELECT s.song_id,src.position,dst.song_id,s.file_name,s.title,s.artist,s.album,s.duration_ms "
+                       "FROM Songs s JOIN PlaylistSongs src ON src.song_id=s.song_id AND src.playlist_id=? "
+                       "LEFT JOIN PlaylistSongs dst ON dst.song_id=s.song_id AND dst.playlist_id=? WHERE s.file_path=?"))
+        return transfer_result::read_failed;
+    query.bindValue(0, request.source);
+    query.bindValue(1, request.target);
+    QMap<std::pair<qint64, track_id>, bool> selection;
+    for (const auto& path : request.paths)
+    {
+        query.bindValue(2, path);
+        if (!query.exec()) return transfer_result::read_failed;
+        if (query.next())
+            selection.insert({query.value(1).toLongLong(), query.value(0).toLongLong()}, reorder || query.value(2).isNull());
+        if (query.lastError().isValid()) return transfer_result::read_failed;
+    }
+    query.finish();
+    QList<track_id> selected;
+    QMap<qint64, playlist_delta> pending;
+    for (auto it = selection.cbegin(); it != selection.cend(); ++it)
+    {
+        if (it.value()) selected.append(it.key().second);
+        if (!reorder && request.mode == song_transfer::move) pending[request.source].removed.append(it.key().second);
+    }
+    const auto result = place_tracks(db_, request, selected, pending);
+    if (result != transfer_result::success) return result;
+    if (pending.contains(request.source) && !reorder && !delete_links(db_, request.source, pending[request.source].removed))
+        return transfer_result::write_failed;
+    if (!transaction.commit()) return transfer_result::write_failed;
+    changes.swap(pending);
+    return transfer_result::success;
 }
 
 bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added)

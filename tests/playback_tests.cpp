@@ -1977,6 +1977,12 @@ private slots:
         QCOMPARE(remaining.first().file_path, paths[0]);
         QCOMPARE(tree->topLevelItem(0)->childCount(), 1);
         QCOMPARE(tree->topLevelItem(1)->childCount(), 3);
+
+        QCOMPARE(manager->transfer_songs({target_id, source_id, {paths[1], paths[2], paths[1]}, song_transfer::copy, 0}),
+                 transfer_result::success);
+        QStringList ordered;
+        for (const auto& song : manager->get_playlist_by_id(source_id).songs) ordered.append(song.file_path);
+        QCOMPARE(ordered, QStringList({paths[2], paths[1], paths[0]}));
     }
 
     void song_search()
@@ -2148,6 +2154,12 @@ private slots:
         accept_question_boxes(close_warning, &window);
         choose_song_menu_action(window, window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->child(0), "移动到歌单", "目标");
         close_warning.stop();
+        QCOMPARE(database_snapshot(), before);
+        QVERIFY(query.exec("DROP TRIGGER reject_move"));
+        QVERIFY(query.exec("CREATE TRIGGER reject_remove BEFORE DELETE ON PlaylistSongs "
+                           "BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END"));
+        QCOMPARE(manager->transfer_songs({lists.first().id, lists.last().id, {tone_}, song_transfer::move}),
+                 transfer_result::write_failed);
         QCOMPARE(database_snapshot(), before);
         QCOMPARE(window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->childCount(), 1);
     }

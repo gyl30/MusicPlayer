@@ -34,6 +34,7 @@ class playlist_manager : public QObject
     // 歌单不存在或读取失败时返回 id 为 -1 的空歌单，save_playlists 不接受这样的歌单。
     [[nodiscard]] Playlist get_playlist_by_id(qint64 id) const;
     [[nodiscard]] QList<LibrarySong> get_library_songs(bool* ok = nullptr) const;
+    transfer_result transfer_songs(const playlist_transfer& request);
     bool remove_playlist_links(qint64 playlist_id, const QList<qint64>& ids);
     void increment_play_count(const QString& file_path);
     void queue_play_count(const QString& file_path);

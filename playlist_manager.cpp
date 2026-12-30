@@ -239,6 +239,15 @@ bool playlist_manager::remove_songs_from_playlist(qint64 playlist_id, const QLis
     return remove_playlist_links(playlist_id, removed);
 }
 
+transfer_result playlist_manager::transfer_songs(const playlist_transfer& request)
+{
+    QMap<qint64, playlist_delta> changes;
+    const auto result = db_manager_->transfer_songs(request, changes);
+    if (result == transfer_result::success)
+        for (auto it = changes.cbegin(); it != changes.cend(); ++it) emit songs_changed_in_playlist(it.key(), it.value());
+    return result;
+}
+
 bool playlist_manager::remove_playlist_links(qint64 playlist_id, const QList<qint64>& ids)
 {
     if (ids.isEmpty()) return true;

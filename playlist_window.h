@@ -116,11 +116,6 @@ class playlist_window : public QMainWindow
     void select_playing_item();
     bool play_first_song_in_list();
     bool step_song(playback_queue::request reason);
-    enum class song_transfer
-    {
-        copy,
-        move
-    };
     struct song_selection
     {
         qint64 playlist_id = -1;

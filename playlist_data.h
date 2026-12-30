@@ -39,6 +39,18 @@ struct LibrarySong
     track_id id = -1;
 };
 
+enum class song_transfer { copy, move };
+enum class transfer_result { success, read_failed, write_failed };
+
+struct playlist_transfer
+{
+    qint64 source;
+    qint64 target;
+    QStringList paths;
+    song_transfer mode;
+    int position = -1;
+};
+
 struct playlist_delta
 {
     QList<qint64> appended;

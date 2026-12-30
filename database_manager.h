@@ -38,6 +38,7 @@ class database_manager : public QObject
     void finish_import();
 
     bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
+    transfer_result transfer_songs(const playlist_transfer& request, QMap<qint64, playlist_delta>& changes);
     bool unlink_songs(qint64 playlist_id, const QList<qint64>& ids);
     QList<LibrarySong> get_library_songs(bool* ok = nullptr);
     bool add_songs_to_library(const QStringList& file_paths);

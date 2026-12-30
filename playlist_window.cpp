@@ -1784,18 +1784,6 @@ playlist_window::song_selection playlist_window::selected_songs() const
     return songs;
 }
 
-// 歌曲在歌单中的行号，按升序排列；已不在歌单中的歌曲忽略。
-static QList<int> song_indices(const Playlist& playlist, const QStringList& paths)
-{
-    const QSet<QString> wanted(paths.cbegin(), paths.cend());
-    QList<int> indices;
-    for (int i = 0; i < playlist.songs.size(); ++i)
-    {
-        if (wanted.contains(playlist.songs[i].file_path)) indices.append(i);
-    }
-    return indices;
-}
-
 void playlist_window::on_remove_songs_action() { remove_songs(selected_songs()); }
 
 void playlist_window::remove_songs(const song_selection& songs)
@@ -1818,70 +1806,13 @@ void playlist_window::remove_songs(const song_selection& songs)
 
 void playlist_window::transfer_songs(const song_selection& songs, qint64 target_id, song_transfer transfer, int position)
 {
-    const qint64 source_id = songs.playlist_id;
-    const bool reorder = source_id == target_id;
-    if (reorder && transfer == song_transfer::copy)
-    {
-        return;
-    }
-    Playlist source = playlist_manager_->get_playlist_by_id(source_id);
-    Playlist target = reorder ? Playlist{} : playlist_manager_->get_playlist_by_id(target_id);
-    if (source.id == -1 || (!reorder && target.id == -1))
+    const auto result = playlist_manager_->transfer_songs({songs.playlist_id, target_id, songs.paths, transfer, position});
+    if (result == transfer_result::read_failed)
     {
         warn_read_failed(this);
         return;
     }
-    const QList<int> indices = song_indices(source, songs.paths);
-    if (indices.isEmpty())
-    {
-        return;
-    }
-
-    QList<Song> selected;
-    for (int index : indices)
-    {
-        selected.append(source.songs.at(index));
-    }
-    if (transfer == song_transfer::move)
-    {
-        for (auto it = indices.crbegin(); it != indices.crend(); ++it)
-        {
-            source.songs.removeAt(*it);
-        }
-    }
-
-    QList<Song>& destination = reorder ? source.songs : target.songs;
-    int insert_at = position < 0 ? static_cast<int>(destination.size()) : position;
-    if (reorder)
-    {
-        // 插入位置按移除前的行号给出，需扣除其前方被移走的歌曲。
-        insert_at -= static_cast<int>(std::count_if(indices.cbegin(), indices.cend(), [position](int index) { return index < position; }));
-    }
-    insert_at = qBound(0, insert_at, static_cast<int>(destination.size()));
-    QSet<QString> existing_paths;
-    for (const auto& song : destination)
-    {
-        existing_paths.insert(song.file_path);
-    }
-    for (const auto& song : selected)
-    {
-        if (!existing_paths.contains(song.file_path))
-        {
-            existing_paths.insert(song.file_path);
-            destination.insert(insert_at++, song);
-        }
-    }
-
-    QMap<qint64, Playlist> changes{{source_id, source}};
-    if (!reorder)
-    {
-        changes.insert(target_id, target);
-        if (transfer == song_transfer::copy)
-        {
-            changes.remove(source_id);
-        }
-    }
-    if (!playlist_manager_->save_playlists(changes))
+    if (result == transfer_result::write_failed)
     {
         warn_save_failed(this, "歌单修改未能保存");
         return;
@@ -1893,9 +1824,9 @@ void playlist_window::transfer_songs(const song_selection& songs, qint64 target_
         return;
     }
     song_tree_widget_->clearSelection();
-    for (const auto& song : selected)
+    for (const auto& path : songs.paths)
     {
-        if (playlist_row* item = find_song_child_by_path(target_item, song.file_path))
+        if (playlist_row* item = find_song_child_by_path(target_item, path))
         {
             item->setSelected(true);
         }
