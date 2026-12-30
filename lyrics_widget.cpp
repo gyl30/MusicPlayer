@@ -386,17 +386,26 @@ void lyrics_widget::draw_normal(QPainter& painter, const QRectF& rect, int index
             option.setTextDirection(painter.layoutDirection());
             layout->setTextOption(option);
             layout->beginLayout();
-            auto row = layout->createLine();
-            if (row.isValid()) row.setLineWidth(rect.width());
+            const qreal leading = QFontMetricsF(font_normal_).leading();
+            qreal y = 0;
+            for (;;)
+            {
+                auto row = layout->createLine();
+                if (!row.isValid()) break;
+                row.setLineWidth(rect.width());
+                // 对齐 drawText 的行距和垂直居中，末行保留字形的分数高度。
+                row.setPosition({0, y});
+                y = qCeil(y + row.ascent() + row.descent() + leading);
+            }
             layout->endLayout();
             normal_lines_.insert(index, layout);
         }
         if (layout->lineCount() > 0)
         {
-            const auto row = layout->lineAt(0);
-            if (row.textLength() == text.size() && row.naturalTextWidth() <= rect.width())
+            const auto row = layout->lineAt(layout->lineCount() - 1);
+            if (layout->minimumWidth() <= rect.width())
             {
-                const qreal h = row.ascent() + row.descent();
+                const qreal h = row.y() + row.ascent() + row.descent();
                 painter.save();
                 painter.setClipRect(rect, Qt::IntersectClip);
                 layout->draw(&painter, {rect.left(), rect.center().y() - h / 2});

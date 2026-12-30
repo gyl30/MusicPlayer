@@ -3534,6 +3534,19 @@ private slots:
         QCOMPARE(lyrics->font().families(), QApplication::font().families());
     }
 
+    void lyrics_wrapped_repaint()
+    {
+        lyrics_widget lyrics;
+        for (const int width : {190, 253, 358})
+        {
+            lyrics.resize(width, 640);
+            lyrics.set_lyrics({{0, "第 24 行 · 歌词换行显示的测试文本，重绘后行距和居中位置不变"},
+                               {6000, "One two three four five six seven eight nine."}});
+            const auto initial = lyrics.grab().toImage();
+            QCOMPARE(lyrics.grab().toImage(), initial);
+        }
+    }
+
     void lyrics_highlight_repaint()
     {
         lyrics_widget lyrics;
