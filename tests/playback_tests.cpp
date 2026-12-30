@@ -3483,13 +3483,21 @@ private slots:
             QCOMPARE(tree->model()->index(0, 0, root).data().toString(), expected);
         };
         check_search("a&b", "音乐 4100");
+        QFile cache(data_file("music_library.db.search-v1"));
+        QVERIFY(cache.size() > 0);
+        QVERIFY(cache.open(QIODevice::ReadWrite));
+        const auto stamp = QDateTime::fromSecsSinceEpoch(1600000000);
+        QVERIFY(cache.setFileTime(stamp, QFileDevice::FileModificationTime));
+        cache.close();
         check_search("A&B", "音乐 4100");
+        QCOMPARE(QFileInfo(cache).lastModified(), stamp);
         run_on_database("UPDATE Songs SET album='新专辑' WHERE song_id=4100");
         check_search("新专辑", "音乐 4100");
         run_on_database("UPDATE Songs SET album='A&amp;B' WHERE song_id=4100");
         check_search("A&b", "音乐 4100");
-        write_file(data_file("music_library.db.search-v1"), "truncated");
+        write_file(cache.fileName(), "truncated");
         check_search("A&B", "音乐 4100");
+        QVERIFY(cache.size() > 9);
 
         playlist_window window;
         window.show();

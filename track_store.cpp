@@ -76,6 +76,13 @@ std::shared_ptr<const track_search> track_search::read(QSqlDatabase db, QThreadP
     *index = {};
     QSqlQuery query(db);
     query.setForwardOnly(true);
+    if (query.exec("SELECT count(*) FROM Songs") && query.next())
+    {
+        const auto count = std::clamp<qint64>(query.value(0).toLongLong(), 0, 1000000);
+        index->ids_.reserve(count);
+        index->offsets_.reserve(count + 1);
+        index->text_.reserve(count * 40);
+    }
     if (!query.exec(R"(
         SELECT song_id, file_name || char(10) || COALESCE(title,'') || char(10) ||
                COALESCE(artist,'') || char(10) || COALESCE(album,'')
@@ -122,7 +129,7 @@ track_store::track_store()
 
 void track_store::prepare()
 {
-    if (pending_.isStarted()) return;
+    if (pending_.isValid()) return;
     const auto file = QSqlDatabase::database().databaseName();
     pending_ = QtConcurrent::run(&pool_, [file, writer = &pool_] {
         const auto name = QUuid::createUuid().toString();
@@ -147,7 +154,7 @@ void track_store::invalidate()
 
 bool track_store::ready(QFutureWatcher<void>& watcher) const
 {
-    if (!pending_.isStarted() || pending_.isFinished()) return true;
+    if (!pending_.isValid() || pending_.isFinished()) return true;
     watcher.setFuture(QFuture<void>(pending_));
     return false;
 }
@@ -160,7 +167,7 @@ std::shared_ptr<const track_search> track_store::snapshot() const
 std::shared_ptr<const track_search> track_store::search()
 {
     auto index = snapshot();
-    if (index || !pending_.isStarted() || !pending_.isFinished()) return index;
+    if (index || !pending_.isValid() || !pending_.isFinished()) return index;
     index = track_search::read(QSqlDatabase::database());
     pending_ = QtFuture::makeReadyFuture(index);
     return index;
