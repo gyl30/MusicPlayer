@@ -190,13 +190,25 @@ impl Catalog {
     }
 }
 
-// Qt 的不区分大小写匹配逐字符折叠，希腊字母 Σ 在词中和词尾使用相同的搜索键。
 fn search_key(value: &str) -> String {
+    let mut key = Vec::with_capacity(value.len());
+    append_search_key(&mut key, value);
+    String::from_utf8(key).expect("搜索键仅包含 UTF-8 字符")
+}
+
+// Qt 的不区分大小写匹配逐字符折叠，希腊字母 Σ 在词中和词尾使用相同的搜索键。
+fn append_search_key(text: &mut Vec<u8>, value: &str) {
     if value.is_ascii() {
-        return value.to_ascii_lowercase();
+        let start = text.len();
+        text.extend_from_slice(value.as_bytes());
+        text[start..].make_ascii_lowercase();
+        return;
     }
     let mapper = icu_casemap::CaseMapper::new();
-    value.chars().map(|c| mapper.simple_fold(c)).collect()
+    for c in value.chars() {
+        let folded = mapper.simple_fold(c);
+        text.extend_from_slice(folded.encode_utf8(&mut [0; 4]).as_bytes());
+    }
 }
 
 /// 返回原文中的非重叠字节区间。简单折叠保留字符个数，但可能改变 UTF-8 字节长度。
@@ -244,7 +256,7 @@ impl SearchIndex {
         let mut ends = Vec::with_capacity(tracks.len());
         for t in tracks {
             for field in search_fields(t) {
-                text.extend_from_slice(search_key(field).as_bytes());
+                append_search_key(&mut text, field);
                 text.push(0xff);
             }
             ends.push(text.len());
@@ -437,6 +449,9 @@ mod properties {
             ("μ", true),
             ("İ", true),
             ("i", false),
+            ("ςİ", false),
+            ("İμ", false),
+            ("μα", false),
         ] {
             snapshot.query = query.into();
             for list in [Some(list), None] {
