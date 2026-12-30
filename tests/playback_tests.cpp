@@ -7109,9 +7109,13 @@ private slots:
     {
         QTest::addColumn<int>("prefix");
         QTest::addColumn<bool>("batch");
+        QTest::addColumn<bool>("previous");
         for (int n = 0; n <= 4; ++n)
             for (bool batch : {false, true})
-                QTest::addRow("%d-%d", n, batch) << n << batch;
+                QTest::addRow("%d-%d", n, batch) << n << batch << false;
+        QTest::newRow("wrap_previous") << 0 << false << true;
+        QTest::newRow("previous_after_batch") << 3 << true << true;
+        QTest::newRow("previous_after_removals") << 3 << false << true;
     }
 
     void remove_song()
@@ -7121,6 +7125,7 @@ private slots:
         const auto playlist = manager->get_all_playlists().first();
         QFETCH(int, prefix);
         QFETCH(bool, batch);
+        QFETCH(bool, previous);
         QStringList paths;
         for (int i = 0; i < prefix + (prefix ? 3 : 2); ++i)
         {
@@ -7135,18 +7140,20 @@ private slots:
         auto* controller = window.findChild<playback_controller*>();
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 1000);
         QList<int> removed;
-        for (int i = prefix; i >= 0; --i) removed << i;
+        const int keep = previous && prefix > 0 ? 1 : 0;
+        for (int i = prefix; i >= keep; --i) removed << i;
         if (batch)
             QVERIFY(manager->remove_songs_from_playlist(playlist.id, removed));
         else
             for (int i : std::as_const(removed))
                 QVERIFY(manager->remove_songs_from_playlist(playlist.id, {i}));
-        // 移除正在播放的歌曲不打断播放，下一首从原位置继续。
+        // 移除正在播放的歌曲不打断播放，前后切歌都从原位置继续。
         QVERIFY(controller->is_media_loaded());
         QSignalSpy started(controller, &playback_controller::playback_started);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
+        QVERIFY(QMetaObject::invokeMethod(&window, previous ? "on_previous_requested" : "on_next_requested"));
         QCOMPARE(started.count(), 1);
-        QCOMPARE(started.first().first().toString(), paths[prefix + 1]);
+        const auto expected = previous ? (keep ? paths.first() : paths.last()) : paths[prefix + 1];
+        QCOMPARE(started.first().first().toString(), expected);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
 
