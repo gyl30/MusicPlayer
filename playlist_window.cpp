@@ -222,6 +222,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     // 先于控件创建，窗口显示前改变程序字体不会通知已有的控件。
     apply_app_theme(saved_theme());
 
+    playback_saves_.setMaxThreadCount(1);
     controller_ = new playback_controller(this);
     skip_timer_ = new QTimer(this);
     skip_timer_->setSingleShot(true);
@@ -1242,28 +1243,29 @@ void playlist_window::save_playback_state()
         return;
     }
     last_saved_progress_ms_ = current_progress_ms_;
-    QSettings settings("MusicPlayer", "MusicPlayer");
-    settings.setValue("playback/mode", static_cast<int>(current_mode_));
-
-    if (current_playing_file_path_.isEmpty())
+    playback_saves_.clear();
+    playback_saves_.start([path = current_playing_file_path_, position = current_progress_ms_,
+                           duration = current_duration_ms_, mode = static_cast<int>(current_mode_)]
     {
-        settings.remove("playback/filePath");
-        settings.remove("playback/positionMs");
-        settings.remove("playback/durationMs");
+        QSettings settings("MusicPlayer", "MusicPlayer");
+        settings.beginGroup("playback");
+        settings.setValue("mode", mode);
+        if (path.isEmpty())
+        {
+            settings.remove("filePath");
+            settings.remove("positionMs");
+            settings.remove("durationMs");
+        }
+        else
+        {
+            settings.setValue("filePath", path);
+            settings.setValue("positionMs", position);
+            settings.setValue("durationMs", duration);
+        }
         settings.sync();
-        return;
-    }
-
-    settings.setValue("playback/filePath", current_playing_file_path_);
-    settings.setValue("playback/positionMs", current_progress_ms_);
-    settings.setValue("playback/durationMs", current_duration_ms_);
-    settings.sync();
-    LOG_DEBUG("保存播放状态 config {} file {} position_ms {} duration_ms {} mode {}",
-             settings.fileName().toStdString(),
-             current_playing_file_path_.toStdString(),
-             current_progress_ms_,
-             current_duration_ms_,
-             static_cast<int>(current_mode_));
+        if (settings.status() != QSettings::NoError)
+            LOG_WARN("保存播放状态失败 config {} status {}", settings.fileName().toStdString(), static_cast<int>(settings.status()));
+    });
 }
 
 playlist_row* playlist_window::find_song_item_by_path(const QString& file_path) const

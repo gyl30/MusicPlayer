@@ -471,7 +471,7 @@ private:
     static void compare_playback_settings(const QString& file_path)
     {
         QSettings settings("MusicPlayer", "MusicPlayer");
-        QCOMPARE(settings.value("playback/filePath").toString(), file_path);
+        QTRY_COMPARE(settings.value("playback/filePath").toString(), file_path);
         QCOMPARE(settings.value("playback/positionMs").toInt(), 5000);
         QCOMPARE(settings.value("playback/durationMs").toInt(), 12000);
         QCOMPARE(settings.value("playback/mode").toInt(), 2);
@@ -925,7 +925,7 @@ private slots:
         QTRY_COMPARE(manager->get_playlist_by_id(list).songs.first().file_path, after);
         compare_playback_settings(after);
         QVERIFY(manager->remove_songs_from_playlist(list, {0}));
-        QVERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+        QTRY_VERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
     }
 
     void folder_offline()
@@ -3999,6 +3999,18 @@ private slots:
 
     void playback_state_saved_while_playing()
     {
+        const auto other = temp_.filePath("last-selection.wav");
+        QVERIFY(QFile::copy(tone_, other));
+        {
+            playlist_window window;
+            auto* manager = window.findChild<playlist_manager*>();
+            QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tone_, other}));
+            auto* list = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
+            for (int i = 0; i < 12; ++i)
+                QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
+                                                  Q_ARG(playlist_row*, list->child(i % 2)), Q_ARG(int, 0)));
+        }
+        QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), other);
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tone_}));
@@ -4008,14 +4020,12 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
                                           Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QSettings saved("MusicPlayer", "MusicPlayer");
-        QCOMPARE(saved.value("playback/filePath").toString(), tone_);
+        QTRY_COMPARE(saved.value("playback/filePath").toString(), tone_);
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
         QSignalSpy seek(controller, &playback_controller::seek_completed);
         controller->seek(5000);
         QTRY_VERIFY_WITH_TIMEOUT(!seek.isEmpty(), 1000);
-        // 进程异常退出时也不应丢失跳转后的位置。
-        saved.sync();
-        QVERIFY(saved.value("playback/positionMs").toLongLong() >= 4900);
+        QTRY_VERIFY_WITH_TIMEOUT(saved.value("playback/positionMs").toLongLong() >= 4900, 1000);
         controller->stop();
     }
 
@@ -7393,12 +7403,12 @@ private slots:
         QVERIFY(controller->is_media_loaded());
         library->song_paths();
         QCOMPARE(playing_paths(library), QStringList{tone_});
-        QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), tone_);
+        QTRY_COMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), tone_);
 
         QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished"));
         QVERIFY(!window.findChild<lyrics_widget*>()->has_lyrics());
         QCOMPARE(playing_paths(library), QStringList());
-        QVERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+        QTRY_VERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
     }
 
     void last_playlist_kept()

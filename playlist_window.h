@@ -6,6 +6,7 @@
 #include <QMap>
 #include <QPoint>
 #include <QUrl>
+#include <QThreadPool>
 #include <memory>
 
 #include "app_theme.h"
@@ -208,6 +209,7 @@ class playlist_window : public QMainWindow
     qint64 pending_restore_seek_ms_ = -1;
     qint64 last_saved_progress_ms_ = 0;
 
+    QThreadPool playback_saves_;
     playback_mode current_mode_ = playback_mode::ListLoop;
     QList<int> shuffled_indices_;
     int current_shuffle_index_ = -1;
