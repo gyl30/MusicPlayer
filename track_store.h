@@ -10,6 +10,7 @@
 #include "playlist_data.h"
 
 class QSqlDatabase;
+class track_paths;
 
 class track_search
 {
@@ -43,6 +44,7 @@ class track_store
    public:
     track_store();
     ~track_store() { pool_.waitForDone(); }
+    void prepare_library(track_paths& paths);
     void prepare();
     void invalidate();
     void library_updated(const library_changes& changes);
@@ -59,6 +61,7 @@ class track_store
    private:
     QThreadPool pool_;
     QTimer compact_;
+    QFutureWatcher<void> compacted_;
     QFuture<std::shared_ptr<const track_search>> pending_;
     std::shared_ptr<const track_search> previous_;
     QCache<track_id, Song> songs_{512};

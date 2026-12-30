@@ -109,7 +109,6 @@ void library_catalog::assign(int pos, const Song& song)
             durations.insert(label(song.duration_ms / 1000));
     }
     item.duration_ms = song.duration_ms;
-    item.available.reset();
     item.section = section_for(mode, song);
     item.search = song_search_text(song);
     if (index && index->text(ids.at(pos)) == item.search) item.search = {};

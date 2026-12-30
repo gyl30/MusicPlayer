@@ -83,6 +83,7 @@ playlist_manager::playlist_manager(QObject* parent)
     connect(maintenance_, &library_maintenance::cleaned, this, [this](const QStringList& removed, const QList<qint64>& playlists)
     {
         library_changes changes;
+        analysis_->invalidate();
         changes.removed = removed;
         changes.memberships = !playlists.isEmpty();
         tracks_->library_updated(changes);
@@ -120,7 +121,7 @@ library_load_result playlist_manager::initialize_and_load()
         return library_load_result::database_unreadable;
     }
     const bool migrated = perform_migration();
-    paths_->reload();
+    tracks_->prepare_library(*paths_);
     folders_->start();
     bool readable = false;
     if (migrated && get_all_playlists(&readable).isEmpty() && readable)
@@ -425,6 +426,7 @@ bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
         return false;
     }
     library_changes changes;
+    analysis_->invalidate();
     changes.removed = file_paths;
     changes.memberships = !affected_ids.isEmpty();
     tracks_->library_updated(changes);

@@ -6,6 +6,7 @@
 #include "playlist_data.h"
 
 class QSqlDatabase;
+class QThreadPool;
 
 class track_paths final : public QObject
 {
@@ -13,7 +14,7 @@ class track_paths final : public QObject
 
    public:
     track_paths();
-    void reload();
+    void reload(QThreadPool* pool = nullptr);
     void apply(const library_changes& changes);
 
     bool ready() const { return snapshot_.has_value(); }

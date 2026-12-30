@@ -168,6 +168,7 @@ set(MUSICPLAYER_SOURCES
     analysis/measurement.cpp
     tag_text.cpp
     themed_icon.cpp
+    playlist_search.cpp
     playlist_model.cpp
     playlist_catalog.cpp
     track_store.cpp

@@ -74,6 +74,7 @@ class music_library_view : public QTreeView
     QThreadPool grouping_saves_;
     QFutureWatcher<std::shared_ptr<const library_catalog>>* loading_ = nullptr;
     QMap<QString, scanned_song> pending_tags_;
+    QMap<QString, QString> pending_renames_;
     bool reload_ = false;
     bool focus_pending_ = false;
     grouping grouping_ = grouping::none;

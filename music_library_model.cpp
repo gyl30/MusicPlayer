@@ -7,9 +7,10 @@
 #include "song_text.h"
 #include "playlist_catalog.h"
 #include "track_store.h"
+#include "track_paths.h"
 
-music_library_model::music_library_model(QObject* parent, std::shared_ptr<track_store> store)
-    : QAbstractItemModel(parent), store_(store ? std::move(store) : std::make_shared<track_store>()) {}
+music_library_model::music_library_model(QObject* parent, std::shared_ptr<track_store> store, std::shared_ptr<track_paths> paths)
+    : QAbstractItemModel(parent), store_(store ? std::move(store) : std::make_shared<track_store>()), paths_(std::move(paths)) {}
 
 bool music_library_model::is_group(const QModelIndex& idx) const
 {
@@ -62,6 +63,12 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     if (role != Qt::DisplayRole && (idx.column() != 0 ||
         (role != Qt::UserRole && role != kPlayingRole && role != kArtistRole && role != kSearchTextRole &&
          role != kAlbumRole && role != Qt::ToolTipRole))) return {};
+    if (!catalog_.indexed_paths.isEmpty())
+    {
+        const auto& path = catalog_.indexed_paths.at(source);
+        if (role == Qt::UserRole) return path;
+        if (role == kPlayingRole) return path == playing_path_;
+    }
     const Song* song = nullptr;
     if (preview() || role == kAlbumRole || role == Qt::ToolTipRole)
     {
@@ -72,9 +79,9 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     const auto& path = meta ? meta->path : song->file_path;
     const auto available = [&]
     {
-        if (!meta) return QFileInfo(path).isFile();
-        if (!meta->available) meta->available = QFileInfo(path).isFile();
-        return *meta->available;
+        auto it = available_.constFind(source);
+        if (it != available_.cend()) return it.value();
+        return *available_.insert(source, QFileInfo(path).isFile());
     };
     if (idx.column() == 1)
         return available() ? format_duration_ms(meta ? meta->duration_ms : song->duration_ms) : QStringLiteral("失效");
@@ -111,7 +118,7 @@ int music_library_model::position(const QString& path) const
 {
     if (!preview()) return catalog_.positions.value(path, -1);
     if (path.isEmpty()) return -1;
-    const auto id = store_->id_for_path(path);
+    const auto id = paths_ && paths_->ready() && !catalog_.indexed_paths.isEmpty() ? paths_->id(path) : store_->id_for_path(path);
     if (!id) return -1;
     const auto& ids = catalog_.ids;
     const auto it = std::lower_bound(ids.cbegin(), ids.cend(), *id);
@@ -143,6 +150,7 @@ std::shared_ptr<const track_search> music_library_model::snapshot() const
 void music_library_model::install(library_catalog catalog)
 {
     beginResetModel();
+    available_.clear();
     pending_metadata_.clear();
     pending_text_.clear();
     catalog_ = std::move(catalog);
@@ -184,6 +192,7 @@ bool music_library_model::apply(const library_changes& changes)
 {
     if (preview()) return false;
     beginResetModel();
+    available_.clear();
     const bool applied = catalog_.apply(changes);
     if (applied) project();
     endResetModel();
@@ -192,7 +201,7 @@ bool music_library_model::apply(const library_changes& changes)
 
 void music_library_model::invalidate_availability()
 {
-    for (const auto& row : std::as_const(catalog_.rows)) row.available.reset();
+    available_.clear();
 }
 
 void music_library_model::update_indexed_tags(const QMap<QString, scanned_song>& tags)
@@ -204,6 +213,7 @@ void music_library_model::update_indexed_tags(const QMap<QString, scanned_song>&
     {
         const int pos = position(it.key());
         if (pos < 0 || (it->id && *it->id != catalog_.ids.at(pos))) continue;
+        available_.remove(pos);
         const auto* old = detail(pos);
         if (!old) continue;
         Song song{it.key(), old->file_name, it->duration_ms, it->title, it->artist, it->album};
@@ -268,6 +278,7 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
         const auto old = catalog_.rows.at(pos).key;
         const auto section = catalog_.rows.at(pos).section;
         const Song song{it.key(), old.file_name, it->duration_ms, it->title, it->artist, it->album};
+        available_.remove(pos);
         catalog_.assign(pos, song);
         const auto& item = catalog_.rows.at(pos);
         if (!catalog_.eager.isEmpty()) catalog_.eager[pos] = song;
@@ -320,6 +331,8 @@ void music_library_model::filter(const QString& keyword)
 void music_library_model::project()
 {
     const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
+    const auto current = preview() ? store_->snapshot() : nullptr;
+    const auto* index = current ? current.get() : catalog_.index.get();
     locations_.resize(catalog_.ids.size());
     auto* locations = locations_.data();
     visible_groups_.clear();
@@ -339,7 +352,7 @@ void music_library_model::project()
                 locations[id] = {};
                 const auto text = pending_text_.constFind(id);
                 const auto value = text != pending_text_.cend() ? QStringView(text.value()) :
-                                   preview() ? store_->text(catalog_.ids.at(id), catalog_.index.get()) : catalog_.search_text(id);
+                                   preview() ? store_->text(catalog_.ids.at(id), index) : catalog_.search_text(id);
                 if (matcher.indexIn(value) >= 0) group.hits.append(id);
             }
             if (catalog_.review && !group.hits.isEmpty()) group.hits = group.members;

@@ -39,6 +39,7 @@
 #include "tray_icon.h"
 #include "quick_editor.h"
 #include "playlist_window.h"
+#include "playlist_search.h"
 #include "playlist_model.h"
 #include "playlist_catalog.h"
 #include "playlist_manager.h"
@@ -512,13 +513,14 @@ void playlist_window::setup_ui()
     list_stack_->addWidget(song_tree_widget_);
     library_view_ = new music_library_view(playlist_manager_, list_stack_);
     list_stack_->addWidget(library_view_);
+    search_ = new playlist_search(search_edit_, song_tree_widget_, library_view_);
+    connect(search_, &playlist_search::applied, this, &playlist_window::update_empty_hint);
     library->addWidget(list_stack_, 1);
     for (auto* tab : {library_tab, playlist_tab}) connect(tab, &QPushButton::clicked, this, &playlist_window::uncover_list);
     connect(library_tab, &QPushButton::toggled, this, [this](bool checked)
     {
         list_stack_->setCurrentWidget(checked ? static_cast<QWidget*>(library_view_) : song_tree_widget_);
-        focus_after_search_ = false;
-        if (!checked) apply_song_filter();
+        search_->show_library(checked);
     });
     connect(library_view_, &music_library_view::play_requested, this, &playlist_window::play_library_song);
     connect(library_view_, &music_library_view::review_changed, session_, &playback_session::set_review);
@@ -772,21 +774,8 @@ void playlist_window::setup_connections()
         on_tree_item_double_clicked(playlist_model::entry(index), index.column());
     });
 
-    connect(search_edit_, &QLineEdit::textChanged, this, [this]
-    {
-        focus_after_search_ = false;
-        apply_song_filter();
-    });
-    connect(search_edit_, &QLineEdit::textChanged, library_view_, &music_library_view::set_filter);
     connect(new QShortcut(QKeySequence::Find, this), &QShortcut::activated, this, &playlist_window::open_search);
     connect(new QShortcut(Qt::Key_Escape, search_edit_, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &playlist_window::close_search);
-    connect(&search_ready_, &QFutureWatcher<void>::finished, this, &playlist_window::apply_song_filter);
-    connect(search_edit_, &QLineEdit::returnPressed, this, [this]
-    {
-        if (library_page_active()) library_view_->focus_first_match();
-        else if (filter_pending_) focus_after_search_ = true;
-        else focus_search_result();
-    });
     connect(new QShortcut(Qt::Key_Space, this), &QShortcut::activated, this, &playlist_window::toggle_playback);
     connect(new QShortcut(Qt::Key_Left, this), &QShortcut::activated, this, [this] { seek_relative(-kSeekStepMs); });
     connect(new QShortcut(Qt::Key_Right, this), &QShortcut::activated, this, [this] { seek_relative(kSeekStepMs); });
@@ -840,7 +829,7 @@ void playlist_window::setup_connections()
     });
     connect(analysis, &library_analysis::measurements_changed, this, [this, analysis](const QStringList& paths)
     {
-        const auto& current = queue_.path();
+        const auto& current = session_->queue.path();
         if (std::any_of(paths.cbegin(), paths.cend(), [&](const QString& path) { return analysis->affects(current, path); }))
             controller_->set_normalization_gain(analysis->gain(current));
     });
@@ -1182,7 +1171,7 @@ void playlist_window::on_playlist_added(const Playlist& new_playlist)
     session_->queue.replace_playlist(new_playlist.id, {});
     song_tree_widget_->playlists()->append(new_playlist.id, new_playlist.name, new_playlist.songs);
     song_tree_widget_->blockSignals(false);
-    apply_song_filter();
+    search_->refresh();
 }
 
 void playlist_window::on_playlist_removed(qint64 playlist_id)
@@ -1302,38 +1291,11 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
         session_->queue.replace_playlist(playlist_id, snapshot.ids);
         model->replace(item, snapshot.playlist, std::move(snapshot.ids));
     }
-    apply_song_filter();
+    search_->refresh();
 
     if (!update_indicator) return;
     if (auto* current = playing_item()) current->set_playing(true);
     else if (session_->queue.restored()) on_stop_requested();
-}
-
-void playlist_window::apply_song_filter()
-{
-    if (library_page_active()) return;
-    const auto keyword = search_edit_->text().trimmed();
-    filter_pending_ = !keyword.isEmpty() && !song_tree_widget_->playlists()->prepare_filter(search_ready_);
-    if (filter_pending_) return;
-    song_tree_widget_->playlists()->filter(keyword);
-    update_empty_hint();
-    if (focus_after_search_ && !keyword.isEmpty() && search_edit_->hasFocus()) focus_search_result();
-    focus_after_search_ = false;
-}
-
-void playlist_window::focus_search_result()
-{
-    for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
-    {
-        playlist_row* playlist_item = song_tree_widget_->topLevelItem(i);
-        const auto first = song_tree_widget_->model()->index(0, 0, song_tree_widget_->playlists()->index_of(playlist_item));
-        if (first.isValid())
-        {
-            song_tree_widget_->setCurrentIndex(first);
-            song_tree_widget_->setFocus();
-            return;
-        }
-    }
 }
 
 void playlist_window::update_empty_hint()

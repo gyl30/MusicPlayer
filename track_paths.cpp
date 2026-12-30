@@ -46,7 +46,7 @@ std::optional<track_paths::snapshot> track_paths::read(QSqlDatabase db)
     return data;
 }
 
-void track_paths::reload()
+void track_paths::reload(QThreadPool* pool)
 {
     snapshot_.reset();
     if (loading_)
@@ -63,7 +63,7 @@ void track_paths::reload()
         return;
     }
     loading_ = true;
-    worker_.setFuture(QtConcurrent::run([file]() -> std::optional<snapshot>
+    worker_.setFuture(QtConcurrent::run(pool ? pool : QThreadPool::globalInstance(), [file]() -> std::optional<snapshot>
     {
         const auto name = QUuid::createUuid().toString();
         DEFER(QSqlDatabase::removeDatabase(name));

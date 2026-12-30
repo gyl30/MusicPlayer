@@ -31,7 +31,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     : QTreeView(parent), manager_(manager)
 {
     setObjectName("musicLibraryView");
-    model_ = new music_library_model(this, manager->tracks());
+    model_ = new music_library_model(this, manager->tracks(), manager->paths());
     setModel(model_);
     setSelectionBehavior(SelectRows);
     filtered_selection_model::install(this, [this] { filtered_selection_.clear(); });
@@ -89,15 +89,18 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
             viewport()->update();
         }
         if (!changes.affects_order() && !read_failed_) return;
+        for (auto& path : pending_renames_) path = changes.renamed.value(path, path);
+        pending_renames_.insert(changes.renamed);
         if (changes.reset || reviewing_ || read_failed_) return refresh_when_visible();
         if (!changes.added.isEmpty() || !changes.removed.isEmpty() || !changes.renamed.isEmpty())
         {
             const auto count = changes.added.size() + changes.renamed.size() + changes.removed.size();
-            if (loading_ || dirty_ || !isVisible() || count > 64) return refresh_when_visible();
+            if (loading_ || dirty_ || model_->preview() || !isVisible() || count > 64) return refresh_when_visible();
             apply_tags();
             bool applied = false;
             update_rows([&] { applied = model_->apply(changes); }, changes.renamed);
             if (!applied) return refresh_when_visible();
+            pending_renames_.clear();
             setColumnWidth(1, duration_column_width(this, model_->durations()));
         }
         if (changes.tags.isEmpty()) return;
@@ -221,7 +224,8 @@ void music_library_view::finish_load()
     if (catalog)
     {
         auto value = *catalog;
-        if (!model_->complete_preview(value)) update_rows([&] { model_->install(std::move(value)); });
+        if (!pending_renames_.isEmpty() || !model_->complete_preview(value))
+            update_rows([&] { model_->install(std::move(value)); }, std::exchange(pending_renames_, {}));
         apply_tags();
         setColumnWidth(1, duration_column_width(this, model_->durations()));
     }
@@ -256,7 +260,7 @@ void music_library_view::refresh(bool wait)
         });
         connect(watcher, &QFutureWatcherBase::resultReadyAt, this, [this, watcher](int part)
         {
-            if (part || watcher != loading_ || reload_ || !filter_.isEmpty() || !isVisible()) return;
+            if (!pending_renames_.isEmpty() || part || watcher != loading_ || reload_ || !filter_.isEmpty() || !isVisible()) return;
             auto order = watcher->resultAt(part);
             if (!order || order->ids.isEmpty() || !order->rows.isEmpty() || !order->indexed_paths.isEmpty()) return;
             update_rows([&] { model_->install(*order); });
@@ -281,7 +285,7 @@ void music_library_view::refresh(bool wait)
         update_empty_hint();
         return;
     }
-    update_rows([&] { model_->load(std::move(entries), grouping_, reviewing_); });
+    update_rows([&] { model_->load(std::move(entries), grouping_, reviewing_); }, std::exchange(pending_renames_, {}));
     setColumnWidth(1, duration_column_width(this, model_->durations()));
 }
 

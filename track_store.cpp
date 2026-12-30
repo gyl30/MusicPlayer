@@ -1,5 +1,7 @@
 #include "track_store.h"
 #include "playlist_catalog.h"
+#include "track_paths.h"
+#include "library_catalog.h"
 #include "search_blocks.h"
 #include "song_text.h"
 
@@ -186,9 +188,22 @@ track_store::track_store()
     compact_.setSingleShot(true);
     QObject::connect(&compact_, &QTimer::timeout, &compact_, [this]
     {
-        invalidate();
+        previous_ = snapshot();
+        pending_ = {};
         prepare();
+        compacted_.setFuture(QFuture<void>(pending_));
     });
+    QObject::connect(&compacted_, &QFutureWatcherBase::finished, &compacted_, [this]
+    {
+        if (const auto current = snapshot())
+            edits_.removeIf([&](auto it) { return current->text(it.key()) == it.value(); });
+    });
+}
+
+void track_store::prepare_library(track_paths& paths)
+{
+    if (library_catalog::large() && QSqlDatabase::database().databaseName() != ":memory:") prepare();
+    paths.reload(&pool_);
 }
 
 void track_store::prepare()
@@ -210,7 +225,7 @@ void track_store::prepare()
 void track_store::invalidate()
 {
     compact_.stop();
-    pool_.clear();
+    if (pending_.isValid() && !pending_.isFinished()) pending_.cancel();
     previous_ = snapshot();
     pending_ = {};
     clear_metadata();

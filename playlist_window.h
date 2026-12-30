@@ -7,7 +7,6 @@
 #include <QPoint>
 #include <QUrl>
 #include <QThreadPool>
-#include <QFutureWatcher>
 #include <memory>
 
 #include "app_theme.h"
@@ -16,6 +15,7 @@
 #include "playback_queue.h"
 
 class playlist_view;
+class playlist_search;
 class playlist_row;
 class QCloseEvent;
 class QHBoxLayout;
@@ -138,8 +138,6 @@ class playlist_window : public QMainWindow
     void remove_songs(const song_selection& songs);
     // position 为目标歌单中的插入位置，-1 表示追加到末尾。
     void transfer_songs(const song_selection& songs, qint64 target_id, song_transfer transfer, int position = -1);
-    void apply_song_filter();
-    void focus_search_result();
 
    private:
     playback_controller* controller_ = nullptr;
@@ -162,9 +160,7 @@ class playlist_window : public QMainWindow
     tray_icon* tray_icon_ = nullptr;
 
     playlist_view* song_tree_widget_ = nullptr;
-    QFutureWatcher<void> search_ready_;
-    bool filter_pending_ = false;
-    bool focus_after_search_ = false;
+    playlist_search* search_ = nullptr;
     QLineEdit* search_edit_ = nullptr;
     list_empty_hint* empty_hint_ = nullptr;
     QStackedWidget* list_stack_ = nullptr;

@@ -4,13 +4,15 @@
 #include <QAbstractItemModel>
 #include "library_catalog.h"
 
+class track_paths;
 class track_store;
 class track_search;
 
 class music_library_model final : public QAbstractItemModel
 {
    public:
-    explicit music_library_model(QObject* parent, std::shared_ptr<track_store> store = {});
+    explicit music_library_model(QObject* parent, std::shared_ptr<track_store> store = {},
+                                 std::shared_ptr<track_paths> paths = {});
     using grouping = library_grouping;
 
     int columnCount(const QModelIndex& = {}) const override { return 2; }
@@ -50,6 +52,8 @@ class music_library_model final : public QAbstractItemModel
     bool is_group(const QModelIndex& index) const;
 
     std::shared_ptr<track_store> store_;
+    std::shared_ptr<track_paths> paths_;
+    mutable QHash<int, bool> available_;
     library_catalog catalog_;
     struct location
     {

@@ -22,7 +22,6 @@ struct library_catalog
         QString section;
         QString search;
         qint64 duration_ms = 0;
-        mutable std::optional<bool> available;
     };
     struct group
     {
