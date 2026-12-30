@@ -4,6 +4,7 @@
 #include <QAbstractItemModel>
 #include <QSet>
 #include <optional>
+#include <unordered_map>
 #include "playlist_data.h"
 
 class music_library_model final : public QAbstractItemModel
@@ -21,7 +22,7 @@ class music_library_model final : public QAbstractItemModel
 
     void load(QList<LibrarySong> entries, grouping mode, bool review);
     bool update_memberships(const QList<LibrarySong>& entries);
-    bool contains_path(const QString& path) const { return by_path_.contains(path); }
+    bool contains_path(const QString& path) const { return by_path_.find(path) != by_path_.end(); }
     void update_tags(const QMap<QString, scanned_song>& tags);
     void regroup(grouping mode);
     void filter(const QString& keyword);
@@ -47,14 +48,14 @@ class music_library_model final : public QAbstractItemModel
         QList<qsizetype> hits;
     };
 
-    void sort_songs();
+    void update_durations();
     void build_groups();
     void project();
     bool is_group(const QModelIndex& index) const;
 
     QList<Song> songs_;
     QList<details> details_;
-    QHash<QString, qsizetype> by_path_;
+    std::unordered_map<QString, qsizetype> by_path_;
     QList<qsizetype> order_;
     QList<group> groups_;
     QList<int> visible_groups_;

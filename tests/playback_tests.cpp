@@ -1229,6 +1229,15 @@ private slots:
         view.focus_first_match();
         QCOMPARE(view.currentIndex().data(kArtistRole).toString(), QString("Same"));
         view.set_grouping(music_library_view::grouping::none);
+        emit manager.songs_scanned({{paths[0], {5000, "Song 1", "Same", ""}},
+                                    {paths[4], {4000, "Song 20", "Beta", ""}}});
+        QCOMPARE(view.song_paths(), QStringList({paths[0], paths[3], paths[2], paths[1], paths[5], paths[4]}));
+        QCOMPARE(view.model()->rowCount(), 2);
+        QCOMPARE(view.model()->index(0, 0).data(Qt::UserRole).toString(), paths[0]);
+        QCOMPARE(view.model()->index(1, 0).data(Qt::UserRole).toString(), paths[3]);
+        view.set_filter({});
+        emit manager.songs_scanned({{paths[2], {7000, "Song 2", "zz", ""}}});
+        QCOMPARE(view.song_paths(), QStringList({paths[0], paths[3], paths[1], paths[2], paths[5], paths[4]}));
     }
 
     void sort_playlist_by_title()

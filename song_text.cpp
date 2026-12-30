@@ -60,24 +60,38 @@ QStringList song_tooltip_lines(const Song& song)
 
 QList<qsizetype> sorted_song_order(const QList<Song>& songs)
 {
-    // 歌名和歌手由标签整理得到，先算好再比较。
-    QStringList titles;
-    QStringList artists;
-    for (const Song& song : songs)
-    {
-        titles.append(song_display_title(song));
-        artists.append(song_display_artist(song));
-    }
+    QList<qsizetype> order(songs.size());
+    std::iota(order.begin(), order.end(), qsizetype{0});
+    update_song_order(songs, order, {});
+    return order;
+}
+
+void update_song_order(const QList<Song>& songs, QList<qsizetype>& order, const QBitArray& changed)
+{
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
-    QList<qsizetype> order(songs.size());
-    std::iota(order.begin(), order.end(), qsizetype{0});
-    std::stable_sort(order.begin(), order.end(), [&](qsizetype left, qsizetype right)
+    QStringList titles(songs.size()), artists(songs.size());
+    const auto title = [&](qsizetype i) -> const QString&
     {
-        if (const int result = collator.compare(titles[left], titles[right]); result != 0) return result < 0;
-        if (const int result = collator.compare(artists[left], artists[right]); result != 0) return result < 0;
-        return collator.compare(songs[left].file_name, songs[right].file_name) < 0;
-    });
-    return order;
+        if (titles[i].isNull()) titles[i] = song_display_title(songs[i]);
+        return titles[i];
+    };
+    const auto artist = [&](qsizetype i) -> const QString&
+    {
+        if (artists[i].isNull()) artists[i] = song_display_artist(songs[i]);
+        return artists[i];
+    };
+    const auto less = [&](qsizetype left, qsizetype right)
+    {
+        if (const int result = collator.compare(title(left), title(right))) return result < 0;
+        if (const int result = collator.compare(artist(left), artist(right))) return result < 0;
+        if (const int result = collator.compare(songs[left].file_name, songs[right].file_name)) return result < 0;
+        return left < right;
+    };
+    auto first = order.begin();
+    if (!changed.isEmpty())
+        first = std::stable_partition(first, order.end(), [&](qsizetype i) { return !changed.testBit(i); });
+    std::stable_sort(first, order.end(), less);
+    std::inplace_merge(order.begin(), first, order.end(), less);
 }

@@ -90,9 +90,9 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
 
 QModelIndex music_library_model::find_song(const QString& path) const
 {
-    const auto it = by_path_.constFind(path);
+    const auto it = by_path_.find(path);
     if (it == by_path_.cend()) return {};
-    const auto& meta = details_[it.value()];
+    const auto& meta = details_[it->second];
     return index(meta.row, 0, index(meta.parent_row, 0));
 }
 
@@ -118,11 +118,13 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
     details_.reserve(entries.size());
     for (auto& entry : entries)
     {
-        by_path_.insert(entry.song.file_path, songs_.size());
+        by_path_.emplace(entry.song.file_path, songs_.size());
         details_.append({std::move(entry.playlists), song_search_text(entry.song), {}});
         songs_.append(std::move(entry.song));
     }
-    sort_songs();
+    order_ = sorted_song_order(songs_);
+    update_durations();
+    build_groups();
     endResetModel();
 }
 
@@ -145,12 +147,17 @@ bool music_library_model::update_memberships(const QList<LibrarySong>& entries)
 void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
 {
     beginResetModel();
+    QBitArray changed(songs_.size());
+    bool duration_changed = false;
     for (auto it = tags.cbegin(); it != tags.cend(); ++it)
     {
-        const auto id = by_path_.value(it.key(), -1);
-        if (id < 0) continue;
+        const auto found = by_path_.find(it.key());
+        if (found == by_path_.end()) continue;
+        const auto id = found->second;
         const auto& values = it.value();
         auto& song = songs_[id];
+        changed.setBit(id);
+        duration_changed |= values.duration_ms != song.duration_ms;
         song.title = values.title;
         song.artist = values.artist;
         song.album = values.album;
@@ -158,19 +165,19 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
         details_[id].search = song_search_text(song);
         details_[id].available.reset();
     }
-    sort_songs();
+    update_song_order(songs_, order_, changed);
+    if (duration_changed) update_durations();
+    build_groups();
     endResetModel();
 }
 
-void music_library_model::sort_songs()
+void music_library_model::update_durations()
 {
-    order_ = sorted_song_order(songs_);
     QSet<qint64> seconds;
     for (const auto& song : std::as_const(songs_))
         if (song.duration_ms > 0) seconds.insert(song.duration_ms / 1000);
     durations_ = {QStringLiteral("失效")};
     for (const auto sec : std::as_const(seconds)) durations_.insert(format_duration_ms(qMax<qint64>(1, sec * 1000)));
-    build_groups();
 }
 
 void music_library_model::regroup(grouping mode)
