@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
 use std::{path::PathBuf, sync::Arc};
 
 pub type TrackId = i64;
@@ -54,9 +55,9 @@ pub struct ReviewVersion {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Track {
     pub id: TrackId,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
+    pub title: SmolStr,
+    pub artist: SmolStr,
+    pub album: SmolStr,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist_names: Option<Box<str>>,

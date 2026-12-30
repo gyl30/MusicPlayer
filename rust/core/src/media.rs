@@ -49,7 +49,7 @@ pub fn file_track(path: &Path) -> Result<Track> {
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
-            .into_owned(),
+            .into(),
         ..Default::default()
     })
 }
@@ -63,7 +63,7 @@ pub fn inspect(track: &mut Track) -> Result<()> {
     {
         track.duration_ms = audio.properties().duration().as_millis() as u64;
         if let Some(tag) = audio.primary_tag().or_else(|| audio.first_tag()) {
-            let decode = |text: &str| tag_text::decode_tag(text, tag.tag_type()).into_owned();
+            let decode = |text: &str| tag_text::decode_tag(text, tag.tag_type()).into();
             if let Some(title) = tag
                 .title()
                 .filter(|s| !tag_text::without_nuls(s).trim().is_empty())
@@ -76,9 +76,9 @@ pub fn inspect(track: &mut Track) -> Result<()> {
     } else {
         crate::av::inspect(track)?;
     }
-    track.title = display_text(&track.title);
-    track.artist = display_text(&track.artist);
-    track.album = display_text(&track.album);
+    track.title = display_text(&track.title).into();
+    track.artist = display_text(&track.artist).into();
+    track.album = display_text(&track.album).into();
     Ok(())
 }
 

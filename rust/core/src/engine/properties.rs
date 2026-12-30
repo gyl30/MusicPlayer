@@ -174,7 +174,7 @@ fn check_trace(actions: Vec<Edit>) {
     let playlists = db.playlists().unwrap();
     let songs = (0..10)
         .map(|i| Track {
-            title: format!("曲目 {}", i + 1),
+            title: format!("曲目 {}", i + 1).into(),
             artist: if i % 2 == 0 {
                 "Blue".into()
             } else {

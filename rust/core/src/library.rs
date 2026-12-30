@@ -12,6 +12,7 @@ use icu_collator::{
 };
 use icu_locale_core::locale;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use smol_str::SmolStr;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -27,8 +28,8 @@ const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(positi
     FROM entries WHERE list=?1 ON CONFLICT(list,track) DO NOTHING";
 
 fn track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
-    let tag = |index: usize| -> rusqlite::Result<String> {
-        Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?).into_owned())
+    let tag = |index: usize| -> rusqlite::Result<SmolStr> {
+        Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?).into())
     };
     Ok(Track {
         id: row.get(0)?,
@@ -332,9 +333,16 @@ impl Library {
                     i64::try_from(t.duration_ms)?
                 };
                 let id: TrackId = match upsert
-                    .query_row(params![t.path, t.title, t.artist, t.album, duration], |r| {
-                        r.get(0)
-                    })
+                    .query_row(
+                        params![
+                            t.path,
+                            t.title.as_str(),
+                            t.artist.as_str(),
+                            t.album.as_str(),
+                            duration
+                        ],
+                        |r| r.get(0),
+                    )
                     .optional()?
                 {
                     Some(id) => id,
@@ -377,9 +385,9 @@ impl Library {
                 "UPDATE tracks SET title=?,artist=?,album=?,duration=? WHERE path=?",
             )?
             .execute(params![
-                t.title,
-                t.artist,
-                t.album,
+                t.title.as_str(),
+                t.artist.as_str(),
+                t.album.as_str(),
                 i64::try_from(t.duration_ms)?,
                 t.path
             ])?;
@@ -516,6 +524,30 @@ fn old_library_keeps_play_counts_across_import_and_rescan() -> Result<()> {
     db.remove(None, &[1])?;
     db.increment_play_count(1)?;
     assert!(db.get(1)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn track_tags_round_trip_as_text_after_rescan() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let title = "在潮汐尽头等你 🎵（现场录音）";
+    let mut song = Track {
+        path: "song.wav".into(),
+        title: title.into(),
+        artist: "甲".into(),
+        ..Default::default()
+    };
+    db.import(None, std::slice::from_ref(&song))?;
+    let before = db.get(1)?.unwrap();
+    song.title = "海".into();
+    song.album = title.into();
+    db.rescan(&[song])?;
+    assert_eq!(before.title, title);
+    let after = serde_json::to_value(db.get(1)?.unwrap())?;
+    assert_eq!(after["title"], "海");
+    assert_eq!(after["artist"], "甲");
+    assert_eq!(after["album"], title);
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use ffmpeg::{
 };
 use ffmpeg_next as ffmpeg;
 use rodio::{ChannelCount, SampleRate, Source, source::SeekError};
+use smol_str::SmolStr;
 use std::{
     ffi::CStr,
     fs::File,
@@ -53,12 +54,12 @@ impl Input {
         })
     }
 
-    pub(super) fn tag(&self, key: &CStr) -> Option<String> {
+    pub(super) fn tag(&self, key: &CStr) -> Option<SmolStr> {
         let stream = self.file.stream(self.audio)?;
         tags(self.file.metadata())
             .chain(tags(stream.metadata()))
             .find(|(name, _)| name.eq_ignore_ascii_case(key.to_bytes()))
-            .map(|(_, value)| crate::tag_text::text_file(value).into_owned())
+            .map(|(_, value)| crate::tag_text::text_file(value).into())
     }
 
     pub(super) fn lyrics(&self) -> Option<String> {

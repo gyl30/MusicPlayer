@@ -491,7 +491,11 @@ mod properties {
             needle in "[aA中文ΣσςİiIßẞ0-9\\x00]{1,3}"
         ) {
             let songs: TrackList = fields.into_iter().enumerate().map(|(id, (title, artist))| Track {
-                id: id as i64, title, artist, path: format!("dir/{id}.wav"), ..Default::default()
+                id: id as i64,
+                title: title.into(),
+                artist: artist.into(),
+                path: format!("dir/{id}.wav"),
+                ..Default::default()
             }).map(Arc::new).collect();
             let q = search_key(&needle);
             let pattern = regex::RegexBuilder::new(&regex::escape(&needle))

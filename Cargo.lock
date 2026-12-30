@@ -3856,6 +3856,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "smol_str 0.3.7",
  "tempfile",
  "tiny-skia 0.12.0",
  "unicode-segmentation",

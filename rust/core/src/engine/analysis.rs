@@ -1,5 +1,6 @@
 use super::*;
 use crate::analysis::{Event, gain};
+use smol_str::format_smolstr;
 use std::sync::Arc;
 
 impl Engine {
@@ -136,14 +137,14 @@ impl Engine {
                 }
                 let exact = members.iter().all(|(_, m)| m.hash == members[0].1.hash);
                 let group = if exact {
-                    format!("第 {} 组 · 音频包相同", i + 1)
+                    format_smolstr!("第 {} 组 · 音频包相同", i + 1)
                 } else {
                     let (min, max) = members
                         .iter()
                         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, m)| {
                             (lo.min(m.loudness), hi.max(m.loudness))
                         });
-                    format!(
+                    format_smolstr!(
                         "第 {} 组 · 指纹相似 · 相差 {:.1} LU · 请试听",
                         i + 1,
                         max - min
@@ -154,12 +155,12 @@ impl Engine {
                     let mut track = t.clone();
                     track.album = group.clone();
                     let number = j + 1;
-                    track.title = format!("{number} · {}", t.file_name());
+                    track.title = format_smolstr!("{number} · {}", t.file_name());
                     track.review = Some(Box::new(ReviewVersion {
                         number,
                         quality: m.quality(),
                     }));
-                    track.artist = m.label();
+                    track.artist = m.label().into();
                     track.group_total = total;
                     tracks.push(Arc::new(track));
                 }
