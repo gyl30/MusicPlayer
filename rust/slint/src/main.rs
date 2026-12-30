@@ -561,8 +561,17 @@ impl View {
 }
 
 fn main() -> anyhow::Result<()> {
-    let player = Player::new()?;
-    let ui = PlayerWindow::new()?;
+    #[cfg(not(target_os = "linux"))]
+    let (player, ui) = (Player::new()?, PlayerWindow::new()?);
+    #[cfg(target_os = "linux")]
+    let (ui, player) = std::thread::scope(|scope| -> anyhow::Result<_> {
+        let player = std::thread::Builder::new().spawn_scoped(scope, Player::new)?;
+        let ui = PlayerWindow::new()?;
+        let player = player
+            .join()
+            .map_err(|_| anyhow::anyhow!("播放器初始化异常"))??;
+        Ok((ui, player))
+    })?;
     ui.global::<Search>()
         .on_fragments(|text, source, query| fragments(&text, &source, &query));
     ui.global::<Colors>().on_icon(|theme, name, side| {
