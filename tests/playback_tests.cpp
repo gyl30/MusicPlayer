@@ -546,6 +546,7 @@ private slots:
         analysis->set_mode(normalization::off);
         QCOMPARE(analysis->gain(copy), 1.F);
         QVERIFY(!analysis->merge(copy, copy));
+        manager.queue_play_count(copy);
         QVERIFY(analysis->merge(tone_, copy));
         for (const auto list : {first, second})
         {
@@ -555,7 +556,7 @@ private slots:
         }
         QSqlQuery q("SELECT play_count, (SELECT COUNT(*) FROM Measurements) FROM Songs");
         QVERIFY(q.next());
-        QCOMPARE(q.value(0).toInt(), 2);
+        QCOMPARE(q.value(0).toInt(), 3);
         QCOMPARE(q.value(1).toInt(), 1);
         QVERIFY(QFileInfo::exists(copy));
         QVERIFY(QFileInfo::exists(tone_));
@@ -600,12 +601,26 @@ private slots:
     void database_connection_lifecycle()
     {
         QVERIFY(!QSqlDatabase::contains());
+        const auto connections = QSqlDatabase::connectionNames();
         {
             database_manager manager;
             QVERIFY(manager.initialize());
             QVERIFY(QSqlDatabase::contains());
+            QVERIFY(manager.add_songs_to_library({tone_}));
+            manager.queue_play_count(tone_);
+            QList<qint64> affected;
+            QVERIFY(manager.delete_songs({tone_}, affected));
+            // 旧文件的点播不能记到同路径的新文件上。
+            QVERIFY(manager.add_songs_to_library({tone_}));
+            manager.queue_play_count(tone_);
         }
-        QVERIFY(!QSqlDatabase::contains());
+        QCOMPARE(QSqlDatabase::connectionNames(), connections);
+        database_manager reopened;
+        QVERIFY(reopened.initialize());
+        QSqlQuery counts("SELECT play_count FROM Songs");
+        QVERIFY(counts.next());
+        QCOMPARE(counts.value(0).toInt(), 1);
+        QVERIFY(!counts.next());
     }
 
     void lyrics_parse_tags()
@@ -844,7 +859,7 @@ private slots:
             auto* manager = window.findChild<playlist_manager*>();
             list = manager->get_all_playlists().first().id;
             QVERIFY(manager->add_songs_to_playlist(list, {before}));
-            manager->increment_play_count(before);
+            manager->queue_play_count(before);
             QSignalSpy refreshed(manager, &playlist_manager::refresh_finished);
             QTest::keyClick(&window, Qt::Key_F5);
             QTRY_COMPARE(refreshed.size(), 1);
@@ -7235,10 +7250,26 @@ private slots:
             QVERIFY(counts.next());
             QCOMPARE(counts.value(0).toInt(), 1);
             QVERIFY(!counts.next());
-            emit window.findChild<music_library_view*>("musicLibraryView")->play_requested(tone_);
+            auto* library = window.findChild<music_library_view*>("musicLibraryView");
+            for (int i = 0; i < 4; ++i)
+            {
+                emit library->play_requested(other);
+                emit library->play_requested(tone_);
+            }
         }
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
+        {
+            // 快速切歌后马上关闭窗口，重新打开应保留每次点播。
+            QSqlQuery counts("SELECT file_path, play_count FROM Songs");
+            int rows = 0;
+            while (counts.next())
+            {
+                QCOMPARE(counts.value(1).toInt(), counts.value(0).toString() == tone_ ? 5 : 4);
+                ++rows;
+            }
+            QCOMPARE(rows, 2);
+        }
         auto* title = window.findChild<QLabel*>("trackTitleLabel");
         const QString restored_title = title->toolTip();
         // 删除别的歌曲不影响已恢复的歌曲；删除它本身时与歌单中的歌曲一样清除恢复状态。

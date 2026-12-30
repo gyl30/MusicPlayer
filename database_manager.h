@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QMap>
 #include <QSqlDatabase>
+#include <QThreadPool>
 #include "playlist_data.h"
 #include "analysis/measurement.h"
 
@@ -52,6 +53,7 @@ class database_manager : public QObject
     bool store_measurement(const QString& path, const recording_info& info);
     bool merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected);
     void increment_play_count(const QString& file_path);
+    void queue_play_count(const QString& file_path);
 
    private:
     bool open_database();
@@ -60,7 +62,9 @@ class database_manager : public QObject
     bool append_songs(qint64 playlist_id, const QStringList& file_paths);
 
    private:
+    QSqlDatabase& writer();
     QSqlDatabase db_;
+    QThreadPool play_counts_;
 };
 
 #endif

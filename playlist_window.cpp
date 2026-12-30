@@ -1305,18 +1305,15 @@ void playlist_window::play_song_item(playlist_row* item, bool increment_play_cou
     current_progress_ms_ = restore_position_ms > 0 ? restore_position_ms : 0;
     pending_restore_seek_ms_ = restore_position_ms > 0 ? restore_position_ms : -1;
 
-    if (increment_play_count)
-    {
-        playlist_manager_->increment_play_count(current_playing_file_path_);
-    }
-
     const qint64 start_position_ms = restore_position_ms > 0 ? restore_position_ms : 0;
     LOG_DEBUG("选中歌曲 playlist {} index {} file {} start_ms {}",
               current_playing_playlist_id_,
               item->parent()->indexOfChild(item),
               current_playing_file_path_.toStdString(),
               start_position_ms);
-    controller_->play_file(current_playing_file_path_, start_position_ms);
+    const auto path = current_playing_file_path_;
+    controller_->play_file(path, start_position_ms);
+    if (increment_play_count) playlist_manager_->queue_play_count(path);
 }
 
 void playlist_window::populate_playlists_on_startup()
@@ -1863,9 +1860,10 @@ void playlist_window::play_library_entry(int index, qint64 restore_position_ms)
     restored_song_item_ = nullptr;
     current_progress_ms_ = restore_position_ms;
     pending_restore_seek_ms_ = restore_position_ms > 0 ? restore_position_ms : -1;
-    playlist_manager_->increment_play_count(current_playing_file_path_);
+    const auto path = current_playing_file_path_;
     LOG_DEBUG("播放音乐库歌曲 index {} file {} start_ms {}", index, current_playing_file_path_.toStdString(), restore_position_ms);
-    controller_->play_file(current_playing_file_path_, restore_position_ms);
+    controller_->play_file(path, restore_position_ms);
+    playlist_manager_->queue_play_count(path);
 }
 
 bool playlist_window::step_library_queue(int step)

@@ -210,12 +210,12 @@ void playback_controller::play_file(const QString& file_path, qint64 start_posit
     LOG_INFO("开始播放 session {} file {} start_ms {}", current_session_id_, file_path.toStdString(), playback_start_position_ms_);
 
     const auto session = current_session_id_;
-    emit playback_started(file_path, file_info.fileName());
-    if (session != current_session_id_) return;
+    // 让解码线程探测格式时，界面可以同时更新曲目并保存进度。
     QMetaObject::invokeMethod(decoder_, [this, decoder = decoder_, session, file_path]
     {
         if (session == session_id_counter_.load()) decoder->start_decoding(session, file_path);
     }, Qt::QueuedConnection);
+    emit playback_started(file_path, file_info.fileName());
 }
 
 void playback_controller::load_track_info(const QString& file_path)

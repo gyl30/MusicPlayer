@@ -35,6 +35,7 @@ class playlist_manager : public QObject
     [[nodiscard]] Playlist get_playlist_by_id(qint64 id) const;
     [[nodiscard]] QList<LibrarySong> get_library_songs(bool* ok = nullptr) const;
     void increment_play_count(const QString& file_path);
+    void queue_play_count(const QString& file_path);
 
    public slots:
     bool create_new_playlist(const QString& name);

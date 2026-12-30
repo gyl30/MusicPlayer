@@ -164,6 +164,8 @@ QList<Playlist> playlist_manager::get_all_playlists(bool* ok) const { return db_
 
 Playlist playlist_manager::get_playlist_by_id(qint64 id) const { return db_manager_->get_playlist_with_songs(id); }
 
+void playlist_manager::queue_play_count(const QString& file_path) { db_manager_->queue_play_count(file_path); }
+
 void playlist_manager::increment_play_count(const QString& file_path) { db_manager_->increment_play_count(file_path); }
 
 bool playlist_manager::create_new_playlist(const QString& name)

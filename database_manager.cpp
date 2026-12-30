@@ -3,6 +3,7 @@
 #include <QSqlQuery>
 #include <QSqlError>
 #include <QVariant>
+#include <QUuid>
 #include <QFileInfo>
 #include <algorithm>
 #include <limits>
@@ -26,10 +27,21 @@ static bool read_completed(const QSqlQuery& query, const char* what)
     return true;
 }
 
-database_manager::database_manager(QObject* parent) : QObject(parent) {}
+database_manager::database_manager(QObject* parent) : QObject(parent)
+{
+    play_counts_.setMaxThreadCount(1);
+}
+
+// 曲库事务可能先读后写。先完成旧路径的计数，防止升级写锁失败或计入同名的新文件。
+QSqlDatabase& database_manager::writer()
+{
+    play_counts_.waitForDone();
+    return db_;
+}
 
 database_manager::~database_manager()
 {
+    play_counts_.waitForDone();
     const QString connection_name = db_.connectionName();
     if (db_.isOpen())
     {
@@ -452,7 +464,7 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
 
 bool database_manager::add_songs_to_library(const QStringList& file_paths)
 {
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     for (const QString& path : file_paths)
     {
@@ -467,7 +479,7 @@ bool database_manager::add_songs_to_library(const QStringList& file_paths)
 bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
 {
     affected_playlist_ids.clear();
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QList<qint64> pending;
     QSqlQuery query_playlists;
@@ -511,7 +523,7 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
 
 bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths)
 {
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     return append_songs(playlist_id, file_paths) && transaction.commit();
 }
@@ -559,7 +571,7 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
 
 bool database_manager::import_playlists(const QList<Playlist>& playlists, const QString& source_id)
 {
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     if (!query.exec("CREATE TABLE IF NOT EXISTS ImportedSources (source_id TEXT PRIMARY KEY)"))
@@ -604,7 +616,7 @@ void database_manager::finish_import()
 bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids)
 {
     changed_ids.clear();
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QList<qint64> pending;
     for (auto it = playlists.constBegin(); it != playlists.constEnd(); ++it)
@@ -732,7 +744,7 @@ QStringList database_manager::pending_scan_paths()
 
 bool database_manager::reset_scan_results(const QStringList& file_paths)
 {
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     query.prepare("UPDATE Songs SET duration_ms = NULL, title = NULL WHERE file_path = :path");
@@ -751,7 +763,7 @@ bool database_manager::reset_scan_results(const QStringList& file_paths)
 bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
 {
     updated.clear();
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QMap<QString, scanned_song> pending;
     QSqlQuery query(db_);
@@ -787,16 +799,36 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
     return true;
 }
 
-void database_manager::increment_play_count(const QString& file_path)
+static void count_play(const QSqlDatabase& db, const QString& file_path)
 {
     // 已从音乐库删除的歌曲没有记录，不重新加入。
-    QSqlQuery query(db_);
+    QSqlQuery query(db);
     query.prepare("UPDATE Songs SET play_count = play_count + 1 WHERE file_path = :path");
     query.bindValue(":path", file_path);
     if (!query.exec())
     {
         LOG_WARN("更新播放次数失败 {} {}", file_path.toStdString(), query.lastError().text().toStdString());
     }
+}
+
+void database_manager::increment_play_count(const QString& file_path)
+{
+    count_play(writer(), file_path);
+}
+
+void database_manager::queue_play_count(const QString& file_path)
+{
+    if (!db_.isOpen()) return;
+    play_counts_.start([source = db_.connectionName(), file_path]
+    {
+        const auto name = QUuid::createUuid().toString();
+        {
+            auto db = QSqlDatabase::cloneDatabase(source, name);
+            if (db.open()) count_play(db, file_path);
+            else LOG_WARN("打开播放计数数据库失败 {}", db.lastError().text().toStdString());
+        }
+        QSqlDatabase::removeDatabase(name);
+    });
 }
 
 bool database_manager::load_measurements(recording_cache& cache)
@@ -835,7 +867,7 @@ bool database_manager::store_measurement(const QString& path, const recording_in
 bool database_manager::merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected)
 {
     if (keep == remove) return false;
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QSqlQuery q(db_);
     auto lookup = [&](const QString& path) -> qint64
@@ -882,7 +914,7 @@ bool database_manager::folder_inputs(QSet<QString>& paths, QByteArray& snapshot)
 
 bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after)
 {
-    write_transaction transaction(db_, __func__);
+    write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QSqlQuery query(db_);
     query.prepare("UPDATE FolderState SET snapshot=? WHERE id=1 AND snapshot=?");
