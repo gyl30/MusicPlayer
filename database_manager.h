@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QSet>
 #include <QSqlDatabase>
+#include <QTimer>
 #include <optional>
 #include "database_jobs.h"
 #include "playlist_data.h"
@@ -50,7 +51,9 @@ class database_manager : public QObject
     using add_callback = std::function<void(bool, const QList<track_id>&, const QList<track_id>&)>;
     void add_songs_async(std::optional<qint64> playlist, const QStringList& paths, add_callback done);
     // 删除歌曲记录并移出所有歌单，affected_playlist_ids 返回受影响的歌单。
-    bool delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
+    std::optional<int> delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
+    static constexpr int undo_seconds = 8;
+    bool undo_removal(QList<qint64>& playlists, QList<track_id>& songs);
     bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids, QList<track_id>* created = nullptr);
 
     void request_scan();
@@ -77,6 +80,7 @@ class database_manager : public QObject
     void run_job(QSqlDatabase& db, const database_jobs::job& job);
     QSqlDatabase db_;
     database_jobs jobs_;
+    QTimer undo_timer_;
 };
 
 #endif

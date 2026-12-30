@@ -1,4 +1,5 @@
 #include <QFile>
+#include <QKeySequence>
 #include <QTextStream>
 #include <QFileInfo>
 #include <algorithm>
@@ -300,11 +301,18 @@ transfer_result playlist_manager::transfer_songs(const playlist_transfer& reques
     return result;
 }
 
+static QString removal_message(qsizetype count)
+{
+    return QString("已移除 %1 首，%2 秒内按 %3 撤销")
+        .arg(count).arg(database_manager::undo_seconds).arg(QKeySequence(QKeySequence::Undo).toString(QKeySequence::NativeText));
+}
+
 bool playlist_manager::remove_playlist_links(qint64 playlist_id, const QList<qint64>& ids)
 {
     if (ids.isEmpty()) return true;
     if (!db_manager_->unlink_songs(playlist_id, ids)) return false;
     emit songs_changed_in_playlist(playlist_id, {{}, ids});
+    emit refresh_finished(removal_message(ids.size()));
     emit library_updated(library_changes::links());
     return true;
 }
@@ -421,10 +429,9 @@ bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
     LOG_INFO("从音乐库删除 {} 首歌曲", file_paths.count());
     emit songs_about_to_be_removed(file_paths);
     QList<qint64> affected_ids;
-    if (!db_manager_->delete_songs(file_paths, affected_ids))
-    {
-        return false;
-    }
+    const auto removed = db_manager_->delete_songs(file_paths, affected_ids);
+    if (!removed) return false;
+    if (*removed == 0) return true;
     library_changes changes;
     analysis_->invalidate();
     changes.removed = file_paths;
@@ -432,7 +439,31 @@ bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
     tracks_->library_updated(changes);
     for (qint64 id : affected_ids) emit songs_changed_in_playlist(id);
     emit library_changed(changes);
+    emit refresh_finished(removal_message(*removed));
     return true;
+}
+
+void playlist_manager::undo_removal()
+{
+    QList<qint64> playlists;
+    library_changes changes;
+    if (!db_manager_->undo_removal(playlists, changes.added))
+    {
+        emit refresh_finished("歌单或音乐库已更改，无法撤销移除");
+        return;
+    }
+    if (playlists.isEmpty() && changes.added.isEmpty()) return;
+    changes.memberships = !playlists.isEmpty();
+    if (!changes.added.isEmpty())
+    {
+        analysis_->invalidate();
+        tracks_->library_updated(changes);
+        db_manager_->request_scan();
+    }
+    for (const auto id : playlists) emit songs_changed_in_playlist(id);
+    if (changes.added.isEmpty()) emit library_updated(changes);
+    else emit library_changed(changes);
+    emit refresh_finished("已撤销移除");
 }
 
 void playlist_manager::refresh_folders() { folders_->request(true); }

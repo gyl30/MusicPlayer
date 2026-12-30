@@ -44,6 +44,7 @@ class playlist_manager : public QObject
     [[nodiscard]] QList<LibrarySong> get_library_songs(bool* ok = nullptr) const;
     transfer_result transfer_songs(const playlist_transfer& request);
     bool remove_playlist_links(qint64 playlist_id, const QList<qint64>& ids);
+    void undo_removal();
     void increment_play_count(const QString& file_path);
     void queue_play_count(const QString& file_path);
 

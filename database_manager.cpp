@@ -31,7 +31,21 @@ static bool read_completed(const QSqlQuery& query, const char* what)
     return true;
 }
 
-database_manager::database_manager(QObject* parent) : QObject(parent) {}
+static bool clear_removal(QSqlDatabase db)
+{
+    QSqlQuery query(db);
+    return query.exec("DELETE FROM temp.RemovedLinks") &&
+           query.exec("DELETE FROM temp.RemovedMeasurements") &&
+           query.exec("DELETE FROM temp.RemovedSongs");
+}
+
+database_manager::database_manager(QObject* parent) : QObject(parent)
+{
+    undo_timer_.setSingleShot(true);
+    undo_timer_.setTimerType(Qt::PreciseTimer);
+    undo_timer_.setInterval(undo_seconds * 1000);
+    connect(&undo_timer_, &QTimer::timeout, this, [this] { clear_removal(db_); });
+}
 
 database_manager::~database_manager()
 {
@@ -534,52 +548,80 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
     return songs;
 }
 
-bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
+static bool begin_removal(QSqlDatabase db)
+{
+    QSqlQuery query(db);
+    return query.exec("CREATE TEMP TABLE IF NOT EXISTS RemovedLinks AS SELECT * FROM PlaylistSongs WHERE 0") &&
+           query.exec("CREATE TEMP TABLE IF NOT EXISTS RemovedSongs AS SELECT * FROM Songs WHERE 0") &&
+           query.exec("CREATE UNIQUE INDEX IF NOT EXISTS temp.RemovedSongIds ON RemovedSongs(song_id)") &&
+           query.exec("CREATE TEMP TABLE IF NOT EXISTS RemovedMeasurements AS SELECT * FROM Measurements WHERE 0") &&
+           clear_removal(db);
+}
+
+static bool removed_playlists(QSqlDatabase db, QList<qint64>& ids)
+{
+    QSqlQuery query(db);
+    if (!query.exec("SELECT DISTINCT playlist_id FROM temp.RemovedLinks ORDER BY playlist_id")) return false;
+    while (query.next()) ids.append(query.value(0).toLongLong());
+    return read_completed(query, "读取受影响歌单");
+}
+
+std::optional<int> database_manager::delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids)
 {
     affected_playlist_ids.clear();
     const auto edit = jobs_.edit();
     write_transaction transaction(db_, __func__);
-    if (!transaction.active()) return false;
-    QList<qint64> pending;
-    QSqlQuery query_playlists;
-    query_playlists.prepare(R"(
-        SELECT DISTINCT ps.playlist_id
-        FROM PlaylistSongs ps
-        JOIN Songs s ON s.song_id = ps.song_id
-        WHERE s.file_path = :path
-    )");
-    QSqlQuery query_delete;
-    query_delete.prepare("DELETE FROM Songs WHERE file_path = :path");
-    for (const QString& path : file_paths)
+    if (!transaction.active() || !begin_removal(db_)) return std::nullopt;
+    QSqlQuery query(db_);
+    if (!query.prepare("INSERT OR IGNORE INTO temp.RemovedSongs SELECT * FROM Songs WHERE file_path=?")) return std::nullopt;
+    for (const auto& path : file_paths)
     {
-        query_playlists.bindValue(":path", path);
-        if (!query_playlists.exec())
-        {
-            LOG_ERROR("查询歌曲 {} 所在歌单失败 {}", path.toStdString(), query_playlists.lastError().text().toStdString());
-            return false;
-        }
-        while (query_playlists.next())
-        {
-            const qint64 id = query_playlists.value(0).toLongLong();
-            if (!pending.contains(id)) pending.append(id);
-        }
-        if (!read_completed(query_playlists, "查询歌曲所在歌单"))
-        {
-            return false;
-        }
-        query_delete.bindValue(":path", path);
-        if (!query_delete.exec())
-        {
-            LOG_ERROR("删除歌曲 {} 失败 {}", path.toStdString(), query_delete.lastError().text().toStdString());
-            return false;
-        }
+        query.bindValue(0, path);
+        if (!query.exec()) return std::nullopt;
+        if (query.numRowsAffected() == 0) continue;
+        const auto plays = jobs_.pending_count(path);
+        if (plays == 0) continue;
+        QSqlQuery adjust(db_);
+        if (!adjust.prepare("UPDATE temp.RemovedSongs SET play_count=play_count+? WHERE rowid=?")) return std::nullopt;
+        adjust.addBindValue(plays);
+        adjust.addBindValue(query.lastInsertId());
+        if (!adjust.exec() || adjust.numRowsAffected() != 1) return std::nullopt;
     }
-    if (!transaction.commit()) return false;
+    QList<qint64> pending;
+    if (!query.exec("INSERT INTO temp.RemovedLinks SELECT * FROM PlaylistSongs WHERE song_id IN (SELECT song_id FROM temp.RemovedSongs)") ||
+        !query.exec("INSERT INTO temp.RemovedMeasurements SELECT * FROM Measurements WHERE song_id IN (SELECT song_id FROM temp.RemovedSongs)") ||
+        !removed_playlists(db_, pending) ||
+        !query.exec("DELETE FROM Songs WHERE song_id IN (SELECT song_id FROM temp.RemovedSongs)")) return std::nullopt;
+    const int removed = query.numRowsAffected();
+    if (removed == 0) return 0;
+    if (!transaction.commit()) return std::nullopt;
+    undo_timer_.start();
     jobs_.invalidate_scans(file_paths);
     jobs_.discard_counts(file_paths);
     emit scan_invalidated(file_paths);
     affected_playlist_ids.swap(pending);
-    std::sort(affected_playlist_ids.begin(), affected_playlist_ids.end());
+    return removed;
+}
+
+bool database_manager::undo_removal(QList<qint64>& playlists, QList<track_id>& songs)
+{
+    playlists.clear();
+    songs.clear();
+    if (undo_timer_.remainingTime() <= 0) return true;
+    const auto edit = jobs_.edit();
+    write_transaction transaction(db_, __func__);
+    if (!transaction.active() || !removed_playlists(db_, playlists)) return false;
+    QSqlQuery query(db_);
+    if (!query.exec("SELECT song_id FROM temp.RemovedSongs ORDER BY song_id")) return false;
+    while (query.next()) songs.append(query.value(0).toLongLong());
+    if (!read_completed(query, "读取被移除歌曲")) return false;
+    if (!query.exec("SELECT 1 FROM temp.RemovedLinks r JOIN PlaylistSongs p USING(playlist_id,position) LIMIT 1") ||
+        query.next() || !read_completed(query, "检查歌单位置")) return false;
+    if (!query.exec("INSERT INTO Songs SELECT * FROM temp.RemovedSongs") ||
+        !query.exec("INSERT INTO Measurements SELECT * FROM temp.RemovedMeasurements") ||
+        !query.exec("INSERT INTO PlaylistSongs SELECT * FROM temp.RemovedLinks") ||
+        !clear_removal(db_) || !transaction.commit()) return false;
+    undo_timer_.stop();
     return true;
 }
 
@@ -600,7 +642,18 @@ bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids
 {
     const auto edit = jobs_.edit();
     write_transaction transaction(db_, __func__);
-    return transaction.active() && delete_links(db_, playlist_id, ids) && transaction.commit();
+    if (!transaction.active() || !begin_removal(db_)) return false;
+    QSqlQuery query(db_);
+    if (!query.prepare("INSERT INTO temp.RemovedLinks SELECT * FROM PlaylistSongs WHERE playlist_id=? AND song_id=?")) return false;
+    query.bindValue(0, playlist_id);
+    for (const auto id : ids)
+    {
+        query.bindValue(1, id);
+        if (!query.exec()) return false;
+    }
+    if (!delete_links(db_, playlist_id, ids) || !transaction.commit()) return false;
+    undo_timer_.start();
+    return true;
 }
 
 static transfer_result place_tracks(QSqlDatabase db, const playlist_transfer& request, const QList<track_id>& selected,

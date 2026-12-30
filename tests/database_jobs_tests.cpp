@@ -92,6 +92,15 @@ private slots:
             QVERIFY(QSqlQuery().exec("CREATE TRIGGER reject_delete BEFORE DELETE ON Songs WHEN OLD.file_path='other' "
                                      "BEGIN SELECT RAISE(ABORT,'reject'); END"));
             QVERIFY(!db.delete_songs({"other"}, affected));
+            QCOMPARE(db.delete_songs({"old", "old"}, affected), std::optional<int>(1));
+            QCOMPARE(db.delete_songs({"old"}, affected), std::optional<int>(0));
+            QList<track_id> restored;
+            QVERIFY(db.undo_removal(affected, restored));
+            QCOMPARE(restored.size(), 1);
+            QSqlQuery plays("SELECT play_count FROM Songs WHERE file_path='old'");
+            QVERIFY(plays.next());
+            QCOMPARE(plays.value(0).toInt(), 256);
+            plays.finish();
             QVERIFY(db.delete_songs({"old"}, affected));
             QVERIFY(db.add_songs_to_library({"old"}));
             db.queue_play_count("old");

@@ -7929,6 +7929,79 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
 
+    void undo_playlist_removal()
+    {
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        const auto id = manager->get_all_playlists().first().id;
+        const QStringList paths{"one.wav", "two.wav", "three.wav", "four.wav"};
+        QVERIFY(manager->add_songs_to_playlist(id, paths));
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+        auto* list = tree->topLevelItem(0);
+        list->setExpanded(true);
+        tree->setFocus();
+        tree->setCurrentItem(list->child(0));
+        QTest::keyClick(tree, Qt::Key_Delete);
+        tree->setCurrentItem(list->child(0));
+        list->child(2)->setSelected(true);
+        QTest::keyClick(tree, Qt::Key_Delete);
+        QCOMPARE(playlist_paths(manager, id), QStringList{paths[2]});
+
+        QTest::keyClick(&window, Qt::Key_F, Qt::ControlModifier);
+        auto* search = window.findChild<QLineEdit*>("songSearchEdit");
+        QTest::keyClicks(search, "three");
+        QTest::keyClick(search, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(search->text().isEmpty());
+        QCOMPARE(playlist_paths(manager, id), QStringList{paths[2]});
+        QTest::keyClick(search, Qt::Key_Escape);
+        tree->setFocus();
+        QTest::keyClick(tree, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(playlist_paths(manager, id), paths.mid(1));
+        QCOMPARE(list->childCount(), 3);
+        QTest::keyClick(tree, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(playlist_paths(manager, id), paths.mid(1));
+
+        QVERIFY(manager->remove_songs_from_playlist(id, {0, 2}));
+        QVERIFY(manager->add_songs_to_playlist(id, {"replacement.wav"}));
+        manager->undo_removal();
+        QCOMPARE(playlist_paths(manager, id), QStringList({paths[2], "replacement.wav"}));
+    }
+
+    void undo_library_removal()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        const auto first = manager.get_all_playlists().first().id;
+        QVERIFY(manager.create_new_playlist("倒序"));
+        const auto second = manager.get_all_playlists().last().id;
+        const QStringList paths{"first.wav", "second.wav", "third.wav"};
+        const QStringList reversed{paths[2], paths[1], paths[0]};
+        QVERIFY(manager.add_songs_to_playlist(first, paths));
+        QVERIFY(manager.add_songs_to_playlist(second, reversed));
+        QSqlQuery query;
+        QVERIFY(query.exec("UPDATE Songs SET play_count=42 WHERE file_path='first.wav'"));
+        QVERIFY(query.exec("INSERT INTO Measurements SELECT song_id,1,2,3,4,5,6,7,8,x'01',x'02' FROM Songs WHERE file_path='first.wav'"));
+        QVERIFY(manager.delete_songs_from_library({paths[0], paths[2]}));
+        QCOMPARE(playlist_paths(&manager, first), QStringList{paths[1]});
+        QCOMPARE(playlist_paths(&manager, second), QStringList{paths[1]});
+        manager.undo_removal();
+        QCOMPARE(playlist_paths(&manager, first), paths);
+        QCOMPARE(playlist_paths(&manager, second), reversed);
+        QVERIFY(query.exec("SELECT play_count FROM Songs JOIN Measurements USING(song_id) WHERE file_path='first.wav' AND fp=x'02'"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 42);
+        query.finish();
+        QVERIFY(manager.delete_songs_from_library({paths[0], paths[2]}));
+        QVERIFY(manager.add_songs_to_library({paths[2]}));
+        manager.undo_removal();
+        QCOMPARE(manager.get_library_songs().size(), 2);
+        QCOMPARE(playlist_paths(&manager, first), QStringList{paths[1]});
+        QCOMPARE(playlist_paths(&manager, second), QStringList{paths[1]});
+    }
+
     void remove_song_data()
     {
         QTest::addColumn<int>("prefix");

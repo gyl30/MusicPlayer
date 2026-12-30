@@ -774,6 +774,10 @@ void playlist_window::setup_connections()
         on_tree_item_double_clicked(playlist_model::entry(index), index.column());
     });
 
+    connect(new QShortcut(QKeySequence::Undo, this), &QShortcut::activated, this, [this]
+    {
+        if (!qobject_cast<QLineEdit*>(QApplication::focusWidget())) playlist_manager_->undo_removal();
+    });
     connect(new QShortcut(QKeySequence::Find, this), &QShortcut::activated, this, &playlist_window::open_search);
     connect(new QShortcut(Qt::Key_Escape, search_edit_, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &playlist_window::close_search);
     connect(new QShortcut(Qt::Key_Space, this), &QShortcut::activated, this, &playlist_window::toggle_playback);
