@@ -106,9 +106,33 @@ def wait_for_snapshot(database, qt, result, start):
             raise AssertionError("在线曲库没有覆盖十万个文件")
 
 
+def rename_online(database, qt, result):
+    source = profile_root() / "music" / "050000.wav"
+    target = source.with_name("改名后 050000.wav")
+    query = ("SELECT file_path FROM Songs WHERE song_id=50000" if qt else
+             "SELECT path FROM tracks WHERE id=50000")
+    links, playlist, track = (("PlaylistSongs", "playlist_id", "song_id") if qt else
+                              ("entries", "list", "track"))
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute(query).fetchone() != (str(source),):
+            raise AssertionError("待改名的曲目路径不符")
+        start = time.monotonic()
+        source.rename(target)
+        wait_for(lambda: db.execute(query).fetchone() == (str(target),),
+                 "改名后未保留原曲目 ID", 12, .025)
+        result["rename_ms"] = (time.monotonic() - start) * 1000
+        retained = db.execute(f"""SELECT count(*), count(CASE WHEN {track}=50000 AND position=50000 THEN 1 END)
+                                  FROM {links} WHERE {playlist}=1""").fetchone()
+        if retained != (100000, 1):
+            raise AssertionError("改名后歌单条目丢失或位置改变")
+
+
 def search(window, screen, player, result):
     time.sleep(2)
     result["library_pss_mib"] = player.memory_full_info().pss / 2**20
+    for line in Path(f"/proc/{player.pid}/status").read_text().splitlines():
+        if line.startswith("VmHWM:"):
+            result["peak_mib"] = int(line.split()[1]) / 1024
     for line in Path(f"/proc/{player.pid}/smaps_rollup").read_text().splitlines():
         if line.startswith("Pss_Anon:"):
             result["library_anon_mib"] = int(line.split()[1]) / 1024
@@ -375,6 +399,8 @@ def trial(ui, binary, case, index):
                     wait_for_snapshot(database, qt, result, start)
                 search(window, screen, player, result)
                 resize(window, screen, result)
+                if case == "online":
+                    rename_online(database, qt, result)
     return result
 
 
