@@ -6,7 +6,6 @@
 
 class playlist_manager;
 
-// 曲库顺序只在点播或切换播放模式时取快照。并发请求复用同一次读取。
 class playback_library : public QObject
 {
     Q_OBJECT

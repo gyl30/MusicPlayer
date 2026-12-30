@@ -34,7 +34,6 @@ struct scanned_song
     std::optional<track_id> id;
 };
 
-// 一次提交对音乐库的影响。歌单归属变化不改变音乐库的曲目和顺序。
 struct library_changes
 {
     QList<track_id> added;
@@ -42,7 +41,13 @@ struct library_changes
     QMap<QString, QString> renamed;
     QMap<QString, scanned_song> tags;
     bool memberships = false;
+    bool availability = false;
     bool reset = false;
+
+    bool affects_order() const
+    {
+        return reset || !added.isEmpty() || !removed.isEmpty() || !renamed.isEmpty() || !tags.isEmpty();
+    }
 
     static library_changes links()
     {

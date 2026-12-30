@@ -42,7 +42,6 @@ library_order_cache::library_order_cache(QSqlDatabase db, library_grouping mode)
     QSqlQuery blocks(db);
     blocks.setForwardOnly(true);
     if (!blocks.exec("SELECT id,token FROM SearchBlocks ORDER BY id")) return;
-    // 修改显示标题、排序规则或二进制布局时升级版本。块标记与歌曲在同一个读事务中获取。
     QByteArray key = "order-v2/" + QByteArray(qVersion()) + "/" + QCollator().locale().bcp47Name().toUtf8()
                      + "/" + QByteArray::number(int(mode)) + "/" + QByteArray::number(Q_BYTE_ORDER);
     int count = 0;

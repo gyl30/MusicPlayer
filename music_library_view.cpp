@@ -82,11 +82,17 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
 
     connect(manager_, &playlist_manager::library_updated, this, [this](const library_changes& changes)
     {
-        if (changes.reset || reviewing_) return refresh_when_visible();
-        // 歌单归属仅在悬停时查询，不改变曲库顺序和搜索结果。
+        if (changes.availability)
+        {
+            model_->invalidate_availability();
+            viewport()->update();
+        }
+        if (!changes.affects_order() && !read_failed_) return;
+        if (changes.reset || reviewing_ || read_failed_) return refresh_when_visible();
         if (!changes.added.isEmpty() || !changes.removed.isEmpty() || !changes.renamed.isEmpty())
         {
-            if (loading_ || dirty_ || !isVisible()) return refresh_when_visible();
+            const auto count = changes.added.size() + changes.renamed.size() + changes.removed.size();
+            if (loading_ || dirty_ || !isVisible() || count > 64) return refresh_when_visible();
             apply_tags();
             bool applied = false;
             update_rows([&] { applied = model_->apply(changes); }, changes.renamed);

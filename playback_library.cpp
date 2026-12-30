@@ -32,9 +32,10 @@ QList<track_id> read_order(const QString& file, library_grouping mode, const rec
 
 playback_library::playback_library(playlist_manager* manager) : QObject(manager), manager_(manager)
 {
-    connect(manager_, &playlist_manager::library_changed, this, &playback_library::invalidate);
-    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, &playback_library::invalidate);
-    connect(manager_, &playlist_manager::songs_scanned, this, &playback_library::invalidate);
+    connect(manager_, &playlist_manager::library_updated, this, [this](const library_changes& changes)
+    {
+        if (changes.affects_order()) invalidate();
+    });
 }
 
 void playback_library::invalidate()
@@ -71,14 +72,8 @@ void playback_library::request()
             {
                 auto* completed = std::exchange(loading_, nullptr);
                 completed->deleteLater();
-                // 只保留一次在途读取。期间变更的曲库或分组按最新状态重读。
-                if (!grouping_)
-                {
-                    if (pending_) request();
-                    return;
-                }
-                tracks_ = completed->result();
-                if (std::exchange(pending_, false)) emit ready(tracks_);
+                if (grouping_) tracks_ = completed->result();
+                if (pending_) request();
             });
             loading_->setFuture(QtConcurrent::run([file, mode, review] { return read_order(file, mode, review); }));
             return;

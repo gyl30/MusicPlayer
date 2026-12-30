@@ -20,7 +20,7 @@ void database_jobs::start(const QString& source, handler run)
             if (queue_.empty()) return;
             auto next = std::move(queue_.front());
             queue_.pop_front();
-            active_ = !std::holds_alternative<scan_request>(next);
+            writer_busy_ = !std::holds_alternative<scan_request>(next);
             lock.unlock();
             if (!db.isOpen() && (!db.open() || !QSqlQuery(db).exec("PRAGMA foreign_keys = ON")))
             {
@@ -29,7 +29,7 @@ void database_jobs::start(const QString& source, handler run)
             }
             run(db, next);
             lock.lock();
-            active_ = false;
+            writer_busy_ = false;
             ready_.notify_all();
         }
     });

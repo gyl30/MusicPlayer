@@ -12,7 +12,6 @@ namespace playlist_catalog
 struct snapshot
 {
     Playlist playlist;
-    // 歌单原序。小歌单另带歌曲详情，播放队列和列表共享同一份 ID。
     QList<track_id> ids;
 };
 

@@ -1,4 +1,3 @@
-#include "playlist_catalog.h"
 #include <QtTest>
 #include <QtEndian>
 #include <QProcess>
@@ -6,6 +5,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include "playlist_catalog.h"
 #include "playlist_model.h"
 #include "track_store.h"
 #include <QAbstractItemModelTester>
@@ -964,10 +964,22 @@ private slots:
         QVERIFY(QDir().mkpath(root + "/Disc1"));
         QVERIFY(QFile::copy(tone_, root + "/Disc1/歌曲.wav"));
         QTRY_COMPARE_WITH_TIMEOUT(manager.get_library_songs().size(), 1, 4000);
+        music_library_view view(&manager);
+        view.show();
+        auto* model = static_cast<music_library_model*>(view.model());
+        const auto path = root + "/Disc1/歌曲.wav";
+        QTRY_VERIFY(model->find_song(path).isValid());
+        QTRY_VERIFY(model->find_song(path).data(Qt::ToolTipRole).toString().contains(path));
+        QTRY_VERIFY(model->find_song(path).siblingAtColumn(1).data().toString() != "失效");
+        view.setCurrentIndex(model->find_song(path));
+        const QPersistentModelIndex song(view.currentIndex());
         QVERIFY(QDir().rename(root, offline));
         manager.refresh_folders();
         QTRY_COMPARE(refreshed.size(), 2);
         QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
+        QVERIFY(song.isValid());
+        QCOMPARE(view.currentIndex(), song);
+        QCOMPARE(view.currentIndex().siblingAtColumn(1).data().toString(), QString("失效"));
         QCOMPARE(manager.get_library_songs().size(), 1);
 
         QSqlQuery query;
@@ -979,6 +991,9 @@ private slots:
         manager.refresh_folders();
         QTRY_COMPARE(refreshed.size(), 4);
         QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
+        QVERIFY(song.isValid());
+        QCOMPARE(view.currentIndex(), song);
+        QCOMPARE(view.currentIndex().siblingAtColumn(1).data().toString(), QString("失效"));
         QCOMPARE(manager.get_library_songs().size(), 1);
     }
 
@@ -1312,7 +1327,6 @@ private slots:
         view->set_grouping(music_library_view::grouping::none);
     }
 
-    // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
     void library_bulk_import()
     {
         playlist_window window;
@@ -1444,6 +1458,7 @@ private slots:
         QCOMPARE(previews, 3);
     }
 
+    // 音乐库按显示的歌名自然排序，歌名相同再按歌手、文件名；播放顺序与显示一致。
     void large_library_order()
     {
         const QLocale original;
@@ -7343,7 +7358,7 @@ private slots:
             QVERIFY(query.exec());
         }
         save_playback_settings(tone_);
-        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "artist");
+        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "none");
         QSettings("MusicPlayer", "MusicPlayer").setValue("playback/mode", static_cast<int>(playback_mode::Sequential));
         playlist_window window;
         auto* library = window.findChild<music_library_view*>();
@@ -7356,11 +7371,11 @@ private slots:
         QCOMPARE(started.first().first().toString(), tone_);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
         QCOMPARE(started.size(), 1);
+        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "artist");
         QTRY_COMPARE(started.size(), 2);
         QCOMPARE(started.last().first().toString(), second);
         QCOMPARE(library->model()->rowCount(), 0);
 
-        // 再次请求顺序时先切歌、再点选歌单，迟到的曲库结果不能覆盖新选择。
         emit window.findChild<playlist_manager*>()->library_changed();
         emit library->play_requested(tone_);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
@@ -7376,9 +7391,9 @@ private slots:
         QCOMPARE(started.last().first().toString(), manual);
         QCOMPARE(started.size(), 5);
 
-        // 首次播放需要等待曲库顺序，等待期间停止不能在后台读完后自动开播。
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->remove_songs_from_playlist(manager->get_all_playlists().first().id, {0}));
+        emit manager->library_changed();
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_play_requested"));
         QCOMPARE(started.size(), 5);
@@ -8076,7 +8091,6 @@ private slots:
         auto* library = window.findChild<music_library_view*>("musicLibraryView");
         auto* lyrics = window.findChild<lyrics_widget*>();
         window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
-        // 打开音乐库以观察播放标记，隐藏的列表按需加载。
         window.show();
         window.findChild<QPushButton*>("libraryTabButton")->click();
         // 先从音乐库播放，再从歌单播放。

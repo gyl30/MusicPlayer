@@ -152,7 +152,6 @@ bool music_library_model::complete_preview(library_catalog& catalog)
         const auto& group = catalog.groups.at(i);
         if (old.name != group.name || old.members != group.members) return false;
     }
-    // 首屏与完整数据来自同一个读事务。只补全元数据，保留索引、选区和滚动位置。
     catalog.groups = std::move(catalog_.groups);
     catalog_ = std::move(catalog);
     return true;
@@ -179,6 +178,11 @@ bool music_library_model::apply(const library_changes& changes)
     if (applied) project();
     endResetModel();
     return applied;
+}
+
+void music_library_model::invalidate_availability()
+{
+    for (const auto& row : std::as_const(catalog_.rows)) row.available.reset();
 }
 
 void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)

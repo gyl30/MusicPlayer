@@ -32,7 +32,6 @@ void submit(QWidget* parent, playlist_manager* manager, target playlist, const Q
     };
     if (paths.size() > 256)
     {
-        // 大批量直接使用事务内实际插入的行数，避免在界面线程提前查重。
         auto* request = new QObject(parent);
         const auto id = playlist ? manager->add_songs_to_playlist_async(*playlist, paths) : manager->add_songs_to_library_async(paths);
         QObject::connect(manager, &playlist_manager::add_songs_finished, request,

@@ -243,7 +243,6 @@ void track_store::library_updated(const library_changes& changes)
         if (active) prepare();
         return;
     }
-    // 也维护当前不在歌单里的曲目，之后移入歌单时可直接使用更新过的搜索文本。
     for (auto it = changes.tags.cbegin(); it != changes.tags.cend(); ++it)
     {
         if (!it->id || (!pending_.isValid() && !songs_.contains(*it->id))) continue;

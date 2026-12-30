@@ -88,7 +88,6 @@ struct playlist_group
     std::vector<playlist_row*> rows;
     std::vector<playlist_track*> tracks;
     QList<track_id> ids;
-    // 顺序导入的歌单可以直接二分查找。乱序歌单按需索引稳定的行地址。
     bool ordered = true;
     QHash<track_id, playlist_row*> by_id;
     QList<int> hits;

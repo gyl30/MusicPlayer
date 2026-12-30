@@ -16,7 +16,6 @@
 
 playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(std::make_shared<track_store>())
 {
-    // 后台追加提交后、通知送达前，其他编辑可能已经重排或删除这些行。
     const auto changed = [this] { ++revision_; };
     connect(this, &playlist_manager::songs_changed_in_playlist, this, changed);
     connect(this, &playlist_manager::playlist_removed, this, changed);
@@ -52,7 +51,8 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent), tracks_(s
         update.added = created;
         update.renamed = changes.renamed;
         update.removed = changes.removed;
-        update.reset = !changes.changed() || !changes.modified.isEmpty() || !changes.unavailable.isEmpty();
+        update.availability = true;
+        update.reset = !changes.modified.isEmpty();
         tracks_->library_updated(update);
         if (!changes.renamed.isEmpty() || !changes.removed.isEmpty())
             emit paths_changed(changes.renamed, changes.removed);

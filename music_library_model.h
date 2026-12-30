@@ -30,6 +30,7 @@ class music_library_model final : public QAbstractItemModel
     void load(QList<LibrarySong> entries, grouping mode, bool review);
     bool apply(const library_changes& changes);
     bool contains_path(const QString& path) const { return position(path) >= 0; }
+    void invalidate_availability();
     void update_tags(const QMap<QString, scanned_song>& tags);
     void regroup(grouping mode);
     void filter(const QString& keyword);

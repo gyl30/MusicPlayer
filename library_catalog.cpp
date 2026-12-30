@@ -215,10 +215,8 @@ void library_catalog::reorder(const QBitArray& changed, QHash<QString, QList<int
     if (!additions.isEmpty()) sort_groups(collator);
 }
 
-// 先校验整个变更，再修改排列。批量导入和过期的增量由后台快照接管。
 bool library_catalog::apply(const library_changes& changes)
 {
-    if (changes.added.size() + changes.renamed.size() + changes.removed.size() > 64) return false;
     QHash<int, Song> replacements;
     for (auto it = changes.renamed.cbegin(); it != changes.renamed.cend(); ++it)
     {
@@ -272,7 +270,6 @@ bool library_catalog::apply(const library_changes& changes)
     reorder(changed, std::move(additions));
     if (changes.removed.isEmpty()) return true;
 
-    // 删除后压紧源行，组内顺序不变，只需映射下标。
     QList<int> remap(ids.size());
     int next = 0;
     for (int pos = 0; pos < ids.size(); ++pos)

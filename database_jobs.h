@@ -32,12 +32,11 @@ public:
     void enqueue(job next);
     void count(const QString& path);
 
-    // 主线程的同步编辑只等当前事务结束。后台线程在下一项任务前让行。
     auto edit()
     {
         std::unique_lock lock(mutex_);
         ++edits_;
-        ready_.wait(lock, [this] { return !active_; });
+        ready_.wait(lock, [this] { return !writer_busy_; });
         return qScopeGuard([this]
         {
             std::lock_guard guard(mutex_);
@@ -46,7 +45,7 @@ public:
         });
     }
 
-    // 仅在持有 edit 的主线程调用。路径变更的事务先带上旧计数，提交后再取消旧任务。
+    // 仅在持有 edit 的主线程调用。
     qint64 pending_count(const QString& path) const;
     void invalidate_scans(const QStringList& paths);
     void discard_counts(const QStringList& paths);
@@ -57,7 +56,7 @@ private:
     std::deque<job> queue_;
     std::thread worker_;
     int edits_ = 0;
-    bool active_ = false;
+    bool writer_busy_ = false;
     bool stopping_ = false;
 };
 

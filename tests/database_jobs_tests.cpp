@@ -28,7 +28,6 @@ private slots:
             database_manager db;
             QVERIFY(db.initialize());
             QVERIFY(db.add_songs_to_library({"old", "reset", "other", "keep", "merge"}));
-            // 停在扫描请求的接收端，确定后续写入都还在排队。
             connect(&db, &database_manager::scan_requested, &db, [&]
             {
                 started.release();
