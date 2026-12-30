@@ -101,7 +101,11 @@ void scrolling_text_label::paintEvent(QPaintEvent* event)
     const int y = area.top();
     const int x = area.left() - scroll_offset_px_;
     painter.drawText(QRect(x, y, text_width, area.height()), Qt::AlignLeft | Qt::AlignVCenter, current_text);
-    painter.drawText(QRect(x + text_width + kRepeatGapPx, y, text_width, area.height()), Qt::AlignLeft | Qt::AlignVCenter, current_text);
+    const int repeat_x = x + text_width + kRepeatGapPx;
+    if (repeat_x <= area.right())
+    {
+        painter.drawText(QRect(repeat_x, y, text_width, area.height()), Qt::AlignLeft | Qt::AlignVCenter, current_text);
+    }
 }
 
 void scrolling_text_label::resizeEvent(QResizeEvent* event)

@@ -81,7 +81,7 @@ class lyrics_widget : public QWidget
    private:
     void start_animation();
     void update_fonts();
-    void update_layout();
+    void ensure_layout(double scroll);
     void draw_active(QPainter& painter, const QRectF& rect);
     [[nodiscard]] int get_line_at_time(qint64 time_ms) const;
     [[nodiscard]] int line_at(const QPointF& position) const;

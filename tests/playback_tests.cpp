@@ -2958,18 +2958,22 @@ private slots:
         lyrics.set_lyrics(lines);
         lyrics.set_current_time(0);
         QSignalSpy clicked(&lyrics, &lyrics_widget::line_clicked);
-        const QPoint center(150, 200);
         const auto line_at_center = [&]
         {
             clicked.clear();
-            QTest::mouseClick(&lyrics, Qt::LeftButton, Qt::NoModifier, center);
+            QTest::mouseClick(&lyrics, Qt::LeftButton, Qt::NoModifier, lyrics.rect().center());
             return clicked.isEmpty() ? qint64(-1) : clicked.last().first().toLongLong();
         };
         QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(0), 2000);
 
-        QWheelEvent wheel(QPointF(center), QPointF(lyrics.mapToGlobal(center)), {}, QPoint(0, -480), Qt::NoButton, Qt::NoModifier,
-                          Qt::NoScrollPhase, false);
-        QCoreApplication::sendEvent(&lyrics, &wheel);
+        const auto scroll = [&](int delta)
+        {
+            const auto center = lyrics.rect().center();
+            QWheelEvent wheel(QPointF(center), QPointF(lyrics.mapToGlobal(center)), {}, QPoint(0, delta), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&lyrics, &wheel);
+        };
+        scroll(-480);
 
         // 手动滚动后的短时间内，换行不应把视图拉回当前行；之后自动回到当前行。
         lyrics.set_current_time(20000);
@@ -2979,6 +2983,10 @@ private slots:
         QCOMPARE(lyrics.grab().toImage(), held);
         QTRY_VERIFY_WITH_TIMEOUT(lyrics.grab().toImage() != held, 4000);
         QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(20000), 3000);
+
+        lyrics.resize(180, 400);
+        scroll(-12000);
+        QCOMPARE(line_at_center(), qint64(29000));
     }
 
     void title_marquee()

@@ -23,6 +23,8 @@ constexpr int kManualScrollHoldMs = 3000;
 
 constexpr int kLineHorizontalPadding = 20;
 
+constexpr int kReadingHeight = 180;
+
 constexpr int kRoundedRowInset = 10;
 
 lyrics_widget::lyrics_widget(QWidget* parent) : QWidget(parent)
@@ -138,7 +140,7 @@ int lyrics_widget::get_line_at_time(qint64 time_ms) const
 
 void lyrics_widget::update_fonts()
 {
-    const bool reading = height() > 180;
+    const bool reading = height() > kReadingHeight;
     font_normal_ = font();
     font_normal_.setPointSize(reading ? 12 : 10);
     font_active_ = font();
@@ -161,10 +163,12 @@ void lyrics_widget::changeEvent(QEvent* event)
 void lyrics_widget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    update_fonts();
+    const auto old = event->oldSize();
+    if (!old.isValid() || (old.height() > kReadingHeight) != (height() > kReadingHeight)) update_fonts();
+    if (old.width() != width()) layout_dirty_ = true;
     // 当前行以垂直中心为准，高度变化时先随中心平移，避免歌词短暂移出可见区域。
     scroll_clock_.invalidate();
-    if (event->oldSize().isValid()) current_scroll_y_ += (height() - event->oldSize().height()) / 2.0;
+    if (old.isValid()) current_scroll_y_ += (height() - old.height()) / 2.0;
     start_animation();
 }
 
@@ -182,11 +186,12 @@ void lyrics_widget::hideEvent(QHideEvent* event)
 
 void lyrics_widget::wheelEvent(QWheelEvent* event)
 {
+    const double scroll = qMin(height() / 2.0, current_scroll_y_ + event->angleDelta().y() / 2.0);
+    ensure_layout(scroll);
     if (line_rects_.isEmpty()) return;
     animation_timer_->stop();
     manual_scroll_hold_->start();
-    current_scroll_y_ = qBound(height() / 2.0 - line_rects_.last().bottom(),
-                              current_scroll_y_ + event->angleDelta().y() / 2.0, height() / 2.0);
+    current_scroll_y_ = qMax(height() / 2.0 - line_rects_.last().bottom(), scroll);
     scroll_clock_.invalidate();
     target_scroll_y_ = current_scroll_y_;
     update();
@@ -247,31 +252,30 @@ void lyrics_widget::mouseReleaseEvent(QMouseEvent* event)
     event->accept();
 }
 
-void lyrics_widget::update_layout()
+// 行的位置依赖前面所有行的折行高度。只计算到可见区域底部和当前行，往下滚动时接着计算。
+void lyrics_widget::ensure_layout(double scroll)
 {
-    if (width() <= 0)
+    if (layout_dirty_)
     {
-        return;
+        active_layout_.clearLayout();
+        line_rects_.clear();
+        layout_dirty_ = false;
     }
 
-    active_layout_.clearLayout();
-    line_rects_.clear();
-    line_rects_.reserve(lyrics_.size());
+    if (line_rects_.size() == lyrics_.size()) return;
 
-    QFontMetrics fm(font_active_);
-    int max_width = width() - (kLineHorizontalPadding * 2);
+    const double bottom = height() - scroll + line_spacing_ / 2.0;
+    double y = line_rects_.isEmpty() ? vertical_padding_ : line_rects_.last().bottom() + line_spacing_;
+    if (line_rects_.size() > current_index_ && y > bottom) return;
 
-    double current_y = vertical_padding_;
-
-    for (const auto& line : lyrics_)
+    const int max_width = width() - kLineHorizontalPadding * 2;
+    const QFontMetrics fm(font_active_);
+    for (auto i = line_rects_.size(); i < lyrics_.size() && (i <= current_index_ || y <= bottom); ++i)
     {
-        QRect rect = fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, line.text);
-
-        line_rects_.append(QRectF(0, current_y, max_width, rect.height()));
-        current_y += rect.height() + line_spacing_;
+        const auto rect = fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, lyrics_.at(i).text);
+        line_rects_.append(QRectF(0, y, max_width, rect.height()));
+        y += rect.height() + line_spacing_;
     }
-
-    layout_dirty_ = false;
 }
 
 void lyrics_widget::start_animation()
@@ -283,7 +287,7 @@ void lyrics_widget::start_animation()
 
 void lyrics_widget::on_animation_timer()
 {
-    if (layout_dirty_) update_layout();
+    ensure_layout(current_scroll_y_);
     if (manual_scroll_hold_->isActive())
     {
         animation_timer_->stop();
@@ -355,10 +359,7 @@ void lyrics_widget::paintEvent(QPaintEvent* event)
         return;
     }
 
-    if (layout_dirty_)
-    {
-        update_layout();
-    }
+    ensure_layout(current_scroll_y_);
 
     // 歌词会自己滚动，每次绘制时按鼠标的实际位置确定所在行。
     const int hovered = underMouse() ? line_at(mapFromGlobal(QCursor::pos())) : -1;
