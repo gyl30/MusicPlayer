@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include "log.h"
 #include "playlist_manager.h"
+#include "playlist_catalog.h"
 #include "analysis/library_analysis.h"
 #include "database_manager.h"
 #include "song_scanner.h"
@@ -199,35 +200,38 @@ bool playlist_manager::delete_playlist(qint64 id)
 bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths)
 {
     LOG_INFO("向播放列表id {} 添加 {} 首歌曲", playlist_id, file_paths.count());
-    if (!db_manager_->add_songs_to_playlist(playlist_id, file_paths))
+    playlist_delta delta;
+    if (!db_manager_->add_songs_to_playlist(playlist_id, file_paths, &delta.appended))
     {
         return false;
     }
     scanner_->enqueue(db_manager_->pending_scan_paths());
     folders_->request();
-    emit songs_changed_in_playlist(playlist_id);
+    if (!delta.appended.isEmpty()) emit songs_changed_in_playlist(playlist_id, delta);
     return true;
 }
 
 bool playlist_manager::remove_songs_from_playlist(qint64 playlist_id, const QList<int>& song_indices)
 {
     LOG_INFO("从播放列表id {} 移除 {} 首歌曲", playlist_id, song_indices.count());
-    Playlist playlist = get_playlist_by_id(playlist_id);
-    if (playlist.id == -1)
+    const auto ids = playlist_catalog::song_ids(playlist_id);
+    if (!ids) return false;
+    QList<qint64> removed;
+    for (const auto index : song_indices)
     {
-        return false;
+        if (index < 0 || index >= ids->size()) return false;
+        removed.append(ids->at(index));
     }
-    QList<int> indices = song_indices;
-    std::sort(indices.begin(), indices.end(), std::greater<>());
-    for (int index : indices)
-    {
-        if (index < 0 || index >= playlist.songs.size())
-        {
-            return false;
-        }
-        playlist.songs.removeAt(index);
-    }
-    return save_playlists({{playlist_id, playlist}});
+    if (!removed.isEmpty() && !playlist_catalog::read(removed.first())) return false;
+    return remove_playlist_links(playlist_id, removed);
+}
+
+bool playlist_manager::remove_playlist_links(qint64 playlist_id, const QList<qint64>& ids)
+{
+    if (ids.isEmpty()) return true;
+    if (!db_manager_->unlink_songs(playlist_id, ids)) return false;
+    emit songs_changed_in_playlist(playlist_id, {{}, ids});
+    return true;
 }
 
 bool playlist_manager::rename_playlist(qint64 id, const QString& new_name)

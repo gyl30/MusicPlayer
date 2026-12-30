@@ -36,6 +36,12 @@ struct LibrarySong
     QStringList playlists;
 };
 
+struct playlist_delta
+{
+    QList<qint64> appended;
+    QList<qint64> removed;
+};
+
 struct Playlist
 {
     qint64 id = -1;

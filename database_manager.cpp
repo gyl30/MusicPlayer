@@ -534,14 +534,29 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
     return true;
 }
 
-bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths)
+bool database_manager::unlink_songs(qint64 playlist_id, const QList<qint64>& ids)
 {
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
-    return append_songs(playlist_id, file_paths) && transaction.commit();
+    QSqlQuery query(db_);
+    if (!query.prepare("DELETE FROM PlaylistSongs WHERE playlist_id=? AND song_id=?")) return false;
+    query.bindValue(0, playlist_id);
+    for (const auto id : ids)
+    {
+        query.bindValue(1, id);
+        if (!query.exec() || query.numRowsAffected() != 1) return false;
+    }
+    return transaction.commit();
 }
 
-bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths)
+bool database_manager::add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added)
+{
+    write_transaction transaction(writer(), __func__);
+    if (!transaction.active()) return false;
+    return append_songs(playlist_id, file_paths, added) && transaction.commit();
+}
+
+bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added)
 {
     QSqlQuery query_max_pos;
     query_max_pos.prepare("SELECT MAX(position) FROM PlaylistSongs WHERE playlist_id = :id");
@@ -577,6 +592,7 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
             LOG_ERROR("添加歌曲 {} 到播放列表 ID {} 失败 {}", path.toStdString(), playlist_id, query_insert.lastError().text().toStdString());
             return false;
         }
+        if (added && query_insert.numRowsAffected() == 1) added->append(song_id);
         current_max_pos += query_insert.numRowsAffected();
     }
     return true;

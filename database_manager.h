@@ -36,7 +36,8 @@ class database_manager : public QObject
     // 旧文件已移走，清除导入标记。
     void finish_import();
 
-    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths);
+    bool add_songs_to_playlist(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
+    bool unlink_songs(qint64 playlist_id, const QList<qint64>& ids);
     QList<LibrarySong> get_library_songs(bool* ok = nullptr);
     bool add_songs_to_library(const QStringList& file_paths);
     // 删除歌曲记录并移出所有歌单，affected_playlist_ids 返回受影响的歌单。
@@ -59,7 +60,7 @@ class database_manager : public QObject
     bool open_database();
     qint64 get_or_create_song_id(const QString& file_path);
     // 由调用方负责事务。
-    bool append_songs(qint64 playlist_id, const QStringList& file_paths);
+    bool append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
 
    private:
     QSqlDatabase& writer();

@@ -33,6 +33,7 @@ class playlist_row
     void mark_unreadable();
     bool unreadable() const;
     bool indexed() const;
+    QList<qint64> updated_ids(const playlist_delta& delta) const;
     int surviving_prefix(int end, const QList<qint64>& next) const;
 
     bool isHidden() const;

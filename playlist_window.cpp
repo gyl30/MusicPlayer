@@ -1424,7 +1424,7 @@ void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, co
     }
 }
 
-void playlist_window::on_songs_changed(qint64 playlist_id)
+void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta& delta)
 {
     playlist_row* item = find_item_by_id(song_tree_widget_, playlist_id);
     if (item == nullptr)
@@ -1436,7 +1436,10 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     const int playing_index = currently_playing_item_ != nullptr && currently_playing_item_->parent() == item
                                   ? item->indexOfChild(currently_playing_item_)
                                   : -1;
-    auto snapshot = playlist_catalog::load(*playlist_manager_, playlist_id, item->playlist_name());
+    const bool incremental = item->indexed() && !item->unreadable() && (!delta.appended.isEmpty() || !delta.removed.isEmpty());
+    auto snapshot = incremental
+        ? playlist_catalog::snapshot{{playlist_id, item->playlist_name(), {}}, item->updated_ids(delta)}
+        : playlist_catalog::load(*playlist_manager_, playlist_id, item->playlist_name());
     const auto& playlist = snapshot.playlist;
     if (playlist.id == -1)
     {
@@ -1929,29 +1932,23 @@ void playlist_window::add_files_to_playlist(qint64 playlist_id, const QStringLis
 {
     if (!files.isEmpty())
     {
-        const Playlist playlist = playlist_manager_->get_playlist_by_id(playlist_id);
-        if (playlist.id == -1)
+        auto known_paths = playlist_catalog::members(playlist_id, files);
+        if (!known_paths)
         {
             warn_read_failed(this);
             return;
         }
-        QSet<QString> known_paths;
-        for (const auto& song : playlist.songs)
-        {
-            known_paths.insert(song.file_path);
-        }
-
         QStringList files_to_add;
         int duplicate_count = 0;
         for (const QString& file : files)
         {
-            if (known_paths.contains(file))
+            if (known_paths->contains(file))
             {
                 duplicate_count++;
                 continue;
             }
 
-            known_paths.insert(file);
+            known_paths->insert(file, 0);
             files_to_add.append(file);
         }
 
@@ -2019,18 +2016,13 @@ void playlist_window::remove_songs(const song_selection& songs)
     {
         return;
     }
-    const Playlist playlist = playlist_manager_->get_playlist_by_id(songs.playlist_id);
-    if (playlist.id == -1)
+    const auto links = playlist_catalog::members(songs.playlist_id, songs.paths);
+    if (!links)
     {
         warn_read_failed(this);
         return;
     }
-    const QList<int> indices = song_indices(playlist, songs.paths);
-    if (indices.isEmpty())
-    {
-        return;
-    }
-    if (!playlist_manager_->remove_songs_from_playlist(songs.playlist_id, indices))
+    if (!playlist_manager_->remove_playlist_links(songs.playlist_id, links->values()))
     {
         warn_save_failed(this, "歌单修改未能保存");
     }

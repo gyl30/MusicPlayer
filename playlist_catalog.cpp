@@ -9,7 +9,7 @@
 
 namespace playlist_catalog
 {
-static std::optional<QList<qint64>> song_ids(qint64 playlist_id)
+std::optional<QList<qint64>> song_ids(qint64 playlist_id)
 {
     QSqlQuery query;
     query.setForwardOnly(true);
@@ -21,6 +21,23 @@ static std::optional<QList<qint64>> song_ids(qint64 playlist_id)
     while (query.next()) ids.append(query.value(0).toLongLong());
     if (query.lastError().isValid()) return {};
     return ids;
+}
+
+std::optional<QMap<QString, qint64>> members(qint64 playlist_id, const QStringList& paths)
+{
+    QSqlQuery query;
+    if (!query.prepare("SELECT s.song_id,s.file_name,s.title,s.artist,s.album,s.duration_ms FROM Songs s "
+                       "JOIN PlaylistSongs ps ON ps.song_id=s.song_id WHERE ps.playlist_id=? AND s.file_path=?")) return {};
+    query.bindValue(0, playlist_id);
+    QMap<QString, qint64> result;
+    for (const auto& path : paths)
+    {
+        query.bindValue(1, path);
+        if (!query.exec()) return {};
+        if (query.next()) result.insert(path, query.value(0).toLongLong());
+        if (query.lastError().isValid()) return {};
+    }
+    return result;
 }
 
 snapshot load(const playlist_manager& source, qint64 playlist_id, const QString& name)

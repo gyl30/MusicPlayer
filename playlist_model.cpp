@@ -111,6 +111,18 @@ QVariant playlist_row::data(int column, int role) const
 QString playlist_row::playlist_name() const { return group_->name; }
 bool playlist_row::indexed() const { return !group_->ids.isEmpty(); }
 
+QList<qint64> playlist_row::updated_ids(const playlist_delta& delta) const
+{
+    auto ids = group_->ids;
+    if (!delta.removed.isEmpty())
+    {
+        const QSet<qint64> removed(delta.removed.cbegin(), delta.removed.cend());
+        ids.removeIf([&](qint64 id) { return removed.contains(id); });
+    }
+    ids.append(delta.appended);
+    return ids;
+}
+
 int playlist_row::surviving_prefix(int end, const QList<qint64>& next) const
 {
     const QSet<qint64> remaining(next.cbegin(), next.cend());
