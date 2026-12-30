@@ -838,6 +838,13 @@ void playlist_window::setup_connections()
     connect(playlist_manager_, &playlist_manager::playlist_renamed, this, &playlist_window::on_playlist_renamed);
     connect(playlist_manager_, &playlist_manager::songs_changed_in_playlist, this, &playlist_window::on_songs_changed);
 
+    connect(playlist_manager_, &playlist_manager::songs_about_to_be_removed, this, [this](const QStringList& paths)
+    {
+        // 数据库提交期间音频线程可能已开始播放下一首。
+        if (!preload_requested_ || !paths.contains(next_track_path())) return;
+        controller_->prepare_next({});
+        preload_requested_ = false;
+    });
     connect(playlist_manager_, &playlist_manager::library_changed, this, [this]
     {
         if (!library_queue_.isEmpty())

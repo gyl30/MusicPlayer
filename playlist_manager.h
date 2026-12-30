@@ -61,6 +61,7 @@ class playlist_manager : public QObject
     // 后台扫描写入了时长和标签的歌曲，以文件路径为键。
     void songs_scanned(const QMap<QString, scanned_song>& results);
     void library_changed();
+    void songs_about_to_be_removed(const QStringList& paths);
     void paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed);
     void refresh_finished(const QString& message);
 

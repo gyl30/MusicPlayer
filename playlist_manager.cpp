@@ -320,6 +320,7 @@ bool playlist_manager::rescan_songs(QStringList paths)
 bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
 {
     LOG_INFO("从音乐库删除 {} 首歌曲", file_paths.count());
+    emit songs_about_to_be_removed(file_paths);
     QList<qint64> affected_ids;
     if (!db_manager_->delete_songs(file_paths, affected_ids))
     {
