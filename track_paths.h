@@ -2,7 +2,6 @@
 #define TRACK_PATHS_H
 
 #include <QFutureWatcher>
-#include <QHash>
 #include "playlist_data.h"
 
 class QSqlDatabase;
@@ -32,10 +31,11 @@ class track_paths final : public QObject
     {
         QList<track_id> ids;
         QStringList files;
-        QHash<QString, track_id> by_path;
+        QList<int> by_path;
 
         int position(track_id id) const;
-        void append(track_id id, const QString& file);
+        QList<int>::const_iterator lower_bound(const QString& path) const;
+        QList<int>::const_iterator find(const QString& path) const;
         bool update(const library_changes& changes);
     };
     static std::optional<snapshot> read(QSqlDatabase db);

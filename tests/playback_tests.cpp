@@ -7528,6 +7528,17 @@ private slots:
         QCOMPARE(paths->files().size(), 4098);
         QCOMPARE(paths->ids().at(2), 5);
 
+        QVERIFY(q.exec("INSERT INTO Songs(song_id,file_path,file_name,duration_ms) VALUES "
+                       "(4101,'/测试/乙','乙.wav',1000),(4102,'/A','A.wav',1000)"));
+        library_changes additions;
+        additions.added = {4102, 4101};
+        emit manager.library_changed(additions);
+        QVERIFY(paths->ready());
+        QCOMPARE(paths->files().size(), 4100);
+        for (int i = 0; i < paths->files().size(); ++i)
+            QVERIFY(paths->id(paths->files().at(i)) == paths->ids().at(i));
+        QVERIFY(!paths->id("/a"));
+
         // 屏蔽主连接中的曲目，验证播放和预加载都能独立使用同一份快照。
         QVERIFY(q.exec("CREATE TEMP TABLE Songs AS SELECT * FROM main.Songs WHERE 0"));
         QVERIFY(!playlist_catalog::read(3));
