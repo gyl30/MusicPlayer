@@ -486,6 +486,7 @@ void music_library_view::set_review(bool on)
     if (on == reviewing_) return;
     if (on) saved_grouping_ = grouping_;
     reviewing_ = on;
+    emit review_changed(on);
     grouping_ = on ? grouping::album : saved_grouping_;
     refresh_when_visible();
 }

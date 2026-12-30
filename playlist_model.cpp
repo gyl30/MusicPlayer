@@ -131,34 +131,6 @@ QVariant playlist_row::data(int column, int role) const
 QString playlist_row::playlist_name() const { return group_->name; }
 bool playlist_row::indexed() const { return !group_->ids.isEmpty(); }
 
-std::optional<playlist_edit> playlist_row::prepare_edit(const playlist_delta& delta) const
-{
-    if (!indexed() || unreadable() || (delta.removed.isEmpty() && delta.appended.isEmpty())) return {};
-
-    playlist_edit edit;
-    edit.appended = delta.appended;
-    if (delta.removed.size() == 1)
-    {
-        const auto pos = group_->ids.indexOf(delta.removed.first());
-        if (pos >= 0) edit.removed_rows.append(static_cast<int>(pos));
-    }
-    else if (!delta.removed.isEmpty())
-    {
-        const QSet<qint64> removed(delta.removed.cbegin(), delta.removed.cend());
-        for (int i = 0; i < group_->count(); ++i)
-            if (removed.contains(group_->ids.at(i))) edit.removed_rows.append(i);
-    }
-    return edit;
-}
-
-int playlist_row::surviving_prefix(int end, const QList<qint64>& next) const
-{
-    const QSet<qint64> remaining(next.cbegin(), next.cend());
-    end = std::min(end, group_->count());
-    return static_cast<int>(std::count_if(group_->ids.cbegin(), group_->ids.cbegin() + end,
-                                          [&](qint64 id) { return remaining.contains(id); }));
-}
-
 bool playlist_row::unreadable() const { return group_->unreadable; }
 
 void playlist_row::rename(const QString& name)
@@ -391,7 +363,7 @@ playlist_row* playlist_model::append(playlist_catalog::snapshot snapshot)
     const int pos = rowCount();
     auto list = std::make_unique<playlist_group>(view_, id, pos);
     list->name = name;
-    load(*list, songs, std::move(snapshot.ids));
+    load(*list, songs, songs.isEmpty() ? std::move(snapshot.ids) : QList<track_id>{});
     beginInsertRows({}, pos, pos);
     groups_.push_back(std::move(list));
     endInsertRows();
@@ -536,6 +508,7 @@ void playlist_model::patch(playlist_row* list, const playlist_edit& edit)
 
 void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids)
 {
+    if (!playlist.songs.isEmpty()) ids.clear();
     const auto size = ids.isEmpty() ? playlist.songs.size() : ids.size();
     auto& group = *list->group_;
     const QModelIndex root = index_of(list);

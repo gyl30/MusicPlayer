@@ -57,6 +57,12 @@ struct playlist_delta
     QList<qint64> removed;
 };
 
+struct playlist_edit
+{
+    QList<int> removed_rows;
+    QList<track_id> appended;
+};
+
 struct Playlist
 {
     qint64 id = -1;

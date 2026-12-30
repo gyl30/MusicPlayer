@@ -7158,11 +7158,19 @@ private slots:
         using request = playback_queue::request;
         using action = playback_queue::action;
         QStringList songs{"a", "b", "c", "d"};
-        playback_queue queue({[&](qint64 id, int row) { return id == 7 ? songs.at(row) : QString{}; },
-                              [&] { return songs; },
-                              [&](const QString& path) { return songs.contains(path); }});
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        const auto id = manager.get_all_playlists().first().id;
+        QVERIFY(manager.add_songs_to_playlist(id, songs));
+        QSqlQuery query("SELECT song_id FROM Songs ORDER BY song_id");
+        QList<track_id> ids;
+        while (query.next()) ids.append(query.value(0).toLongLong());
+        QCOMPARE(ids.size(), 4);
+        playback_queue queue;
+        queue.replace_playlist(id, ids);
         queue.set_mode(playback_mode::Shuffle);
-        queue.select_playlist({7, 1, 4}, "b", playback_queue::start::restore);
+        queue.select_path("b", playback_queue::start::restore);
+        QCOMPARE(queue.playlist_id(), id);
         QCOMPARE(queue.advance(request::previous), action::unchanged);
         QVERIFY(queue.resume());
         QCOMPARE(queue.advance(request::next), action::play);
@@ -7176,17 +7184,91 @@ private slots:
         QCOMPARE(queue.path(), second);
 
         queue.set_mode(playback_mode::Sequential);
-        queue.select_library("b");
-        QVERIFY(queue.remove_library_path("a"));
+        QVERIFY(manager.remove_songs_from_playlist(id, {0, 1, 2, 3}));
+        queue.replace_playlist(id, {});
+        queue.select_path("b");
+        queue.set_library_order(ids);
+        QVERIFY(manager.delete_songs_from_library({"a"}));
         QCOMPARE(queue.next_path(), "c");
+        QVERIFY(query.exec("UPDATE Songs SET file_path='renamed' WHERE file_path='b'"));
         QVERIFY(queue.rename_paths({{"b", "renamed"}}));
         QCOMPARE(queue.path(), "renamed");
-        songs.removeOne("c");
+        QVERIFY(manager.delete_songs_from_library({"c"}));
         QCOMPARE(queue.advance(request::next), action::play);
         QCOMPARE(queue.path(), "d");
         QVERIFY(queue.next_path().isEmpty());
         QCOMPARE(queue.advance(request::next), action::unchanged);
         QCOMPARE(queue.advance(request::finished), action::stop);
+    }
+
+    void large_library_queue_restore()
+    {
+        const auto second = temp_.filePath("library-next.wav");
+        const auto manual = temp_.filePath("playlist-choice.wav");
+        QVERIFY(QFile::copy(tone_, second));
+        QVERIFY(QFile::copy(tone_, manual));
+        {
+            playlist_manager manager;
+            QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+            QVERIFY(manager.add_songs_to_playlist(manager.get_all_playlists().first().id, {manual}));
+            QSqlQuery query;
+            QVERIFY(query.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
+                               "INSERT INTO Songs(file_path,file_name,title,artist,album,duration_ms) "
+                               "SELECT '/test/'||i,i||'.wav','Z'||i,'Z','Z',12000 FROM ids"));
+            QVERIFY(query.prepare("INSERT INTO Songs(file_path,file_name,title,artist,album,duration_ms) "
+                                  "VALUES (?, 'a.wav', 'D', 'A', 'A', 12000), (?, 'b.wav', 'B', 'B', 'B', 12000)"));
+            query.addBindValue(tone_);
+            query.addBindValue(second);
+            QVERIFY(query.exec());
+        }
+        save_playback_settings(tone_);
+        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "artist");
+        QSettings("MusicPlayer", "MusicPlayer").setValue("playback/mode", static_cast<int>(playback_mode::Sequential));
+        playlist_window window;
+        auto* library = window.findChild<music_library_view*>();
+        auto* controller = window.findChild<playback_controller*>();
+        QSignalSpy started(controller, &playback_controller::playback_started);
+        QCOMPARE(library->model()->rowCount(), 0);
+        QCOMPARE(window.findChild<QSlider*>("progressSlider")->value(), 5000);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_play_requested"));
+        QCOMPARE(started.size(), 1);
+        QCOMPARE(started.first().first().toString(), tone_);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
+        QCOMPARE(started.size(), 1);
+        QTRY_COMPARE(started.size(), 2);
+        QCOMPARE(started.last().first().toString(), second);
+        QCOMPARE(library->model()->rowCount(), 0);
+
+        // 再次请求顺序时先切歌、再点选歌单，迟到的曲库结果不能覆盖新选择。
+        emit window.findChild<playlist_manager*>()->library_changed();
+        emit library->play_requested(tone_);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
+        auto* tree = window.findChild<playlist_view*>();
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+        QCOMPARE(started.last().first().toString(), manual);
+        QTRY_COMPARE(QThreadPool::globalInstance()->activeThreadCount(), 0);
+        QCoreApplication::processEvents();
+        QCOMPARE(started.size(), 4);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
+        QCOMPARE(started.last().first().toString(), manual);
+        QCOMPARE(started.size(), 5);
+
+        // 首次播放需要等待曲库顺序，等待期间停止不能在后台读完后自动开播。
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->remove_songs_from_playlist(manager->get_all_playlists().first().id, {0}));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_play_requested"));
+        QCOMPARE(started.size(), 5);
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+        QTRY_COMPARE(QThreadPool::globalInstance()->activeThreadCount(), 0);
+        QCoreApplication::processEvents();
+        QCOMPARE(started.size(), 5);
+        QVERIFY(!controller->is_media_loaded());
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_play_requested"));
+        QTRY_COMPARE(started.size(), 6);
+        QCOMPARE(started.last().first().toString(), tone_);
     }
 
     void mode_boundaries()
@@ -7873,6 +7955,9 @@ private slots:
         auto* library = window.findChild<music_library_view*>("musicLibraryView");
         auto* lyrics = window.findChild<lyrics_widget*>();
         window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
+        // 打开音乐库以观察播放标记，隐藏的列表按需加载。
+        window.show();
+        window.findChild<QPushButton*>("libraryTabButton")->click();
         // 先从音乐库播放，再从歌单播放。
         for (const bool in_playlist : {false, true})
         {

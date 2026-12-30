@@ -18,12 +18,6 @@ class playlist_model;
 struct playlist_group;
 struct playlist_track;
 
-struct playlist_edit
-{
-    QList<int> removed_rows;
-    QList<track_id> appended;
-};
-
 // 播放、拖放和选择使用歌单原序，搜索只改变视图行号。
 class playlist_row
 {
@@ -40,8 +34,6 @@ class playlist_row
     void mark_unreadable();
     bool unreadable() const;
     bool indexed() const;
-    std::optional<playlist_edit> prepare_edit(const playlist_delta& delta) const;
-    int surviving_prefix(int end, const QList<qint64>& next) const;
 
     bool isHidden() const;
     bool isExpanded() const;

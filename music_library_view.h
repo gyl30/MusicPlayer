@@ -46,6 +46,7 @@ class music_library_view : public QTreeView
     // 空音乐库中点击了“添加音乐”，button 用于定位菜单。
     void add_requested(QPushButton* button);
     void play_requested(const QString& file_path);
+    void review_changed(bool reviewing);
 
    protected:
     void showEvent(QShowEvent* event) override;
