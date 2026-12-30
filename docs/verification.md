@@ -4,6 +4,28 @@
 `9ba25b3`。下文保留 Qt、Slint 和播放核心的历史测量，测试数量对应当时的工作区。
 当前 Rust 窗口测试使用 Slint。历史数据不能直接代表当前构建的性能。
 
+## Qt 和 Slint 同机对照
+
+在 Linux 仓库根目录运行两个发布版。安装 Xvfb、xauth、xdotool、D-Bus、PulseAudio、
+ALSA 的 PulseAudio 插件和 Python 的 Xlib、Pillow、psutil。脚本为每个测试场景创建独立的
+X11 会话、音频服务和临时曲库，结束后自动删除临时文件。
+
+```sh
+/usr/bin/python3 -B tests/benchmark_player.py --qt build/MusicPlayer \
+    --slint target/release/musicplayer-slint --rounds 5
+```
+
+也可以只指定一个程序，用 `--case playback` 或 `--case library` 单独复测。
+脚本逐轮交换两版顺序，在标准输出写入每轮样本和最后的 JSON 汇总。
+汇总按单次操作统计中位数、范围、P95 和 P99。每轮各有十次切歌、跳转和两种搜索操作。
+少于一百个样本时，按最近秩法计算的 P99 就是最大值。要观察尾部延迟，建议至少跑十轮。
+
+- 两组都先建库再重启。从创建进程到标题、播放控件和歌单工具栏出现为启动耗时，保留系统文件缓存。
+- 播放组用两个合成 WAV 和同步歌词。从双击的第二次按下或进度条点击计时，到监听录音块达到目标电平。
+  CPU 以一个逻辑核为 100%，分别计空闲、歌词播放和暂停超过三秒后的占用。另记主线程每秒主动上下文切换次数。
+- 曲库组用十万条模拟路径，文件均离线。记录搜索前的进程 PSS 和匿名 PSS，单位 MiB。
+  在匹配五万条和五千条的查询间切换，计时到前两行像素均符合预期。
+
 ## 验证结果
 
 Linux Release 版 Qt 通过 158 项 CTest。Rust 工作区通过 34 项测试，包含需音频设备的用例和

@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""在独立的 Linux 桌面和虚拟声卡中对照 Qt 和 Slint。"""
+import argparse
+from collections import defaultdict
+from contextlib import closing, contextmanager
+import json
+import math
+import os
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import random
+import sqlite3
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+
+import psutil
+from Xlib import X, XK, display
+from Xlib.ext import xtest
+
+from benchmark_playback import RATE, audio_server
+from benchmark_resources import measure
+from check_ui_interaction import import_qt
+from check_ui_layout import wait_for
+from x11_session import close_player, profile_root, run_isolated, visible_player, xdo
+
+
+@contextmanager
+def process(args, env, **kwargs):
+    with subprocess.Popen(args, env=env, **kwargs) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def pixels(window, x, y, w, h):
+    return window.get_image(x, y, w, h, X.ZPixmap, 0xffffffff).data
+
+
+def ready(window):
+    def ink(*rect):
+        channel = pixels(window, *rect)[1::4]
+        return min(sum(v < 160 for v in channel), sum(v > 185 for v in channel))
+
+    return (ink(184, 50, 260, 54) > 80 and ink(179, 169, 225, 42) > 90
+            and ink(8, 231, 150, 36) > 60)
+
+
+@contextmanager
+def launch(screen, args, env, result):
+    start = time.monotonic()
+    with process(args, env, stdout=subprocess.DEVNULL) as app:
+        window = wait_for(lambda: visible_player(screen), "窗口未启动", 12, .004)
+        wait_for(lambda: ready(window), "播放控件未就绪", 8, .002)
+        result["ready_ms"] = (time.monotonic() - start) * 1000
+        xdo("windowmove", window.id, 0, 0, "windowfocus", window.id, "mousemove", 1100, 800)
+        yield window, psutil.Process(app.pid)
+        close_player(screen, window)
+        if app.wait(timeout=8):
+            raise RuntimeError("播放器退出异常")
+
+
+def seed_library(db, qt):
+    if qt:
+        table, links = "Songs", "PlaylistSongs"
+        columns = "song_id,file_path,file_name,title,artist,album,duration_ms"
+        filename = "printf('%06d.wav', i),"
+    else:
+        table, links = "tracks", "entries"
+        columns = "id,path,title,artist,album,duration"
+        filename = ""
+    db.execute(f"""WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<100000)
+        INSERT INTO {table}({columns}) SELECT i,printf('music/%06d.wav',i),{filename}
+        CASE WHEN i%20=0 THEN 'Blue' WHEN i%2=0 THEN 'Green' ELSE 'Yellow' END || printf(' %06d',i),
+        CASE WHEN i%20=0 THEN 'Artist X9' WHEN i%2=0 THEN 'Artist X0' ELSE 'Artist Q' END,
+        'Record '||(i/12),180000 FROM ids""")
+    db.execute(f"INSERT INTO {links} SELECT 1,rowid,rowid FROM {table}")
+    if db.execute(f"SELECT count(*) FROM {links}").fetchone() != (100000,):
+        raise AssertionError("十万首歌单写入不完整")
+
+
+def search(window, screen, player, result):
+    time.sleep(2)
+    result["library_pss_mib"] = player.memory_full_info().pss / 2**20
+    for line in Path(f"/proc/{player.pid}/smaps_rollup").read_text().splitlines():
+        if line.startswith("Pss_Anon:"):
+            result["library_anon_mib"] = int(line.split()[1]) / 1024
+    xdo("key", "ctrl+f")
+    time.sleep(.4)
+
+    def rows():
+        return tuple(pixels(window, 45, y, 214, 22) for y in (356, 396))
+
+    empty = rows()
+    xdo("key", "x")
+    time.sleep(.45)
+    wide = rows()
+    xdo("key", "9")
+    time.sleep(.45)
+    narrow = rows()
+    if any(len(set(states)) != 3 for states in zip(empty, wide, narrow)):
+        raise AssertionError("搜索结果的前两行未随查询改变")
+    for _ in range(10):
+        for name, target, metric in (("BackSpace", wide, "wide_ms"), ("9", narrow, "narrow_ms")):
+            time.sleep(.1)
+            if rows() == target:
+                raise AssertionError("操作前已经显示目标结果")
+            key = screen.keysym_to_keycode(XK.string_to_keysym(name))
+            start = time.monotonic()
+            for event in (X.KeyPress, X.KeyRelease):
+                xtest.fake_input(screen, event, key)
+            screen.flush()
+            wait_for(lambda: rows() == target, "未显示预期搜索结果", interval=.001)
+            result.setdefault(metric, []).append((time.monotonic() - start) * 1000)
+
+
+def tracks(root):
+    folder = root / "audio"
+    folder.mkdir()
+    for i in (1, 2):
+        path = folder / f"{i}.wav"
+        with wave.open(str(path), "wb") as f:
+            f.setparams((2, 2, RATE, 0, "NONE", ""))
+            for sign in (1, -1):
+                f.writeframes(struct.pack("<h", 5000 * i * sign) * (RATE * 2 * 24))
+        path.with_suffix(".lrc").write_text("".join(
+            f"[00:{j:02}.00]进度测试第 {j:02} 行 ·{j % 3} 显示文本\n" for j in range(48)))
+        yield path
+
+
+def click(screen, x, y, count=1):
+    xtest.fake_input(screen, X.MotionNotify, x=x, y=y)
+    screen.sync()
+    for i in range(count):
+        if i:
+            time.sleep(.065)
+        start = time.monotonic()
+        for event in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(screen, event, 1)
+        screen.flush()
+    return start
+
+
+@contextmanager
+def monitor(env):
+    blocks = SimpleQueue()
+    flags = ["--format=s16le", "--channels=1", f"--rate={RATE}", "--latency-msec=5"]
+
+    def record(pipe):
+        while block := os.read(pipe.fileno(), 4096):
+            received = time.monotonic()
+            if len(block) >= 16:
+                blocks.put((received, statistics.mean(struct.unpack_from("<8h", block, len(block) - 16))))
+
+    def heard(start, target):
+        deadline = start + 4
+        while time.monotonic() < deadline:
+            try:
+                received, level = blocks.get(timeout=max(0, deadline - time.monotonic()))
+            except Empty:
+                break
+            if received >= start and abs(level - target) < max(40, abs(target) * .035):
+                return (received - start) * 1000
+        raise AssertionError(f"虚拟声卡未收到目标电平 {target}")
+
+    with open("/dev/zero", "rb") as zero, \
+            process(["pacat", "--playback", "--device=test", *flags], env, stdin=zero), \
+            process(["parec", "--device=test.monitor", *flags], env, stdout=subprocess.PIPE) as rec:
+        reader = threading.Thread(target=record, args=(rec.stdout,))
+        reader.start()
+        try:
+            heard(time.monotonic(), 0)
+            yield heard
+        finally:
+            rec.kill()
+            reader.join()
+
+
+def playback(window, screen, player, result, env, level, trial):
+    click(screen, 22, 290)
+    time.sleep(.45)
+
+    def resources(state, seconds):
+        start = time.monotonic()
+        before = player.num_ctx_switches().voluntary
+        result[state + "_cpu"] = measure(player, seconds=seconds)["cpu_percent"]
+        switches = player.num_ctx_switches().voluntary - before
+        result[state + "_main_switches_s"] = switches / (time.monotonic() - start)
+
+    resources("idle", 2)
+    with monitor(env) as heard:
+        result["first_ms"] = heard(click(screen, 125, 330, 2), level)
+        rng = random.Random(trial)
+        for j in range(10):
+            n = 2 - j % 2
+            time.sleep(rng.uniform(.09, .13))
+            deadline = time.monotonic() + rng.uniform(.26, .31)
+            start = click(screen, 125, 330 + 40 * (n - 1), 2)
+            result.setdefault("switch_ms", []).append(heard(start, n * level))
+            time.sleep(max(0, deadline - .14 - time.monotonic()))
+            start = click(screen, 405, 154)
+            result.setdefault("seek_ms", []).append(heard(start, -n * level))
+            time.sleep(max(0, deadline - time.monotonic()))
+    click(screen, 475, 245)
+    wait_for(lambda: window.get_geometry().width == 900, "未展开歌词")
+    time.sleep(.6)
+    before = pixels(window, 565, 135, 300, 525)
+    resources("lyrics", 4)
+    if before == pixels(window, 565, 135, 300, 525):
+        raise AssertionError("歌词未更新")
+    playing = pixels(window, 267, 170, 44, 42)
+    xdo("key", "space")
+    wait_for(lambda: pixels(window, 267, 170, 44, 42) != playing, "未观察到暂停图标")
+    time.sleep(3.6)
+    resources("paused", 2)
+
+
+def trial(ui, binary, case, index):
+    qt = ui == "qt"
+    root = profile_root()
+    result = {}
+    with closing(display.Display()) as screen, audio_server(root) as env:
+        env["SDL_AUDIODRIVER"] = "pulseaudio"
+        files = list(tracks(root)) if case == "playback" else []
+        with launch(screen, [binary, *([] if qt else files)], env, {}) as (window, _):
+            time.sleep(.55)
+            if qt and files:
+                import_qt(window)
+            time.sleep(.4)
+        database = root / ("share/MusicPlayer/music_library.db" if qt else "rust/library.sqlite3")
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            if not files:
+                seed_library(db, qt)
+            else:
+                table = "PlaylistSongs" if qt else "entries"
+                if db.execute(f"SELECT count(*) FROM {table}").fetchone() != (2,):
+                    raise AssertionError("音频样本导入不完整")
+        with launch(screen, [binary], env, result) as (window, player):
+            if files:
+                playback(window, screen, player, result, env, 2560 if qt else 4000, index)
+            else:
+                search(window, screen, player, result)
+    return result
+
+
+def summarize(samples):
+    values = sorted(samples)
+    return dict(n=len(values), median=statistics.median(values), min=values[0], max=values[-1],
+                p95=values[math.ceil(len(values) * .95) - 1], p99=values[math.ceil(len(values) * .99) - 1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qt", type=Path)
+    parser.add_argument("--slint", type=Path)
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--case", choices=["playback", "library", "all"], default="all")
+    args = parser.parse_args()
+    apps = [(ui, path.resolve(strict=True)) for ui, path in (("qt", args.qt), ("slint", args.slint)) if path]
+    if not apps or args.rounds < 1:
+        parser.error("需要至少一个播放器和正数轮次")
+    cases = ["playback", "library"] if args.case == "all" else [args.case]
+    totals = defaultdict(list)
+    with tempfile.TemporaryDirectory() as tmp:
+        for i in range(args.rounds):
+            for ui, binary in (apps if i % 2 == 0 else reversed(apps)):
+                for case in cases:
+                    out = Path(tmp) / f"{i}-{ui}-{case}.json"
+                    run_isolated(__file__, ui, binary, case, i, out)
+                    row = json.loads(out.read_text())
+                    print(json.dumps(dict(ui=ui, case=case, trial=i, samples=row)), flush=True)
+                    for key, value in row.items():
+                        totals[f"{ui}.{case}.{key}"].extend(value if isinstance(value, list) else [value])
+    print(json.dumps({"summary": {key: summarize(seq) for key, seq in totals.items()}}))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        ui, binary, case, index, output = sys.argv[2:]
+        Path(output).write_text(json.dumps(trial(ui, binary, case, int(index))))
+    else:
+        main()
