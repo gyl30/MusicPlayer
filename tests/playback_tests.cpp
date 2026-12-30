@@ -1436,6 +1436,15 @@ private slots:
     // 歌手画在歌名之后；宽度不够时先省略歌手，再省略歌名。各种状态下两者都清晰可读。
     void song_row_text()
     {
+        playlist_view songs;
+        const Song multiline{"/a/分行.mp3", "  &amp;曲名.mp3", 12345, "  标题\n第二行", "歌手 &lt;A&gt;", "专辑\n "};
+        auto* entry = songs.playlists()->append(1, "测试", {multiline})->child(0);
+        QCOMPARE(entry->text(0), QString("标题 第二行"));
+        QCOMPARE(entry->data(0, kArtistRole).toString(), QString("歌手 <A>"));
+        QCOMPARE(entry->data(0, kAlbumRole).toString(), QString("专辑"));
+        QCOMPARE(entry->data(0, Qt::ToolTipRole).toString(), song_tooltip_lines(multiline).join('\n'));
+        QCOMPARE(entry->data(0, kSearchTextRole).toString(), QString("&曲名.mp3\n  标题\n第二行\n歌手 <A>\n专辑"));
+
         auto restore = preserve_theme();
         for (const app_theme theme : {app_theme::dark, app_theme::light, app_theme::xp, app_theme::mac})
         {

@@ -11,7 +11,19 @@
 
 struct playlist_track
 {
-    Song song;
+    void assign(const Song& song)
+    {
+        path = song.file_path;
+        duration_ms = song.duration_ms;
+        fields = song_text_fields(song);
+        search = fields.search_text();
+    }
+
+    Song song() const { return fields.unpack(path, duration_ms); }
+
+    QString path;
+    qint64 duration_ms = 0;
+    song_text_fields fields;
     QString search;
     QVarLengthArray<playlist_row*, 1> references;
 };
@@ -60,25 +72,24 @@ QVariant playlist_row::data(int column, int role) const
         if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::EditRole) return group_->title;
         return {};
     }
-    const Song& song = track_->song;
     if (column == 0)
     {
         switch (role)
         {
             case Qt::DisplayRole:
-            case Qt::EditRole: return song_display_title(song);
-            case Qt::UserRole: return song.file_path;
-            case Qt::ToolTipRole: return song_tooltip_lines(song).join('\n');
-            case kArtistRole: return song_display_artist(song);
-            case kAlbumRole: return song_display_album(song);
+            case Qt::EditRole: return song_display_title(track_->song());
+            case Qt::UserRole: return track_->path;
+            case Qt::ToolTipRole: return song_tooltip_lines(track_->song()).join('\n');
+            case kArtistRole: return song_display_artist(track_->song());
+            case kAlbumRole: return song_display_album(track_->song());
             case kSearchTextRole: return track_->search;
             case kPlayingRole: return playing_;
         }
     }
     else
     {
-        if (role == Qt::DisplayRole || role == Qt::ToolTipRole) return format_duration_ms(song.duration_ms);
-        if (role == Qt::UserRole) return song.duration_ms;
+        if (role == Qt::DisplayRole || role == Qt::ToolTipRole) return format_duration_ms(track_->duration_ms);
+        if (role == Qt::UserRole) return track_->duration_ms;
         if (role == Qt::TextAlignmentRole) return int(Qt::AlignRight | Qt::AlignVCenter);
     }
     return {};
@@ -244,8 +255,7 @@ void playlist_model::load(playlist_group& group, const QList<Song>& songs)
         auto& track = it->second;
         if (inserted)
         {
-            track.song = song;
-            track.search = song_search_text(song);
+            track.assign(song);
             change_duration(song.duration_ms, 1);
         }
         auto& row = group.rows[i];
@@ -263,8 +273,8 @@ void playlist_model::release(playlist_group& group)
         auto& track = *row.track_;
         track.references.removeOne(&row);
         if (!track.references.isEmpty()) continue;
-        change_duration(track.song.duration_ms, -1);
-        tracks_.erase(track.song.file_path);
+        change_duration(track.duration_ms, -1);
+        tracks_.erase(track.path);
     }
     group.hidden_selection.clear();
     group.hidden_current = -1;
@@ -432,10 +442,9 @@ void playlist_model::update_tags(const QMap<QString, scanned_song>& results)
         if (found == tracks_.end()) continue;
         auto& track = found->second;
         const auto& tags = it.value();
-        change_duration(track.song.duration_ms, -1);
+        change_duration(track.duration_ms, -1);
         change_duration(tags.duration_ms, 1);
-        track.song = {it.key(), QFileInfo(it.key()).fileName(), tags.duration_ms, tags.title, tags.artist, tags.album};
-        track.search = song_search_text(track.song);
+        track.assign({it.key(), QFileInfo(it.key()).fileName(), tags.duration_ms, tags.title, tags.artist, tags.album});
         for (auto* row : std::as_const(track.references))
         {
             affected[row->group_].append(row->source_);

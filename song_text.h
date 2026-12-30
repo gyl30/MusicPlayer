@@ -12,6 +12,21 @@ QString normalize_display_text(const QString& text);
 QString song_display_title(const Song& song);
 QString song_display_artist(const Song& song);
 QString song_display_album(const Song& song);
+class song_text_fields
+{
+   public:
+    song_text_fields() = default;
+    explicit song_text_fields(const Song& song);
+    QString search_text() const;
+    Song unpack(const QString& path, qint64 duration_ms) const;
+
+   private:
+    QString fields_;
+    qsizetype title_start_ = 0;
+    qsizetype artist_start_ = 0;
+    qsizetype album_start_ = 0;
+};
+
 // 搜索时匹配的文本，包含文件名、标题、歌手和专辑。
 QString song_search_text(const Song& song);
 // 完整路径以及已有的标题、歌手、专辑，每项一行。

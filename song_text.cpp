@@ -30,11 +30,24 @@ QString song_display_artist(const Song& song) { return normalize_display_text(so
 
 QString song_display_album(const Song& song) { return normalize_display_text(song.album).simplified(); }
 
-QString song_search_text(const Song& song)
+song_text_fields::song_text_fields(const Song& song)
 {
     constexpr QLatin1Char newline('\n');
-    return normalize_display_text(song.file_name % newline % song.title % newline % song.artist % newline % song.album);
+    fields_ = song.file_name % newline % song.title % newline % song.artist % newline % song.album;
+    title_start_ = song.file_name.size() + 1;
+    artist_start_ = title_start_ + song.title.size() + 1;
+    album_start_ = artist_start_ + song.artist.size() + 1;
 }
+
+QString song_text_fields::search_text() const { return normalize_display_text(fields_); }
+
+Song song_text_fields::unpack(const QString& path, qint64 duration_ms) const
+{
+    return {path, fields_.left(title_start_ - 1), duration_ms, fields_.mid(title_start_, artist_start_ - title_start_ - 1),
+            fields_.mid(artist_start_, album_start_ - artist_start_ - 1), fields_.mid(album_start_)};
+}
+
+QString song_search_text(const Song& song) { return song_text_fields(song).search_text(); }
 
 QStringList song_tooltip_lines(const Song& song)
 {
