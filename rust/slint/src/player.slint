@@ -29,7 +29,6 @@ export component PlayerWindow inherits Window {
     default-font-family: Colors.classic ? "Noto Sans CJK SC" : "";
     background: Colors.page;
     in-out property <int> theme <=> Colors.theme;
-    pure callback cover-gradient(bool, color) -> image;
     in property <color> cover-target: Colors.page;
     private property <color> cover-top: root.cover-target;
     in property <int> fade-ms;
@@ -248,10 +247,9 @@ export component PlayerWindow inherits Window {
             return reject;
         }
 
-        if !Colors.classic && root.cover-top != Colors.page: Image {
+        if !Colors.classic && root.cover-top != Colors.page: Rectangle {
             x: 0; y: 0; width: 100%; height: 55%;
-            source: root.cover-gradient(Colors.dark, root.cover-top);
-            image-fit: fill; image-rendering: pixelated;
+            background: @linear-gradient(180deg, root.cover-top, Colors.page);
         }
         Rectangle { border-width: root.frame; border-color: Colors.edge; }
         bar := TitleBar {

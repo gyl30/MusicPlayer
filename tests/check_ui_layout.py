@@ -110,6 +110,14 @@ def check_lyrics(ui, window, theme, song):
     click(120, 330, 2)
     time.sleep(1)
     xdo("key", "space")
+    if ui == "slint":
+        image = capture(window)
+        end = round(image.height * .55)
+        top, middle, bottom = (image.getpixel((6, y)) for y in (8, (end + 8) // 2, end))
+        if bottom != COLORS["Light"] or max(abs(a - b) for a, b in zip(top, bottom)) < 8:
+            raise AssertionError("封面渐变未在窗口高度的 55% 处过渡到页面底色")
+        if any(abs((a + b) / 2 - m) > 2 for a, m, b in zip(top, middle, bottom)):
+            raise AssertionError("封面渐变中点颜色异常")
     click(513, 246)
     x, y, gap = MENU[ui]
     click(x, y + gap * list(COLORS).index(theme))

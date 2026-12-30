@@ -53,39 +53,3 @@ fn bounds(rgb: [f32; 3]) -> (f32, f32) {
         rgb.into_iter().fold(0., f32::max),
     )
 }
-
-/// 统一采用 sRGB 色阶，避免不同渲染器自动插值或抖动改变背景颜色。
-pub fn cover_gradient(theme: Theme, top: [u8; 3]) -> Option<image::RgbaImage> {
-    let base = cover_tint(theme, &[]);
-    if top == base {
-        return None;
-    }
-    Some(gradient(top, base))
-}
-
-fn gradient(top: [u8; 3], base: [u8; 3]) -> image::RgbaImage {
-    const LAST: u32 = 1023;
-    image::RgbaImage::from_fn(1, LAST + 1, |_, y| {
-        let [r, g, b] = std::array::from_fn(|i| {
-            let value = u32::from(top[i]) * (LAST - y) + u32::from(base[i]) * y;
-            ((value + LAST / 2) / LAST) as u8
-        });
-        image::Rgba([r, g, b, 255])
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gradient_preserves_srgb_endpoints_and_direction() {
-        let ramp = gradient([250, 40, 188], [20, 130, 188]);
-        assert_eq!(ramp.get_pixel(0, 0).0, [250, 40, 188, 255]);
-        assert_eq!(ramp.get_pixel(0, ramp.height() / 2).0, [135, 85, 188, 255]);
-        assert_eq!(ramp.get_pixel(0, ramp.height() - 1).0, [20, 130, 188, 255]);
-        for (a, b) in ramp.pixels().zip(ramp.pixels().skip(1)) {
-            assert!(a[0] >= b[0] && a[1] <= b[1] && a[2] == b[2]);
-        }
-    }
-}

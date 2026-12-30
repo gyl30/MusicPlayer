@@ -578,19 +578,6 @@ fn main() -> anyhow::Result<()> {
         let theme = [Theme::Light, Theme::Dark, Theme::Xp, Theme::Mac][theme as usize];
         png(&player_desktop::icon_png(theme, &name, side as u32 * 2))
     });
-    ui.on_cover_gradient(|dark, color| {
-        let theme = if dark { Theme::Dark } else { Theme::Light };
-        let top = [color.red(), color.green(), color.blue()];
-        player_desktop::tint::cover_gradient(theme, top)
-            .map(|ramp| {
-                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                    ramp.as_raw(),
-                    ramp.width(),
-                    ramp.height(),
-                ))
-            })
-            .unwrap_or_default()
-    });
     ui.set_hold_ms(player_desktop::lyrics::HOLD.as_millis() as i32);
     ui.on_lyric_button(|available, open| {
         let button = player_desktop::transport::lyrics_button(available, open);
