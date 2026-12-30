@@ -8,7 +8,6 @@
 #include <QHeaderView>
 #include <QMenu>
 #include <QAction>
-#include <QRandomGenerator>
 #include <QFont>
 #include <QCollator>
 #include <QShortcut>
@@ -214,7 +213,22 @@ static void warn_read_failed(QWidget* parent)
     QMessageBox::warning(parent, "读取失败", "歌单读取失败，没有进行任何修改，请稍后重试。");
 }
 
-playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
+static playback_queue::playlist_position song_position(playlist_row* song)
+{
+    auto* list = song->parent();
+    return {list->data(0, Qt::UserRole).toLongLong(), list->indexOfChild(song), list->childCount()};
+}
+
+playlist_window::playlist_window(QWidget* parent)
+    : QMainWindow(parent),
+      queue_({[this](qint64 id, int index)
+              {
+                  auto* list = find_item_by_id(song_tree_widget_, id);
+                  auto* item = list ? list->child(index) : nullptr;
+                  return item ? item->data(0, Qt::UserRole).toString() : QString{};
+              },
+              [this] { return library_view_->song_paths(); },
+              [this](const QString& path) { return library_view_->contains_path(path); }})
 {
     setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
     // 先于控件创建，窗口显示前改变程序字体不会通知已有的控件。
@@ -225,7 +239,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     skip_timer_ = new QTimer(this);
     skip_timer_->setSingleShot(true);
     skip_timer_->setInterval(200);
-    connect(skip_timer_, &QTimer::timeout, this, [this] { step_song(1); });
+    connect(skip_timer_, &QTimer::timeout, this, [this] { step_song(playback_queue::request::next); });
     playlist_manager_ = new playlist_manager(this);
     player_window_ = new player_window(controller_, this);
 
@@ -246,7 +260,7 @@ playlist_window::playlist_window(QWidget* parent) : QMainWindow(parent)
     setup_connections();
     populate_playlists_on_startup();
     restore_playback_state();
-    controller_->set_normalization_gain(playlist_manager_->analysis()->gain(current_playing_file_path_));
+    controller_->set_normalization_gain(playlist_manager_->analysis()->gain(queue_.path()));
     if (!load_error_.isEmpty())
     {
         // 等主窗口显示后再提示，不阻塞启动。
@@ -830,19 +844,16 @@ void playlist_window::setup_connections()
     connect(playlist_manager_, &playlist_manager::songs_about_to_be_removed, this, [this](const QStringList& paths)
     {
         // 数据库提交期间音频线程可能已开始播放下一首。
-        if (!preload_requested_ || !paths.contains(next_track_path())) return;
+        if (!preload_requested_ || !paths.contains(queue_.next_path())) return;
         controller_->prepare_next({});
         preload_requested_ = false;
     });
     connect(playlist_manager_, &playlist_manager::library_changed, this, [this]
     {
-        if (!library_queue_.isEmpty())
-        {
-            controller_->prepare_next({});
-            preload_requested_ = false;
-        }
-        // 与歌单中恢复的歌曲一致：没有正在进行的播放可以保留。
-        if (restored_library_song_ && !library_view_->contains_path(current_playing_file_path_)) on_stop_requested();
+        if (!queue_.in_library()) return;
+        controller_->prepare_next({});
+        preload_requested_ = false;
+        if (queue_.restored() && !library_view_->contains_path(queue_.path())) on_stop_requested();
     });
 
     connect(playlist_manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
@@ -854,23 +865,22 @@ void playlist_window::setup_connections()
     auto* analysis = playlist_manager_->analysis();
     connect(analysis, &library_analysis::updated, this, [this, analysis]
     {
-        controller_->set_normalization_gain(analysis->gain(current_playing_file_path_));
+        controller_->set_normalization_gain(analysis->gain(queue_.path()));
     });
     connect(analysis, &library_analysis::merged, this, [this](const QString& removed)
     {
-        if (current_playing_file_path_ == removed) on_stop_requested();
-        else if (library_queue_.removeAll(removed))
+        if (queue_.path() == removed) on_stop_requested();
+        else if (queue_.remove_library_path(removed))
         {
             controller_->prepare_next({});
             preload_requested_ = false;
-            library_queue_index_ = static_cast<int>(library_queue_.indexOf(current_playing_file_path_));
         }
     });
     connect(controller_, &playback_controller::playback_started, this, &playlist_window::on_playback_started);
     connect(controller_, &playback_controller::approaching_end, this, [this]
     {
-        const auto path = next_track_path();
-        if (path.isEmpty() || (!library_queue_.isEmpty() && !library_view_->contains_path(path))) return;
+        const auto path = queue_.next_path();
+        if (path.isEmpty() || (queue_.in_library() && !library_view_->contains_path(path))) return;
         controller_->confirm_next(path, playlist_manager_->analysis()->gain(path));
     });
     connect(controller_, &playback_controller::playback_finished, this, &playlist_window::handle_playback_finished);
@@ -894,7 +904,7 @@ void playlist_window::setup_connections()
                 if (!preload_requested_ && total_ms > 0 && (current_ms >= kPreloadAfterMs || total_ms < 1000))
                 {
                     preload_requested_ = true;
-                    controller_->prepare_next(next_track_path());
+                    controller_->prepare_next(queue_.next_path());
                 }
                 if (qAbs(current_ms - last_saved_progress_ms_) >= kPlaybackStateSaveIntervalMs)
                 {
@@ -949,29 +959,9 @@ static const char* playback_mode_name(playback_mode mode)
 void playlist_window::on_playback_mode_changed(playback_mode new_mode)
 {
     LOG_INFO("播放模式 mode {}", playback_mode_name(new_mode));
-    current_mode_ = new_mode;
     controller_->prepare_next({});
     preload_requested_ = false;
-    if (!library_queue_.isEmpty())
-    {
-        build_library_queue(current_playing_file_path_);
-        return;
-    }
-    if (current_mode_ == playback_mode::Shuffle && currently_playing_item_ != nullptr)
-    {
-        playlist_row* playlist_item = currently_playing_item_->parent();
-        if (playlist_item != nullptr)
-        {
-            int current_song_index = playlist_item->indexOfChild(currently_playing_item_);
-            generate_shuffled_list(playlist_item, current_song_index);
-            current_shuffle_index_ = 0;
-        }
-    }
-    else if (current_mode_ != playback_mode::Shuffle)
-    {
-        shuffled_indices_.clear();
-        current_shuffle_index_ = -1;
-    }
+    queue_.set_mode(new_mode);
 }
 
 void playlist_window::on_stop_requested()
@@ -979,19 +969,11 @@ void playlist_window::on_stop_requested()
     skip_timer_->stop();
     controller_->stop();
     clear_playing_indicator();
-    restored_song_item_ = nullptr;
-    current_playing_file_path_.clear();
+    queue_.stop();
     library_view_->set_playing_path({});
-    library_queue_.clear();
-    library_queue_index_ = -1;
-    restored_library_song_ = false;
-    current_playing_playlist_id_ = -1;
-    detached_index_ = -1;
     current_progress_ms_ = 0;
     current_duration_ms_ = 0;
     pending_restore_seek_ms_ = -1;
-    shuffled_indices_.clear();
-    current_shuffle_index_ = -1;
     player_window_->on_playback_stopped();
     lyrics_view_->clear();
     update_lyrics_button();
@@ -1025,21 +1007,12 @@ void playlist_window::seek_relative(qint64 offset_ms)
 
 void playlist_window::on_play_requested()
 {
-    LOG_DEBUG("播放按钮 restored {} current {} progress_ms {} file {}",
-             restored_song_item_ != nullptr,
-             currently_playing_item_ != nullptr,
-             current_progress_ms_,
-             current_playing_file_path_.toStdString());
-    if (playlist_row* item = restored_song_item_ != nullptr ? restored_song_item_ : currently_playing_item_)
+    LOG_DEBUG("播放按钮 restored {} progress_ms {} file {}",
+              queue_.restored(), current_progress_ms_, queue_.path().toStdString());
+    if (queue_.resume())
     {
-        play_song_item(item, true, current_progress_ms_);
+        play_current(current_progress_ms_);
         select_playing_item();
-        return;
-    }
-
-    if (!library_queue_.isEmpty())
-    {
-        play_library_entry(library_queue_index_, current_progress_ms_);
         return;
     }
 
@@ -1063,21 +1036,14 @@ void playlist_window::on_playback_started(const QString& file_path, const QStrin
     }
     pending_restore_seek_ms_ = -1;
 
-    clear_playing_indicator();
-    library_view_->set_playing_path(current_playing_file_path_);
+    library_view_->set_playing_path(queue_.path());
     lyrics_view_->clear();
     update_lyrics_button();
-
-    if (clicked_song_item_ != nullptr && clicked_song_item_->data(0, Qt::UserRole).toString() == current_playing_file_path_)
+    if (auto* item = playing_item())
     {
-        currently_playing_item_ = clicked_song_item_;
-        currently_playing_item_->set_playing(true);
-        if (currently_playing_item_->parent() != nullptr)
-        {
-            current_playing_playlist_id_ = currently_playing_item_->parent()->data(0, Qt::UserRole).toLongLong();
-            currently_playing_item_->parent()->setExpanded(true);
-        }
-        song_tree_widget_->scrollToItem(currently_playing_item_, QAbstractItemView::EnsureVisible);
+        item->set_playing(true);
+        item->parent()->setExpanded(true);
+        song_tree_widget_->scrollToItem(item, QAbstractItemView::EnsureVisible);
     }
     save_playback_state();
 }
@@ -1090,10 +1056,6 @@ void playlist_window::on_file_unavailable(const QString& file_path)
     library_view_->set_playing_path({});
     lyrics_view_->clear();
     update_lyrics_button();
-    if (clicked_song_item_ != nullptr && clicked_song_item_->parent() != nullptr)
-    {
-        currently_playing_item_ = clicked_song_item_;
-    }
     auto* warning = findChild<QMessageBox*>("missingFileWarning");
     if (warning == nullptr)
     {
@@ -1110,7 +1072,7 @@ void playlist_window::on_file_unavailable(const QString& file_path)
 
 void playlist_window::handle_playback_error_strategy(const QString& error_message)
 {
-    LOG_WARN("播放出错 consecutive {} file {} error {}", consecutive_failures_ + 1, current_playing_file_path_.toStdString(), error_message.toStdString());
+    LOG_WARN("播放出错 consecutive {} file {} error {}", consecutive_failures_ + 1, queue_.path().toStdString(), error_message.toStdString());
     consecutive_failures_++;
 
     if (consecutive_failures_ >= MAX_CONSECUTIVE_FAILURES)
@@ -1127,36 +1089,6 @@ void playlist_window::handle_playback_error_strategy(const QString& error_messag
     LOG_INFO("播放出错 自动跳到下一首");
 
     skip_timer_->start();
-}
-
-void playlist_window::generate_shuffled_list(playlist_row* playlist_item, int start_song_index)
-{
-    if (playlist_item == nullptr)
-    {
-        return;
-    }
-    shuffled_indices_.clear();
-    const int song_count = playlist_item->childCount();
-    if (song_count == 0)
-    {
-        return;
-    }
-
-    for (int i = 0; i < song_count; ++i)
-    {
-        shuffled_indices_.append(i);
-    }
-
-    std::shuffle(shuffled_indices_.begin(), shuffled_indices_.end(), *QRandomGenerator::global());
-
-    if (start_song_index != -1)
-    {
-        const int current_pos = static_cast<int>(shuffled_indices_.indexOf(start_song_index));
-        if (current_pos != -1)
-        {
-            shuffled_indices_.swapItemsAt(0, current_pos);
-        }
-    }
 }
 
 void playlist_window::restore_playback_state()
@@ -1200,29 +1132,20 @@ void playlist_window::restore_playback_state()
             LOG_INFO("上次播放的歌曲已不在音乐库中 不恢复 file {}", file_path.toStdString());
             return;
         }
-        current_playing_file_path_ = file_path;
-        current_progress_ms_ = position_ms;
-        current_duration_ms_ = duration_ms > 0 ? duration_ms : qMax<qint64>(0, entry->song.duration_ms);
-        build_library_queue(file_path);
-        restored_library_song_ = true;
-        library_view_->set_playing_path(file_path);
-        player_window_->restore_idle_state(file_path, position_ms, current_duration_ms_);
-        LOG_INFO("恢复上次播放的音乐库歌曲 file {} position_ms {}", file_path.toStdString(), position_ms);
-        return;
+        queue_.select_library(file_path, playback_queue::start::restore);
+        if (duration_ms <= 0) duration_ms = qMax<qint64>(0, entry->song.duration_ms);
     }
-
-    if (duration_ms <= 0)
+    else
     {
-        duration_ms = qMax<qint64>(0, song_item->data(1, Qt::UserRole).toLongLong());
+        queue_.select_playlist(song_position(song_item), file_path, playback_queue::start::restore);
+        if (duration_ms <= 0) duration_ms = qMax<qint64>(0, song_item->data(1, Qt::UserRole).toLongLong());
+        song_item->set_playing(true);
+        song_item->parent()->setExpanded(true);
+        select_playing_item();
+        song_tree_widget_->scrollToItem(song_item, QAbstractItemView::EnsureVisible);
     }
-
-    current_playing_file_path_ = file_path;
     current_progress_ms_ = position_ms;
     current_duration_ms_ = duration_ms;
-    pending_restore_seek_ms_ = -1;
-    restored_song_item_ = song_item;
-    clicked_song_item_ = song_item;
-    mark_restored_song_item(song_item);
     library_view_->set_playing_path(file_path);
     player_window_->restore_idle_state(file_path, position_ms, duration_ms);
     LOG_INFO("恢复上次播放 file {} position_ms {} duration_ms {}", file_path.toStdString(), position_ms, duration_ms);
@@ -1230,15 +1153,15 @@ void playlist_window::restore_playback_state()
 
 void playlist_window::save_playback_state()
 {
-    if (!load_error_.isEmpty() && current_playing_file_path_.isEmpty())
+    if (!load_error_.isEmpty() && queue_.path().isEmpty())
     {
         // 上次播放的歌曲可能只是没有读出来，保留已保存的状态。
         return;
     }
     last_saved_progress_ms_ = current_progress_ms_;
     playback_saves_.clear();
-    playback_saves_.start([path = current_playing_file_path_, position = current_progress_ms_,
-                           duration = current_duration_ms_, mode = static_cast<int>(current_mode_)]
+    playback_saves_.start([path = queue_.path(), position = current_progress_ms_,
+                           duration = current_duration_ms_, mode = static_cast<int>(queue_.mode())]
     {
         QSettings settings("MusicPlayer", "MusicPlayer");
         settings.beginGroup("playback");
@@ -1273,50 +1196,23 @@ playlist_row* playlist_window::find_song_item_by_path(const QString& file_path) 
     return nullptr;
 }
 
-void playlist_window::mark_restored_song_item(playlist_row* item)
+playlist_row* playlist_window::playing_item() const
 {
-    if (item == nullptr || item->parent() == nullptr)
-    {
-        return;
-    }
-
-    clear_playing_indicator();
-    currently_playing_item_ = item;
-    current_playing_playlist_id_ = item->parent()->data(0, Qt::UserRole).toLongLong();
-    currently_playing_item_->set_playing(true);
-    currently_playing_item_->parent()->setExpanded(true);
-    select_playing_item();
-    song_tree_widget_->scrollToItem(currently_playing_item_, QAbstractItemView::EnsureVisible);
+    if (queue_.detached()) return nullptr;
+    auto* list = find_item_by_id(song_tree_widget_, queue_.playlist_id());
+    return list ? list->child(queue_.index()) : nullptr;
 }
 
-void playlist_window::play_song_item(playlist_row* item, bool increment_play_count, qint64 restore_position_ms)
+void playlist_window::play_current(qint64 position_ms)
 {
-    if (item == nullptr || item->parent() == nullptr)
-    {
-        return;
-    }
-
     skip_timer_->stop();
-    current_playing_file_path_ = item->data(0, Qt::UserRole).toString();
-    current_playing_playlist_id_ = item->parent()->data(0, Qt::UserRole).toLongLong();
-    library_queue_.clear();
-    library_queue_index_ = -1;
-    restored_library_song_ = false;
-    detached_index_ = -1;
-    clicked_song_item_ = item;
-    restored_song_item_ = nullptr;
-    current_progress_ms_ = restore_position_ms > 0 ? restore_position_ms : 0;
-    pending_restore_seek_ms_ = restore_position_ms > 0 ? restore_position_ms : -1;
-
-    const qint64 start_position_ms = restore_position_ms > 0 ? restore_position_ms : 0;
+    current_progress_ms_ = position_ms;
+    pending_restore_seek_ms_ = position_ms > 0 ? position_ms : -1;
+    const auto path = queue_.path();
     LOG_DEBUG("选中歌曲 playlist {} index {} file {} start_ms {}",
-              current_playing_playlist_id_,
-              item->parent()->indexOfChild(item),
-              current_playing_file_path_.toStdString(),
-              start_position_ms);
-    const auto path = current_playing_file_path_;
-    controller_->play_file(path, start_position_ms);
-    if (increment_play_count) playlist_manager_->queue_play_count(path);
+              queue_.playlist_id(), queue_.index(), path.toStdString(), position_ms);
+    controller_->play_file(path, position_ms);
+    playlist_manager_->queue_play_count(path);
 }
 
 void playlist_window::populate_playlists_on_startup()
@@ -1357,13 +1253,9 @@ void playlist_window::on_playlist_removed(qint64 playlist_id)
     {
         return;
     }
-    if (playlist_id == current_playing_playlist_id_)
+    if (playlist_id == queue_.playlist_id())
     {
         on_stop_requested();
-    }
-    if (clicked_song_item_ != nullptr && clicked_song_item_->parent() == item)
-    {
-        clicked_song_item_ = nullptr;
     }
     if (context_menu_item_ == item || (context_menu_item_ != nullptr && context_menu_item_->parent() == item))
     {
@@ -1383,11 +1275,9 @@ void playlist_window::on_playlist_renamed(qint64 playlist_id, const QString& nam
 
 void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed)
 {
-    for (auto& path : library_queue_) path = renamed.value(path, path);
-    if (renamed.contains(current_playing_file_path_))
+    if (queue_.rename_paths(renamed))
     {
-        current_playing_file_path_ = renamed.value(current_playing_file_path_);
-        library_view_->set_playing_path(current_playing_file_path_);
+        library_view_->set_playing_path(queue_.path());
         save_playback_state();
     }
 
@@ -1446,10 +1336,6 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
         return;
     }
 
-    const bool refreshed_restored_item = restored_song_item_ && restored_song_item_->parent() == item;
-    const int playing_index = currently_playing_item_ != nullptr && currently_playing_item_->parent() == item
-                                  ? item->indexOfChild(currently_playing_item_)
-                                  : -1;
     const bool incremental = item->indexed() && !item->unreadable() && (!delta.appended.isEmpty() || !delta.removed.isEmpty());
     auto snapshot = incremental
         ? playlist_catalog::snapshot{{playlist_id, item->playlist_name(), {}}, item->updated_ids(delta)}
@@ -1461,29 +1347,25 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
         item->mark_unreadable();
         return;
     }
-    // 批量或连续移除时，只计算原分界点前仍留在本歌单的歌曲。
-    if (playlist_id == current_playing_playlist_id_)
+    const bool playing_here = playlist_id == queue_.playlist_id();
+    const bool was_attached = playing_here && !queue_.detached();
+    if (playing_here)
     {
         controller_->prepare_next({});
         preload_requested_ = false;
-        if (playing_index >= 0) detached_index_ = playing_index;
-        if (detached_index_ > 0 && item->indexed() && !snapshot.ids.isEmpty() && snapshot.size() < item->childCount())
-            detached_index_ = item->surviving_prefix(detached_index_, snapshot.ids);
-        else if (detached_index_ > 0 && snapshot.size() < item->childCount())
+        int prefix = queue_.index();
+        if (prefix > 0 && item->indexed() && !snapshot.ids.isEmpty() && snapshot.size() < item->childCount())
+            prefix = item->surviving_prefix(prefix, snapshot.ids);
+        else if (prefix > 0 && snapshot.size() < item->childCount())
         {
             QSet<QString> before;
-            for (int i = 0; i < detached_index_; ++i)
+            for (int i = 0; i < prefix; ++i)
                 before.insert(item->child(i)->data(0, Qt::UserRole).toString());
-            detached_index_ = static_cast<int>(std::count_if(playlist.songs.cbegin(), playlist.songs.cend(),
+            prefix = static_cast<int>(std::count_if(playlist.songs.cbegin(), playlist.songs.cend(),
                 [&](const Song& song) { return before.contains(song.file_path); }));
         }
+        queue_.detach(prefix, static_cast<int>(snapshot.size()));
     }
-    if (playing_index >= 0) currently_playing_item_ = nullptr;
-    if (clicked_song_item_ != nullptr && clicked_song_item_->parent() == item)
-    {
-        clicked_song_item_ = nullptr;
-    }
-    if (refreshed_restored_item) restored_song_item_ = nullptr;
     if (context_menu_item_ != nullptr && context_menu_item_->parent() == item)
     {
         context_menu_item_ = nullptr;
@@ -1491,30 +1373,20 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
     song_tree_widget_->playlists()->replace(item, playlist, std::move(snapshot.ids), incremental ? delta : playlist_delta{});
     apply_song_filter();
 
-    const bool detached = currently_playing_item_ == nullptr && detached_index_ >= 0;
-    if (current_playing_file_path_.isEmpty() || (playing_index < 0 && !detached))
-    {
-        return;
-    }
-
-    playlist_row* current_item = find_song_child_by_path(item, current_playing_file_path_);
-    if (current_item == nullptr && playing_index >= 0)
+    if (!queue_.detached()) return;
+    auto* current = find_song_child_by_path(item, queue_.path());
+    if (!current && was_attached)
     {
         // 跨歌单移动时，目标歌单可能已先完成刷新。
-        current_item = find_song_item_by_path(current_playing_file_path_);
+        current = find_song_item_by_path(queue_.path());
     }
-    if (current_item != nullptr)
+    if (current)
     {
-        if (refreshed_restored_item)
-        {
-            restored_song_item_ = current_item;
-        }
-        attach_playing_item(current_item);
-        return;
+        queue_.attach(song_position(current));
+        current->set_playing(true);
     }
-    if (playing_index >= 0 && refreshed_restored_item)
+    else if (queue_.restored())
     {
-        // 只是上次退出时恢复的歌曲，没有正在进行的播放可以保留。
         on_stop_requested();
     }
 }
@@ -1561,41 +1433,6 @@ void playlist_window::update_empty_hint()
     else if (!keyword.isEmpty() && !any_visible) empty_hint_->show_no_match(keyword);
     else if (!any_song) empty_hint_->show_import("歌单还是空的，添加或拖入音乐后会显示在这里");
     else empty_hint_->hide();
-}
-
-void playlist_window::attach_playing_item(playlist_row* item)
-{
-    playlist_row* playlist_item = item->parent();
-    clicked_song_item_ = item;
-    currently_playing_item_ = item;
-    current_playing_playlist_id_ = playlist_item->data(0, Qt::UserRole).toLongLong();
-    detached_index_ = -1;
-    item->set_playing(true);
-    if (current_mode_ == playback_mode::Shuffle)
-    {
-        generate_shuffled_list(playlist_item, playlist_item->indexOfChild(item));
-        current_shuffle_index_ = 0;
-    }
-}
-
-playlist_row* playlist_window::detached_neighbor(int step) const
-{
-    playlist_row* playlist_item = find_item_by_id(song_tree_widget_, current_playing_playlist_id_);
-    if (playlist_item == nullptr || playlist_item->childCount() == 0)
-    {
-        return nullptr;
-    }
-    // 被移除歌曲的原位置现在由它后面的歌曲占据。
-    const int index = step > 0 ? detached_index_ : detached_index_ - 1;
-    if (index >= 0 && index < playlist_item->childCount())
-    {
-        return playlist_item->child(index);
-    }
-    if (current_mode_ == playback_mode::ListLoop || current_mode_ == playback_mode::Shuffle)
-    {
-        return playlist_item->child(step > 0 ? 0 : playlist_item->childCount() - 1);
-    }
-    return nullptr;
 }
 
 void playlist_window::on_song_tree_context_menu_requested(const QPoint& pos)
@@ -1874,72 +1711,9 @@ void playlist_window::play_library_song(const QString& file_path)
         on_tree_item_double_clicked(item, 0);
         return;
     }
-    build_library_queue(file_path);
-    play_library_entry(library_queue_index_);
-}
-
-void playlist_window::build_library_queue(const QString& file_path)
-{
-    library_queue_ = library_view_->song_paths();
-    if (current_mode_ == playback_mode::Shuffle)
-    {
-        std::shuffle(library_queue_.begin(), library_queue_.end(), *QRandomGenerator::global());
-        library_queue_.removeOne(file_path);
-        library_queue_.prepend(file_path);
-    }
-    else if (!library_queue_.contains(file_path))
-    {
-        // 正在播放的歌曲已从音乐库移除，下一首从头开始。
-        library_queue_.prepend(file_path);
-    }
-    library_queue_index_ = static_cast<int>(library_queue_.indexOf(file_path));
-}
-
-void playlist_window::play_library_entry(int index, qint64 restore_position_ms)
-{
-    skip_timer_->stop();
     clear_playing_indicator();
-    library_queue_index_ = index;
-    restored_library_song_ = false;
-    current_playing_file_path_ = library_queue_.at(index);
-    current_playing_playlist_id_ = -1;
-    detached_index_ = -1;
-    clicked_song_item_ = nullptr;
-    restored_song_item_ = nullptr;
-    current_progress_ms_ = restore_position_ms;
-    pending_restore_seek_ms_ = restore_position_ms > 0 ? restore_position_ms : -1;
-    const auto path = current_playing_file_path_;
-    LOG_DEBUG("播放音乐库歌曲 index {} file {} start_ms {}", index, current_playing_file_path_.toStdString(), restore_position_ms);
-    controller_->play_file(path, restore_position_ms);
-    playlist_manager_->queue_play_count(path);
-}
-
-bool playlist_window::step_library_queue(int step)
-{
-    const int count = static_cast<int>(library_queue_.size());
-    int index = library_queue_index_;
-    for (int tried = 0; tried < count; ++tried)
-    {
-        index += step;
-        if (index < 0 || index >= count)
-        {
-            if (current_mode_ != playback_mode::ListLoop && current_mode_ != playback_mode::Shuffle) return false;
-            if (current_mode_ == playback_mode::Shuffle && step > 0)
-            {
-                // 新一轮不以刚播完的歌曲开头。
-                std::shuffle(library_queue_.begin(), library_queue_.end(), *QRandomGenerator::global());
-                if (library_queue_.first() == current_playing_file_path_) library_queue_.swapItemsAt(0, count - 1);
-            }
-            index = index < 0 ? count - 1 : 0;
-        }
-        // 建立队列后从音乐库移除的歌曲不再播放。
-        if (library_view_->contains_path(library_queue_.at(index)))
-        {
-            play_library_entry(index);
-            return true;
-        }
-    }
-    return false;
+    queue_.select_library(file_path);
+    play_current();
 }
 
 void playlist_window::add_files_to_playlist(qint64 playlist_id, const QStringList& files)
@@ -2257,160 +2031,65 @@ void playlist_window::on_tree_item_double_clicked(playlist_row* item, int column
 
 void playlist_window::play_tree_item(playlist_row* item)
 {
-    if (current_mode_ == playback_mode::Shuffle)
-    {
-        generate_shuffled_list(item->parent(), item->parent()->indexOfChild(item));
-        current_shuffle_index_ = 0;
-    }
-    play_song_item(item, true);
+    clear_playing_indicator();
+    queue_.select_playlist(song_position(item), item->data(0, Qt::UserRole).toString());
+    play_current();
 }
 
 void playlist_window::select_playing_item()
 {
-    if (currently_playing_item_ == nullptr)
-    {
-        return;
-    }
+    auto* item = playing_item();
+    if (!item) return;
     song_tree_widget_->clearSelection();
-    song_tree_widget_->setCurrentItem(currently_playing_item_);
-    currently_playing_item_->setSelected(true);
+    song_tree_widget_->setCurrentItem(item);
+    item->setSelected(true);
 }
 
 void playlist_window::on_next_requested()
 {
-    if (step_song(1)) select_playing_item();
+    if (step_song(playback_queue::request::next)) select_playing_item();
 }
 
 void playlist_window::on_previous_requested()
 {
-    if (step_song(-1)) select_playing_item();
+    if (step_song(playback_queue::request::previous)) select_playing_item();
 }
 
-bool playlist_window::step_song(int step)
+bool playlist_window::step_song(playback_queue::request reason)
 {
-    LOG_INFO("请求{} mode {}", step > 0 ? "下一首" : "上一首", playback_mode_name(current_mode_));
-    if (!library_queue_.isEmpty())
+    const bool previous = reason == playback_queue::request::previous;
+    LOG_INFO("请求{} mode {}", previous ? "上一首" : "下一首", playback_mode_name(queue_.mode()));
+
+    auto* old = playing_item();
+    switch (queue_.advance(reason))
     {
-        return step_library_queue(step);
-    }
-    if (currently_playing_item_ == nullptr)
-    {
-        if (detached_index_ < 0)
-        {
+        case playback_queue::action::first:
             return play_first_song_in_list();
-        }
-        playlist_row* neighbor = detached_neighbor(step);
-        if (neighbor == nullptr) return false;
-        play_tree_item(neighbor);
-        return true;
+        case playback_queue::action::play:
+            if (old) old->set_playing(false);
+            play_current();
+            return true;
+        case playback_queue::action::repeat:
+            controller_->play_file(queue_.path());
+            return true;
+        case playback_queue::action::stop:
+            on_stop_requested();
+            return false;
+        case playback_queue::action::unchanged:
+            return false;
     }
-
-    playlist_row* playlist_item = currently_playing_item_->parent();
-    if (current_mode_ == playback_mode::Shuffle)
-    {
-        if (!step_shuffle(playlist_item, step)) return false;
-        play_song_item(playlist_item->child(shuffled_indices_.at(current_shuffle_index_)), true);
-        return true;
-    }
-
-    auto* neighbor = adjacent_item(step);
-    if (!neighbor) return false;
-    play_tree_item(neighbor);
-    return true;
-}
-
-playlist_row* playlist_window::adjacent_item(int step) const
-{
-    auto* list = currently_playing_item_->parent();
-    const int index = list->indexOfChild(currently_playing_item_) + step;
-    if (index >= 0 && index < list->childCount()) return list->child(index);
-    if (current_mode_ != playback_mode::ListLoop) return nullptr;
-    return list->child(step > 0 ? 0 : list->childCount() - 1);
-}
-
-QString playlist_window::next_track_path() const
-{
-    if (current_mode_ == playback_mode::SingleLoop) return current_playing_file_path_;
-    if (!library_queue_.isEmpty())
-    {
-        const int next = library_queue_index_ + 1;
-        if (next == library_queue_.size() && current_mode_ == playback_mode::ListLoop) return library_queue_.first();
-        return library_queue_.value(next);
-    }
-
-    playlist_row* next = nullptr;
-    if (!currently_playing_item_)
-    {
-        if (detached_index_ >= 0) next = detached_neighbor(1);
-    }
-    else if (current_mode_ == playback_mode::Shuffle)
-    {
-        if (current_shuffle_index_ >= 0 && current_shuffle_index_ + 1 < shuffled_indices_.size())
-            next = currently_playing_item_->parent()->child(shuffled_indices_.at(current_shuffle_index_ + 1));
-    }
-    else
-    {
-        next = adjacent_item(1);
-    }
-    return next ? next->data(0, Qt::UserRole).toString() : QString();
-}
-
-bool playlist_window::step_shuffle(playlist_row* playlist_item, int step)
-{
-    const int playing_index = playlist_item->indexOfChild(currently_playing_item_);
-    if (shuffled_indices_.isEmpty() || current_shuffle_index_ < 0)
-    {
-        // 还没有播放顺序，也就没有上一首。
-        if (step < 0) return false;
-        generate_shuffled_list(playlist_item, playing_index);
-        current_shuffle_index_ = 0;
-    }
-    current_shuffle_index_ += step;
-    if (current_shuffle_index_ < 0)
-    {
-        current_shuffle_index_ = static_cast<int>(shuffled_indices_.size()) - 1;
-    }
-    else if (current_shuffle_index_ >= shuffled_indices_.size())
-    {
-        generate_shuffled_list(playlist_item);
-        current_shuffle_index_ = 0;
-        // 新一轮不以刚播完的歌曲开头。
-        if (shuffled_indices_.size() > 1 && shuffled_indices_.first() == playing_index)
-        {
-            const auto swap_index = 1 + QRandomGenerator::global()->bounded(static_cast<int>(shuffled_indices_.size()) - 1);
-            shuffled_indices_.swapItemsAt(0, swap_index);
-        }
-    }
-    return true;
+    return false;
 }
 
 void playlist_window::handle_playback_finished()
 {
-    LOG_INFO("自然播完 mode {}", playback_mode_name(current_mode_));
-    switch (current_mode_)
-    {
-        case playback_mode::ListLoop:
-        case playback_mode::Shuffle:
-        case playback_mode::Sequential:
-            if (!step_song(1)) on_stop_requested();
-            break;
-
-        case playback_mode::SingleLoop:
-            if (!current_playing_file_path_.isEmpty())
-            {
-                controller_->play_file(current_playing_file_path_);
-            }
-            break;
-    }
+    LOG_INFO("自然播完 mode {}", playback_mode_name(queue_.mode()));
+    step_song(playback_queue::request::finished);
 }
 
 void playlist_window::clear_playing_indicator()
 {
-    if (currently_playing_item_ != nullptr)
-    {
-        currently_playing_item_->set_playing(false);
-        currently_playing_item_ = nullptr;
-    }
+    if (auto* item = playing_item()) item->set_playing(false);
 }
 
 bool playlist_window::play_first_song_in_list()

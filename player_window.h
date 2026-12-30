@@ -8,6 +8,7 @@
 #include <QPixmap>
 #include <QList>
 #include "audio_packet.h"
+#include "playback_queue.h"
 
 class QSlider;
 class QLabel;
@@ -20,14 +21,6 @@ class volume_meter;
 class scrolling_text_label;
 class playback_controller;
 class playlist_window;
-
-enum class playback_mode : uint8_t
-{
-    ListLoop,
-    SingleLoop,
-    Shuffle,
-    Sequential
-};
 
 class player_window : public QWidget
 {

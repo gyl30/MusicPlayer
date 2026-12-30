@@ -13,6 +13,7 @@
 #include "app_theme.h"
 #include "playlist_data.h"
 #include "player_window.h"
+#include "playback_queue.h"
 
 class playlist_view;
 class playlist_row;
@@ -108,22 +109,13 @@ class playlist_window : public QMainWindow
     void show_load_error();
     void restore_playback_state();
     void save_playback_state();
-    void generate_shuffled_list(playlist_row* playlist_item, int start_song_index = -1);
     playlist_row* find_song_item_by_path(const QString& file_path) const;
-    void mark_restored_song_item(playlist_row* item);
-    void play_song_item(playlist_row* item, bool increment_play_count, qint64 restore_position_ms = -1);
+    playlist_row* playing_item() const;
+    void play_current(qint64 position_ms = 0);
     void play_tree_item(playlist_row* item);
-    // 只在用户主动播放时调用，自动切歌不改变用户的选择。
     void select_playing_item();
     bool play_first_song_in_list();
-    void attach_playing_item(playlist_row* item);
-    playlist_row* detached_neighbor(int step) const;
-    // step 为 1 播放下一首，为 -1 播放上一首；没有可播放的歌曲时返回 false。
-    bool step_song(int step);
-    playlist_row* adjacent_item(int step) const;
-    QString next_track_path() const;
-    // 在随机播放顺序中前进或后退，还没有播放顺序时无法后退，返回 false。
-    bool step_shuffle(playlist_row* playlist_item, int step);
+    bool step_song(playback_queue::request reason);
     enum class song_transfer
     {
         copy,
@@ -148,10 +140,6 @@ class playlist_window : public QMainWindow
     // 让用户选择文件夹并返回其中（含子文件夹）的音频文件；取消或没有音频文件时为空。
     QStringList choose_folder_audio_files();
     void play_library_song(const QString& file_path);
-    // 按音乐库显示顺序（随机模式下打乱，以 file_path 开头）建立播放队列。
-    void build_library_queue(const QString& file_path);
-    void play_library_entry(int index, qint64 restore_position_ms = 0);
-    bool step_library_queue(int step);
     void open_search();
     void close_search();
     void update_empty_hint();
@@ -195,19 +183,8 @@ class playlist_window : public QMainWindow
     // 启动时读取数据失败的说明，正常时为空。
     QString load_error_;
 
-    playlist_row* currently_playing_item_ = nullptr;
     playlist_row* context_menu_item_ = nullptr;
-    playlist_row* clicked_song_item_ = nullptr;
-    playlist_row* restored_song_item_ = nullptr;
-    QString current_playing_file_path_;
-    qint64 current_playing_playlist_id_ = -1;
-    // 正在播放的歌曲被移出歌单后，以它原来的位置决定上一首/下一首。
-    int detached_index_ = -1;
-    // 播放未加入歌单的歌曲时的播放队列；从歌单播放时为空。
-    QStringList library_queue_;
-    int library_queue_index_ = -1;
-    // 队列中的当前歌曲只是上次退出时恢复的，还没有开始播放。
-    bool restored_library_song_ = false;
+    playback_queue queue_;
     qint64 current_progress_ms_ = 0;
     qint64 current_duration_ms_ = 0;
     bool preload_requested_ = false;
@@ -215,10 +192,6 @@ class playlist_window : public QMainWindow
     qint64 last_saved_progress_ms_ = 0;
 
     QThreadPool playback_saves_;
-    playback_mode current_mode_ = playback_mode::ListLoop;
-    QList<int> shuffled_indices_;
-    int current_shuffle_index_ = -1;
-
     // 播放失败后稍等再跳到下一首，期间开始播放或停止则取消。
     QTimer* skip_timer_ = nullptr;
     int consecutive_failures_ = 0;

@@ -51,6 +51,7 @@
 #include "database_manager.h"
 #include "analysis/library_analysis.h"
 #include "playlist_window.h"
+#include "playback_queue.h"
 #include "song_scanner.h"
 #include "scoped_exit.h"
 #include "log.h"
@@ -6836,6 +6837,42 @@ private slots:
             QCOMPARE(tree->currentItem(), chosen);
         }
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
+    }
+
+    void queue_transitions()
+    {
+        using request = playback_queue::request;
+        using action = playback_queue::action;
+        QStringList songs{"a", "b", "c", "d"};
+        playback_queue queue({[&](qint64 id, int row) { return id == 7 ? songs.at(row) : QString{}; },
+                              [&] { return songs; },
+                              [&](const QString& path) { return songs.contains(path); }});
+        queue.set_mode(playback_mode::Shuffle);
+        queue.select_playlist({7, 1, 4}, "b", playback_queue::start::restore);
+        QCOMPARE(queue.advance(request::previous), action::unchanged);
+        QVERIFY(queue.resume());
+        QCOMPARE(queue.advance(request::next), action::play);
+        const auto second = queue.path();
+        const auto third = queue.next_path();
+        QVERIFY(songs.contains(third));
+        QVERIFY(third != second && third != "b");
+        QCOMPARE(queue.advance(request::finished), action::play);
+        QCOMPARE(queue.path(), third);
+        QCOMPARE(queue.advance(request::previous), action::play);
+        QCOMPARE(queue.path(), second);
+
+        queue.set_mode(playback_mode::Sequential);
+        queue.select_library("b");
+        QVERIFY(queue.remove_library_path("a"));
+        QCOMPARE(queue.next_path(), "c");
+        QVERIFY(queue.rename_paths({{"b", "renamed"}}));
+        QCOMPARE(queue.path(), "renamed");
+        songs.removeOne("c");
+        QCOMPARE(queue.advance(request::next), action::play);
+        QCOMPARE(queue.path(), "d");
+        QVERIFY(queue.next_path().isEmpty());
+        QCOMPARE(queue.advance(request::next), action::unchanged);
+        QCOMPARE(queue.advance(request::finished), action::stop);
     }
 
     void mode_boundaries()
