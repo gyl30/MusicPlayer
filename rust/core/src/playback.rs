@@ -72,15 +72,18 @@ impl DeviceErrors {
     }
 }
 
-fn short_period(config: &cpal::SupportedStreamConfig) -> Option<cpal::FrameCount> {
-    const FRAMES: cpal::FrameCount = 768;
-    match *config.buffer_size() {
-        cpal::SupportedBufferSize::Range { min, max }
-            if config.sample_rate() <= cpal::SAMPLE_RATE_48K && (min..=max).contains(&FRAMES) =>
-        {
-            Some(FRAMES)
-        }
-        _ => None,
+fn short_periods(config: &cpal::SupportedStreamConfig) -> &'static [cpal::FrameCount] {
+    let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size() else {
+        return &[];
+    };
+    let rate = config.sample_rate();
+    if rate > cpal::SAMPLE_RATE_48K || !(min..=max).contains(&768) {
+        return &[];
+    }
+    if cfg!(target_os = "linux") && rate == cpal::SAMPLE_RATE_48K && min <= 576 {
+        &[576, 768]
+    } else {
+        &[768]
     }
 }
 
@@ -104,11 +107,10 @@ impl Device {
                 .with_buffer_size(cpal::BufferSize::Fixed(frames))
                 .with_error_callback(report.clone())
         };
-        let fallback = || builder(1024).open_sink_or_fallback();
-        let mut stream = match short_period(&config) {
-            Some(frames) => builder(frames).open_stream().or_else(|_| fallback())?,
-            None => fallback()?,
-        };
+        let mut stream = short_periods(&config)
+            .iter()
+            .find_map(|&frames| builder(frames).open_stream().ok())
+            .map_or_else(|| builder(1024).open_sink_or_fallback(), Ok)?;
         stream.log_on_drop(false);
         Ok(Self { stream, errors })
     }
@@ -291,35 +293,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_period_requires_a_supported_size_and_standard_output_rate() {
+    fn short_periods_preserve_device_fallbacks() {
         use cpal::SupportedBufferSize::{Range, Unknown};
-        let period = |rate, sizes| {
-            short_period(&cpal::SupportedStreamConfig::new(
+        let periods = |rate, sizes| {
+            short_periods(&cpal::SupportedStreamConfig::new(
                 2,
                 rate,
                 sizes,
                 cpal::SampleFormat::F32,
             ))
         };
-        let supported = Range {
-            min: 256,
+        let supported = Range { min: 576, max: 768 };
+        #[cfg(target_os = "linux")]
+        assert_eq!(periods(48000, supported), &[576, 768]);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(periods(48000, supported), &[768]);
+        assert_eq!(periods(44100, supported), &[768]);
+        assert_eq!(periods(48000, Range { min: 577, max: 768 }), &[768]);
+        assert!(periods(48000, Range { min: 576, max: 767 }).is_empty());
+        let large = Range {
+            min: 769,
             max: 2048,
         };
-        assert_eq!(period(44100, supported), Some(768));
-        assert_eq!(period(48000, supported), Some(768));
-        assert_eq!(period(96000, supported), None);
-        assert_eq!(
-            period(
-                48000,
-                Range {
-                    min: 1024,
-                    max: 2048
-                }
-            ),
-            None
-        );
-        assert_eq!(period(48000, Range { min: 256, max: 512 }), None);
-        assert_eq!(period(48000, Unknown), None);
+        assert!(periods(48000, large).is_empty());
+        assert!(periods(96000, supported).is_empty());
+        assert!(periods(48000, Unknown).is_empty());
     }
 
     #[test]
