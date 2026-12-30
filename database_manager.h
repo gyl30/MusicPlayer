@@ -14,6 +14,8 @@
 #include "analysis/measurement.h"
 
 struct folder_changes;
+struct maintenance_song;
+enum class maintenance_action;
 class database_manager : public QObject
 {
     Q_OBJECT
@@ -53,6 +55,8 @@ class database_manager : public QObject
 
     void request_scan();
     // 标记为未扫描，下次入队时重新读取时长和标签。
+    using maintenance_callback = std::function<void(bool, const QList<maintenance_song>&)>;
+    void maintain(maintenance_action action, const QList<maintenance_song>& songs, const QStringList& paths, maintenance_callback done);
     bool reset_scan_results(const QStringList& file_paths);
     void save_scan_results(const QStringList& paths, const QMap<QString, scanned_song>& results);
 

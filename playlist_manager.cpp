@@ -14,6 +14,7 @@
 #include "database_manager.h"
 #include "song_scanner.h"
 #include "folder_sync.h"
+#include "library_maintenance.h"
 #include "song_text.h"
 
 playlist_manager::playlist_manager(QObject* parent)
@@ -75,6 +76,18 @@ playlist_manager::playlist_manager(QObject* parent)
             if (!changes.unavailable.isEmpty()) message += QString("，另有 %1 首暂不可用").arg(changes.unavailable.size());
             emit refresh_finished(message);
         }
+    });
+    maintenance_ = new library_maintenance(db_manager_, this);
+    connect(maintenance_, &library_maintenance::removing, this, &playlist_manager::songs_about_to_be_removed);
+    connect(maintenance_, &library_maintenance::failed, this, [this] { emit refresh_finished("歌曲信息未能更新"); });
+    connect(maintenance_, &library_maintenance::cleaned, this, [this](const QStringList& removed, const QList<qint64>& playlists)
+    {
+        library_changes changes;
+        changes.removed = removed;
+        changes.memberships = !playlists.isEmpty();
+        tracks_->library_updated(changes);
+        for (auto id : playlists) emit songs_changed_in_playlist(id);
+        emit library_changed(changes);
     });
     scanner_ = new song_scanner(this);
     connect(db_manager_, &database_manager::scan_requested, scanner_, &song_scanner::enqueue, Qt::DirectConnection);
@@ -398,26 +411,9 @@ void playlist_manager::songs_added(std::optional<qint64> playlist_id, const QLis
     }
 }
 
-bool playlist_manager::rescan_library()
-{
-    bool readable = false;
-    QStringList paths;
-    for (const auto& entry : get_library_songs(&readable))
-        paths.append(entry.song.file_path);
-    return readable && rescan_songs(paths);
-}
+bool playlist_manager::rescan_library() { return maintenance_->rescan(); }
 
-bool playlist_manager::rescan_songs(QStringList paths)
-{
-    paths.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
-    LOG_INFO("重新读取 {} 首歌曲的信息", paths.count());
-    if (!db_manager_->reset_scan_results(paths))
-    {
-        return false;
-    }
-    db_manager_->request_scan();
-    return true;
-}
+bool playlist_manager::rescan_songs(QStringList paths) { return maintenance_->rescan(std::move(paths)); }
 
 bool playlist_manager::delete_songs_from_library(const QStringList& file_paths)
 {

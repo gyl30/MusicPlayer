@@ -1218,8 +1218,8 @@ private slots:
         QTimer confirm_cleanup;
         accept_question_boxes(confirm_cleanup, &window);
         QVERIFY(QMetaObject::invokeMethod(view, "on_cleanup_invalid_action"));
+        QTRY_COMPARE(row_paths(), QStringList({extra, tone_}));
         confirm_cleanup.stop();
-        QCOMPARE(row_paths(), QStringList({extra, tone_}));
 
         auto* controller = window.findChild<playback_controller*>();
         QSignalSpy started(controller, &playback_controller::playback_started);
@@ -2284,12 +2284,13 @@ private slots:
             });
             respond.start(10);
             QMetaObject::invokeMethod(&view, slot);
+            if (!QTest::qWaitFor([&] { return !action.isEmpty(); }, 3000)) return QString{};
             return action;
         };
         QCOMPARE(answer("on_cleanup_invalid_action", QMessageBox::Cancel), QString("移除"));
         QCOMPARE(manager.get_library_songs().size(), 2);
         QCOMPARE(answer("on_cleanup_invalid_action", QMessageBox::Yes), QString("移除"));
-        QCOMPARE(manager.get_library_songs().size(), 1);
+        QTRY_COMPARE(manager.get_library_songs().size(), 1);
 
         view.selectAll();
         QCOMPARE(answer("on_delete_action", QMessageBox::Cancel), QString("移除"));
@@ -2312,6 +2313,7 @@ private slots:
         QTimer confirm;
         accept_question_boxes(confirm, &window);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_cleanup_invalid_action"));
+        QTRY_COMPARE(manager->get_playlist_by_id(first).songs.size(), 1);
         confirm.stop();
 
         const Playlist kept = manager->get_playlist_by_id(first);

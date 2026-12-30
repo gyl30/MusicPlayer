@@ -14,6 +14,7 @@
 #include <algorithm>
 
 #include "confirm_dialog.h"
+#include "library_maintenance.h"
 #include "music_import.h"
 #include "list_empty_hint.h"
 #include "music_library_view.h"
@@ -443,32 +444,7 @@ void music_library_view::on_delete_action()
 
 void music_library_view::on_cleanup_invalid_action()
 {
-    bool readable = false;
-    const QList<LibrarySong> entries = manager_->get_library_songs(&readable);
-    if (!readable)
-    {
-        QMessageBox::warning(this, "读取失败", "音乐库读取失败，没有进行任何修改，请稍后重试。");
-        return;
-    }
-    QStringList missing;
-    for (const auto& entry : entries)
-    {
-        if (!QFileInfo(entry.song.file_path).isFile()) missing.append(entry.song.file_path);
-    }
-    if (missing.isEmpty())
-    {
-        QMessageBox::information(this, "清理失效歌曲", "音乐库中没有失效的文件。");
-        return;
-    }
-    if (!confirm_action(this, "清理失效歌曲",
-            QString("音乐库中有 %1 个文件已不存在或无法访问，是否从音乐库和所有歌单中移除？").arg(missing.size()), "移除"))
-    {
-        return;
-    }
-    if (!manager_->delete_songs_from_library(missing))
-    {
-        warn_save_failed(this, "音乐库修改未能保存");
-    }
+    manager_->maintenance()->cleanup(this, maintenance_action::clean_library);
 }
 
 void music_library_view::set_review(bool on)

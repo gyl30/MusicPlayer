@@ -159,6 +159,7 @@ set(MUSICPLAYER_SOURCES
     playback_library.cpp
     playlist_manager.cpp
     folder_sync.cpp
+    library_maintenance.cpp
     database_manager.cpp
     database_jobs.cpp
     default_cover.cpp

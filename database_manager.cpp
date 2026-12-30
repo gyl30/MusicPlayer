@@ -13,6 +13,7 @@
 #include "log.h"
 #include "database_manager.h"
 #include "folder_sync.h"
+#include "library_maintenance.h"
 #include "search_blocks.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
@@ -990,6 +991,74 @@ void database_manager::request_scan()
     if (db_.isOpen()) jobs_.enqueue(database_jobs::scan_request{});
 }
 
+static bool apply_maintenance(QSqlDatabase& db, maintenance_action action, QList<maintenance_song>& songs)
+{
+    // 确认框打开到写入队列执行之间，文件或歌单关联可能已经改变。
+    songs.removeIf([action](const auto& song) { return QFileInfo(song.path).isFile() != (action == maintenance_action::rescan); });
+    if (songs.isEmpty()) return true;
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return false;
+    QSqlQuery memberships(db);
+    if (action != maintenance_action::rescan &&
+        !memberships.prepare("SELECT p.playlist_id FROM Songs s LEFT JOIN PlaylistSongs p ON p.song_id=s.song_id "
+                             "WHERE s.song_id=? AND s.file_path=? ORDER BY p.playlist_id")) return false;
+    QSqlQuery edit(db);
+    switch (action)
+    {
+        case maintenance_action::clean_library:
+            if (!edit.prepare("DELETE FROM Songs WHERE song_id=? AND file_path=?")) return false;
+            break;
+        case maintenance_action::clean_playlists:
+            if (!edit.prepare("DELETE FROM PlaylistSongs WHERE song_id=?")) return false;
+            break;
+        case maintenance_action::rescan:
+            if (!edit.prepare("UPDATE Songs SET duration_ms=NULL,title=NULL WHERE song_id=? AND file_path=?")) return false;
+            break;
+    }
+    QList<maintenance_song> changed;
+    for (const auto& song : std::as_const(songs))
+    {
+        if (action != maintenance_action::rescan)
+        {
+            memberships.bindValue(0, song.id);
+            memberships.bindValue(1, song.path);
+            if (!memberships.exec()) return false;
+            QList<qint64> lists;
+            bool found = false;
+            while (memberships.next())
+            {
+                found = true;
+                if (!memberships.isNull(0)) lists.append(memberships.value(0).toLongLong());
+            }
+            if (!read_completed(memberships, "复核失效歌曲")) return false;
+            if (!found || song.playlists != lists) continue;
+        }
+        edit.bindValue(0, song.id);
+        if (action != maintenance_action::clean_playlists) edit.bindValue(1, song.path);
+        if (!edit.exec()) return false;
+        if (edit.numRowsAffected()) changed.append(song);
+    }
+    songs.swap(changed);
+    return transaction.commit();
+}
+
+void database_manager::maintain(maintenance_action action, const QList<maintenance_song>& songs, const QStringList& paths,
+                                maintenance_callback done)
+{
+    if (action == maintenance_action::rescan)
+    {
+        const auto edit = jobs_.edit();
+        jobs_.invalidate_scans(paths);
+        emit scan_invalidated(paths);
+    }
+    jobs_.enqueue([this, action, batch = songs, done = std::move(done)](QSqlDatabase& db) mutable
+    {
+        const bool ok = db.isOpen() && apply_maintenance(db, action, batch);
+        QMetaObject::invokeMethod(this, [ok, batch = std::move(batch), done = std::move(done)] { done(ok, batch); },
+                                  Qt::QueuedConnection);
+    });
+}
+
 bool database_manager::reset_scan_results(const QStringList& file_paths)
 {
     const auto edit = jobs_.edit();
@@ -1097,9 +1166,9 @@ void database_manager::run_job(QSqlDatabase& db, const database_jobs::job& job)
     {
         if (db.isOpen()) count_plays(db, *counts);
     }
-    else if (const auto* add = std::get_if<database_jobs::add_songs>(&job))
+    else if (const auto* write = std::get_if<database_jobs::write_job>(&job))
     {
-        (*add)(db);
+        (*write)(db);
     }
     else if (db.isOpen()) emit scan_requested(pending_scan_paths(db));
 }

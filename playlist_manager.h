@@ -8,6 +8,7 @@
 
 class library_repository;
 class library_analysis;
+class library_maintenance;
 class folder_sync;
 class database_manager;
 class song_scanner;
@@ -61,6 +62,8 @@ class playlist_manager : public QObject
     bool add_songs_to_library(const QStringList& file_paths);
     bool delete_songs_from_library(const QStringList& file_paths);
     // 在后台重新读取音乐库中所有歌曲的时长和标签，找不到的文件保留原有信息。
+    library_maintenance* maintenance() const { return maintenance_; }
+    // 返回是否接受请求。后台失败通过 refresh_finished 通知。
     bool rescan_library();
     bool rescan_songs(QStringList paths);
     void refresh_folders();
@@ -93,6 +96,7 @@ class playlist_manager : public QObject
     std::shared_ptr<track_paths> paths_;
     library_analysis* analysis_;
     database_manager* db_manager_ = nullptr;
+    library_maintenance* maintenance_ = nullptr;
     folder_sync* folders_ = nullptr;
     song_scanner* scanner_ = nullptr;
 };

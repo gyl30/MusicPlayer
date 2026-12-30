@@ -23,8 +23,8 @@ public:
         QMap<QString, scanned_song> results;
     };
     using play_counts = QMap<QString, qint64>;
-    using add_songs = std::function<void(QSqlDatabase&)>;
-    using job = std::variant<scan_request, scan_batch, play_counts, add_songs>;
+    using write_job = std::function<void(QSqlDatabase&)>;
+    using job = std::variant<scan_request, scan_batch, play_counts, write_job>;
     using handler = std::function<void(QSqlDatabase&, const job&)>;
 
     void start(const QString& source, handler run);

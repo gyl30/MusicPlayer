@@ -53,6 +53,7 @@
 #include "analysis/library_analysis.h"
 #include "list_empty_hint.h"
 #include "confirm_dialog.h"
+#include "library_maintenance.h"
 
 class window_resize_handle final : public QWidget
 {
@@ -1707,45 +1708,7 @@ void playlist_window::handle_file_drop(const QList<QUrl>& urls, const QPoint& po
 
 void playlist_window::on_cleanup_invalid_action()
 {
-    QMap<qint64, Playlist> changes;
-    int removed = 0;
-    bool readable = false;
-    const QList<Playlist> summaries = playlist_manager_->get_all_playlists(&readable);
-    for (const auto& summary : summaries)
-    {
-        Playlist playlist = playlist_manager_->get_playlist_by_id(summary.id);
-        readable = readable && playlist.id != -1;
-        const auto last = std::remove_if(playlist.songs.begin(), playlist.songs.end(),
-                                         [](const Song& song) { return !QFileInfo(song.file_path).isFile(); });
-        const auto count = static_cast<int>(std::distance(last, playlist.songs.end()));
-        if (count > 0)
-        {
-            playlist.songs.erase(last, playlist.songs.end());
-            changes.insert(playlist.id, playlist);
-            removed += count;
-        }
-    }
-
-    if (!readable)
-    {
-        warn_read_failed(this);
-        return;
-    }
-    if (removed == 0)
-    {
-        QMessageBox::information(this, "没有失效文件", "当前歌单没有需要清理的失效音乐文件。");
-        return;
-    }
-
-    const QString message = QString("将从所有歌单移除 %1 条失效记录。\n此操作只修改程序中的歌单，不会删除磁盘上的文件。是否继续？").arg(removed);
-    if (!confirm_action(this, "清理失效歌曲", message, "移除"))
-    {
-        return;
-    }
-    if (!playlist_manager_->save_playlists(changes))
-    {
-        QMessageBox::warning(this, "清理失败", "歌单更改未能保存，请检查数据库权限后重试。");
-    }
+    playlist_manager_->maintenance()->cleanup(this, maintenance_action::clean_playlists);
 }
 
 void playlist_window::on_sort_playlist_action()

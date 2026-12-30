@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include "database_manager.h"
 #include "playlist_manager.h"
+#include "library_maintenance.h"
 
 class database_jobs_tests : public QObject
 {
@@ -79,6 +80,60 @@ private slots:
         QCOMPARE(query.value(1).toInt(), 256);
         QVERIFY(query.value(2).isNull());
         QVERIFY(!query.next());
+    }
+
+    void cleanup_snapshot()
+    {
+        database_manager db;
+        QVERIFY(db.initialize());
+        const auto list = db.create_playlist("测试").id;
+        const auto restored = temp_.filePath("restored.wav");
+        const QStringList paths{restored, "changed", "readded", "missing"};
+        QList<track_id> ids;
+        QVERIFY(db.add_songs_to_library(paths, &ids));
+        QCOMPARE(ids.size(), paths.size());
+        QList<maintenance_song> snapshot;
+        for (int i = 0; i < paths.size(); ++i) snapshot.append({ids[i], paths[i], {}});
+
+        // 模拟确认期间恢复文件、新增引用以及原路径重新导入。
+        QVERIFY(QFile(restored).open(QIODevice::WriteOnly));
+        QVERIFY(db.add_songs_to_playlist(list, {"changed"}));
+        QList<qint64> affected;
+        QVERIFY(db.delete_songs({"readded"}, affected));
+        QVERIFY(db.add_songs_to_library({"readded"}));
+        int replies = 0;
+        db.maintain(maintenance_action::clean_library, snapshot, paths, [&](bool ok, const auto& changed)
+        {
+            ++replies;
+            QVERIFY(ok);
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(changed.first().path, QString("missing"));
+        });
+        QCOMPARE(replies, 0);
+        QTRY_COMPARE(replies, 1);
+        QCOMPARE(db.get_library_songs().size(), 3);
+        QCOMPARE(db.get_playlist_with_songs(list).songs.size(), 1);
+    }
+
+    void cleanup_rollback()
+    {
+        database_manager db;
+        QVERIFY(db.initialize());
+        const QStringList paths{"first", "second"};
+        QList<track_id> ids;
+        QVERIFY(db.add_songs_to_library(paths, &ids));
+        QCOMPARE(ids.size(), 2);
+        QVERIFY(QSqlQuery().exec("CREATE TRIGGER reject_cleanup BEFORE DELETE ON Songs WHEN OLD.file_path='second' "
+                                 "BEGIN SELECT RAISE(ABORT,'reject'); END"));
+        const QList<maintenance_song> snapshot{{ids[0], "first", {}}, {ids[1], "second", {}}};
+        bool finished = false;
+        db.maintain(maintenance_action::clean_library, snapshot, paths, [&](bool ok, const auto&)
+        {
+            finished = true;
+            QVERIFY(!ok);
+        });
+        QTRY_VERIFY(finished);
+        QCOMPARE(db.get_library_songs().size(), 2);
     }
 
     void async_import()
