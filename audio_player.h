@@ -19,7 +19,7 @@ class audio_player : public QObject
    public:
     explicit audio_player(QObject* parent = nullptr);
     ~audio_player() override;
-    void set_background(bool value) { background_ = value; }
+    void set_background(bool value);
     bool driver_changed() const { return driver_ != qgetenv("SDL_AUDIODRIVER"); }
     void start_prepared(qint64 session_id, const QAudioFormat& format, const std::shared_ptr<audio_packet>& first);
 

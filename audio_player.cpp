@@ -6,6 +6,7 @@
 
 constexpr int kProgressUpdateIntervalMs = 50;
 constexpr int kBackgroundProgressMs = 300;
+constexpr int kBackgroundPollMs = 160;
 constexpr int kReleaseAfterPauseMs = 3000;
 constexpr int kDrainCheckIntervalMs = 3;
 constexpr int kFastDrainWindowMs = 2 * kProgressUpdateIntervalMs;
@@ -454,6 +455,13 @@ void audio_player::schedule_drain_check()
     if (interval != progress_timer_->interval()) progress_timer_->setInterval(interval);
 }
 
+void audio_player::set_background(bool value)
+{
+    background_ = value;
+    if (!value && progress_timer_->interval() > kProgressUpdateIntervalMs)
+        progress_timer_->setInterval(kProgressUpdateIntervalMs);
+}
+
 void audio_player::update_progress_ui()
 {
     if (!is_playing() || device_id_ == 0)
@@ -510,6 +518,16 @@ void audio_player::update_progress_ui()
               processed_ms,
               buffer_latency_ms,
               current_playback_ms);
+
+    if (background_ && progress_timer_->interval() >= kProgressUpdateIntervalMs)
+    {
+        const auto buffered = approx_buffered_bytes_.load(std::memory_order_relaxed);
+        const auto margin = bytes_per_second * kBackgroundPollMs / 1000;
+        const bool steady = current_playback_ms >= 3 * kProgressUpdateIntervalMs &&
+                            buffered >= buffer_low_water_mark_ + margin;
+        const int interval = steady ? kBackgroundPollMs : kProgressUpdateIntervalMs;
+        if (interval != progress_timer_->interval()) progress_timer_->setInterval(interval);
+    }
 
     // 保留起播后的连续通知，下一首预加载依赖这些进度。
     if (background_ && last_notified_ms_ >= 3 * kProgressUpdateIntervalMs &&
