@@ -1000,6 +1000,19 @@ private slots:
         QCOMPARE(library_changed.count(), 2);
     }
 
+    static QModelIndexList library_rows(const music_library_view* view)
+    {
+        auto* model = view->model();
+        QModelIndexList rows;
+        for (int i = 0; i < model->rowCount(); ++i)
+        {
+            const auto item = model->index(i, 0);
+            if (!model->hasChildren(item)) rows.append(item);
+            for (int j = 0; j < model->rowCount(item); ++j) rows.append(model->index(j, 0, item));
+        }
+        return rows;
+    }
+
     void library_page()
     {
         playlist_window window;
@@ -1026,9 +1039,9 @@ private slots:
         const auto row_paths = [&]
         {
             QStringList paths;
-            for (int i = 0; i < view->topLevelItemCount(); ++i)
+            for (int i = 0; i < view->model()->rowCount(); ++i)
             {
-                if (!view->topLevelItem(i)->isHidden()) paths.append(view->topLevelItem(i)->data(0, Qt::UserRole).toString());
+                paths.append(view->model()->index(i, 0).data(Qt::UserRole).toString());
             }
             return paths;
         };
@@ -1036,21 +1049,23 @@ private slots:
         const auto select = [&](const QString& path)
         {
             view->clearSelection();
-            for (int i = 0; i < view->topLevelItemCount(); ++i)
+            for (int i = 0; i < view->model()->rowCount(); ++i)
             {
-                auto* item = view->topLevelItem(i);
-                if (item->data(0, Qt::UserRole).toString() == path)
+                const auto item = view->model()->index(i, 0);
+                if (item.data(Qt::UserRole).toString() == path)
                 {
-                    item->setSelected(true);
-                    view->setCurrentItem(item, 0, QItemSelectionModel::Select);
+                    view->setCurrentIndex(item);
                 }
             }
         };
 
         select(extra);
+        const QPersistentModelIndex selected(view->currentIndex());
         QVERIFY(QMetaObject::invokeMethod(view, "add_selected_to_playlist", Q_ARG(qint64, target)));
         QCOMPARE(manager->get_playlist_by_id(target).songs.size(), 1);
         QCOMPARE(manager->get_playlist_by_id(target).songs.first().file_path, extra);
+        QVERIFY(selected.isValid());
+        QVERIFY(selected.data(Qt::ToolTipRole).toString().contains(manager->get_playlist_by_id(target).name));
 
         QTest::keyClick(&window, Qt::Key_F, Qt::ControlModifier);
         QTest::keyClicks(window.findChild<QLineEdit*>("songSearchEdit"), "extra");
@@ -1059,6 +1074,17 @@ private slots:
         QCOMPARE(row_paths().size(), 3);
 
         // 从音乐库移除会同时移出所有歌单。
+        select(missing);
+        view->set_filter("extra");
+        QVERIFY(view->selectionModel()->selectedRows().isEmpty());
+        view->set_filter({});
+        QCOMPARE(view->currentIndex().data(Qt::UserRole).toString(), missing);
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 1);
+        view->set_filter("extra");
+        select(extra);
+        view->set_filter({});
+        QCOMPARE(view->selectionModel()->selectedRows().size(), 1);
+        QCOMPARE(view->selectionModel()->selectedRows().first().data(Qt::UserRole).toString(), extra);
         select(missing);
         view->setFocus();
         QTimer confirm;
@@ -1080,10 +1106,10 @@ private slots:
 
         auto* controller = window.findChild<playback_controller*>();
         QSignalSpy started(controller, &playback_controller::playback_started);
-        for (int i = 0; i < view->topLevelItemCount(); ++i)
+        for (int i = 0; i < view->model()->rowCount(); ++i)
         {
-            auto* item = view->topLevelItem(i);
-            if (item->data(0, Qt::UserRole).toString() == tone_) emit view->itemDoubleClicked(item, 0);
+            const auto item = view->model()->index(i, 0);
+            if (item.data(Qt::UserRole).toString() == tone_) emit view->doubleClicked(item);
         }
         QCOMPARE(started.count(), 1);
         QCOMPARE(started.last().first().toString(), tone_);
@@ -1117,12 +1143,13 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(scanned(), 3000);
         window.findChild<QPushButton*>("libraryTabButton")->click();
         auto* view = window.findChild<music_library_view*>("musicLibraryView");
+        QAbstractItemModelTester check(view->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
         const auto top_texts = [&]
         {
             QStringList texts;
-            for (int i = 0; i < view->topLevelItemCount(); ++i)
+            for (int i = 0; i < view->model()->rowCount(); ++i)
             {
-                if (!view->topLevelItem(i)->isHidden()) texts.append(view->topLevelItem(i)->text(0));
+                texts.append(view->model()->index(i, 0).data().toString());
             }
             return texts;
         };
@@ -1139,19 +1166,19 @@ private slots:
 
         view->set_grouping(music_library_view::grouping::artist);
         QCOMPARE(top_texts(), QStringList({"Beta [1]", "歌手甲 [2]", "未知歌手 [1]"}));
-        QVERIFY(!(view->topLevelItem(0)->flags() & Qt::ItemIsSelectable));
+        QVERIFY(!(view->model()->index(0, 0).flags() & Qt::ItemIsSelectable));
         view->set_filter("专辑二");
         QCOMPARE(top_texts(), QStringList({"歌手甲 [2]"}));
         view->focus_first_match();
-        QCOMPARE(view->currentItem()->data(0, Qt::UserRole).toString(), a2);
+        QCOMPARE(view->currentIndex().data(Qt::UserRole).toString(), a2);
         view->set_filter({});
 
         // 折叠的分组在刷新后保持折叠，里面的歌曲不参与全选后的批量操作。
-        QTreeWidgetItem* group = view->topLevelItem(1);
-        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->visualItemRect(group).center());
-        QVERIFY(!group->isExpanded());
+        const auto group = view->model()->index(1, 0);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->visualRect(group).center());
+        QVERIFY(!view->isExpanded(group));
         QVERIFY(manager->create_new_playlist("刷新"));
-        QVERIFY(!view->topLevelItem(1)->isExpanded());
+        QVERIFY(!view->isExpanded(view->model()->index(1, 0)));
         view->selectAll();
         const qint64 target = manager->get_all_playlists().last().id;
         view->add_selected_to_playlist(target);
@@ -1165,7 +1192,7 @@ private slots:
         music_library_view restored(manager);
         QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("library/grouping").toString(), QString("album"));
         restored.show();
-        QCOMPARE(restored.topLevelItem(0)->text(0), QString("专辑一 [2]"));
+        QCOMPARE(restored.model()->index(0, 0).data().toString(), QString("专辑一 [2]"));
         view->set_grouping(music_library_view::grouping::none);
     }
 
@@ -1185,20 +1212,20 @@ private slots:
         music_library_view view(&manager);
         view.show();
         QTRY_COMPARE_WITH_TIMEOUT(view.song_paths(), expected, 3000);
-        QCOMPARE(view.topLevelItem(0)->text(0), QString("Song 1"));
-        QCOMPARE(view.topLevelItem(0)->data(0, kArtistRole).toString(), QString("Same"));
-        QCOMPARE(view.topLevelItem(4)->text(0), QString("Song 3"));
-        QCOMPARE(view.topLevelItem(4)->data(0, kArtistRole).toString(), QString());
-        for (const QString& part : {paths[4], QString("Song 1"), QString("Same")}) QVERIFY(view.topLevelItem(0)->toolTip(0).contains(part));
+        QCOMPARE(view.model()->index(0, 0).data().toString(), QString("Song 1"));
+        QCOMPARE(view.model()->index(0, 0).data(kArtistRole).toString(), QString("Same"));
+        QCOMPARE(view.model()->index(4, 0).data().toString(), QString("Song 3"));
+        QCOMPARE(view.model()->index(4, 0).data(kArtistRole).toString(), QString());
+        for (const QString& part : {paths[4], QString("Song 1"), QString("Same")}) QVERIFY(view.model()->index(0, 0).data(Qt::ToolTipRole).toString().contains(part));
 
         // 按歌手或专辑分组时，仍能按歌手搜到。
         view.set_grouping(music_library_view::grouping::artist);
         view.set_filter("same");
         view.focus_first_match();
-        QCOMPARE(view.currentItem()->text(0), QString("Song 1"));
+        QCOMPARE(view.currentIndex().data().toString(), QString("Song 1"));
         view.set_grouping(music_library_view::grouping::album);
         view.focus_first_match();
-        QCOMPARE(view.currentItem()->data(0, kArtistRole).toString(), QString("Same"));
+        QCOMPARE(view.currentIndex().data(kArtistRole).toString(), QString("Same"));
         view.set_grouping(music_library_view::grouping::none);
     }
 
@@ -1579,7 +1606,7 @@ private slots:
         const auto selected = [view]
         {
             QStringList result;
-            for (const QTreeWidgetItem* item : view->selectedItems()) result.append(item->data(0, Qt::UserRole).toString());
+            for (const auto& item : view->selectionModel()->selectedRows()) result.append(item.data(Qt::UserRole).toString());
             result.sort();
             return result;
         };
@@ -1588,9 +1615,10 @@ private slots:
         {
             view->set_grouping(mode);
             view->clearSelection();
-            for (QTreeWidgetItemIterator it(view, QTreeWidgetItemIterator::NoChildren); *it != nullptr; ++it)
+            for (const auto& item : library_rows(view))
             {
-                (*it)->setSelected(chosen.contains((*it)->data(0, Qt::UserRole).toString()));
+                if (chosen.contains(item.data(Qt::UserRole).toString()))
+                    view->selectionModel()->select(item, QItemSelectionModel::Rows | QItemSelectionModel::Select);
             }
             QCOMPARE(selected(), chosen);
             emit manager->library_changed();
@@ -1618,16 +1646,19 @@ private slots:
         // 从未显示过也能取得最新数据，过滤不影响结果。
         QCOMPARE(view.song_paths(), QStringList({a1, a2, a3}));
         view.set_filter("paths-3");
+        QVERIFY(view.contains_path(a1));
+        QVERIFY(!view.contains_path(temp_.filePath("absent.mp3")));
         QCOMPARE(view.song_paths(), QStringList({a1, a2, a3}));
 
         // 分组后按分组顺序排列，折叠的分组仍计入。
         view.set_grouping(music_library_view::grouping::artist);
         QTRY_COMPARE_WITH_TIMEOUT(view.song_paths(), QStringList({a2, a1, a3}), 3000);
-        view.topLevelItem(1)->setExpanded(false);
+        view.collapse(view.model()->index(1, 0));
         QCOMPARE(view.song_paths(), QStringList({a2, a1, a3}));
 
         QVERIFY(manager.delete_songs_from_library({a1}));
         QVERIFY(!view.isVisible());
+        QVERIFY(!view.contains_path(a1));
         QCOMPARE(view.song_paths(), QStringList({a2, a3}));
         view.set_grouping(music_library_view::grouping::none);
     }
@@ -1643,7 +1674,7 @@ private slots:
         view.resize(520, 400);
         view.show();
         QVERIFY(manager.add_songs_to_library({path}));
-        QTRY_COMPARE_WITH_TIMEOUT(view.topLevelItem(0)->text(1), QString("10:10:10"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(view.model()->index(0, 1).data().toString(), QString("10:10:10"), 5000);
 
         // 列宽要容纳播放时的粗体文字和绘制时两侧共 16 像素的边距。
         QFont font = view.font();
@@ -1665,29 +1696,27 @@ private slots:
         const auto playing = [&]
         {
             QStringList paths;
-            for (QTreeWidgetItemIterator it(&view); *it != nullptr; ++it)
-            {
-                if ((*it)->data(0, kPlayingRole).toBool()) paths.append((*it)->data(0, Qt::UserRole).toString());
-            }
+            for (const auto& item : library_rows(&view))
+                if (item.data(kPlayingRole).toBool()) paths.append(item.data(Qt::UserRole).toString());
             return paths;
         };
         const auto song_item = [&](const QString& path)
         {
-            QTreeWidgetItemIterator it(&view);
-            while (*it != nullptr && (*it)->data(0, Qt::UserRole).toString() != path) ++it;
-            return *it;
+            for (const auto& item : library_rows(&view))
+                if (item.data(Qt::UserRole).toString() == path) return item;
+            return QModelIndex{};
         };
-        QTRY_VERIFY(song_item(other)->text(1) != "--:--" && song_item(tone_)->text(1) != "--:--");
+        QTRY_VERIFY(song_item(other).siblingAtColumn(1).data().toString() != "--:--" && song_item(tone_).siblingAtColumn(1).data().toString() != "--:--");
         QCoreApplication::processEvents();
 
         // 不重建节点，且时长列一并重绘。
-        QTreeWidgetItem* item = song_item(other);
+        const QPersistentModelIndex item = song_item(other);
         paint_recorder recorder;
         view.viewport()->installEventFilter(&recorder);
         view.set_playing_path(other);
         QCOMPARE(playing(), QStringList({other}));
         QCOMPARE(song_item(other), item);
-        const QPoint duration_cell = view.visualRect(view.model()->index(view.indexOfTopLevelItem(item), 1)).center();
+        const QPoint duration_cell = view.visualRect(song_item(other).siblingAtColumn(1)).center();
         QTRY_VERIFY(recorder.painted.contains(duration_cell));
         view.set_playing_path(tone_);
         QCOMPARE(playing(), QStringList({tone_}));
@@ -1698,7 +1727,7 @@ private slots:
         QCOMPARE(playing(), QStringList({tone_}));
         view.set_playing_path(other);
         QCOMPARE(playing(), QStringList({other}));
-        QVERIFY(song_item(other)->parent() != nullptr);
+        QVERIFY(song_item(other).parent().isValid());
         view.set_playing_path({});
         QCOMPARE(playing(), QStringList());
         view.set_grouping(music_library_view::grouping::none);
@@ -1712,7 +1741,7 @@ private slots:
         music_library_view view(&manager);
         view.resize(460, 400);
         view.show();
-        const auto row_height = [&] { return view.visualItemRect(view.topLevelItem(0)).height(); };
+        const auto row_height = [&] { return view.visualRect(view.model()->index(0, 0)).height(); };
         QCOMPARE(row_height(), 40);
         view.resize(459, 400);
         QCOMPARE(row_height(), 34);
@@ -3811,6 +3840,12 @@ private slots:
         tree.setColumnCount(2);
         auto* group = new QTreeWidgetItem(&tree, {"歌名"});
         auto* item = new QTreeWidgetItem(group);
+        const auto fill = [&](const QString& title, const QString& artist, const QString& album)
+        {
+            item->setText(0, title);
+            item->setData(0, kArtistRole, artist);
+            item->setData(0, kAlbumRole, album);
+        };
         const auto row = [&](song_delegate::rows layout, const QTreeWidgetItem* node, int width)
         {
             tree.resize(width, 300);
@@ -3841,7 +3876,7 @@ private slots:
         // 清空某一项后，画面从哪一列开始不同，即该项的起始位置；没有显示时为 -1。
         const auto left_of = [&](int role, const QString& title, song_delegate::rows layout, int width)
         {
-            set_song_item_text(item, {"/a/x.mp3", "x.mp3", 0, title, "歌手", "专辑"});
+            fill(title, "歌手", "专辑");
             const QImage full = row(layout, item, width);
             item->setData(0, role, QString());
             return first_difference(full, row(layout, item, width));
@@ -3867,7 +3902,7 @@ private slots:
         QCOMPARE(left_of(kArtistRole, "歌名", rows::nested_in_artists, kSongColumnsWidth - 1), -1);
 
         // 分组内的歌曲比分组标题多缩进一段。
-        set_song_item_text(item, {"/a/x.mp3", "x.mp3", 0, "歌名", {}, {}});
+        fill("歌名", {}, {});
         const auto text_left = [&](QTreeWidgetItem* node)
         {
             const QImage full = row(rows::nested_in_playlists, node, 600);
@@ -7290,7 +7325,7 @@ private slots:
         auto* library = window.findChild<music_library_view*>("musicLibraryView");
         library->set_grouping(music_library_view::grouping::artist);
         DEFER(library->set_grouping(music_library_view::grouping::none));
-        QCOMPARE(library->topLevelItem(0)->text(0), QString("50%2 歌手 [1]"));
+        QCOMPARE(library->model()->index(0, 0).data().toString(), QString("50%2 歌手 [1]"));
     }
 
     void missing_file_clears_previous_song()

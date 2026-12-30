@@ -168,6 +168,7 @@ set(MUSICPLAYER_SOURCES
     scrolling_text_label.cpp
     song_delegate.cpp
     song_text.cpp
+    music_library_model.cpp
     music_library_view.cpp
     audio_decoder.cpp
     lyrics_parser.cpp

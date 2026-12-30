@@ -437,6 +437,7 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
     if (ok != nullptr) *ok = false;
     QList<LibrarySong> songs;
     QSqlQuery query;
+    query.setForwardOnly(true);
     if (!query.exec(R"(
         SELECT s.file_path, s.file_name, s.duration_ms, p.name, s.title, s.artist, s.album
         FROM Songs s
@@ -461,11 +462,12 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
             entry.song.title = query.value(4).toString();
             entry.song.artist = query.value(5).toString();
             entry.song.album = query.value(6).toString();
-            songs.append(entry);
+            songs.append(std::move(entry));
         }
-        if (!query.value(3).isNull())
+        const auto playlist = query.value(3);
+        if (!playlist.isNull())
         {
-            songs.last().playlists.append(query.value(3).toString());
+            songs.last().playlists.append(playlist.toString());
         }
     }
     const bool completed = read_completed(query, "读取音乐库");

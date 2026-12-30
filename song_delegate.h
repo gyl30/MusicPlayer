@@ -7,9 +7,6 @@
 #include <QStyledItemDelegate>
 
 class QTreeView;
-class QTreeWidget;
-class QTreeWidgetItem;
-struct Song;
 
 // 标记正在播放的歌曲节点，由 song_delegate 绘制底色并加粗文字。
 constexpr int kPlayingRole = Qt::UserRole + 1;
@@ -58,12 +55,7 @@ constexpr int kNestedSongIndent = 12;
 constexpr int kSongColumnsWidth = 800;
 
 // 按所有歌曲中最长的时长文本设置时长列宽。
-void update_duration_column_width(QTreeWidget* tree);
 int duration_column_width(const QTreeView* tree, const QSet<QString>& labels);
-// 填写歌曲节点首列的歌名、歌手、专辑和搜索文本。
-void set_song_item_text(QTreeWidgetItem* item, const Song& song);
-// 歌曲节点是否匹配搜索关键字，空关键字匹配所有歌曲。
-bool song_item_matches(const QTreeWidgetItem* item, const QString& keyword);
 // 未知时长显示为 --:--。
 QString format_duration_ms(qint64 duration_ms);
 // 播放位置与时长格式相同，开头显示为 0:00。

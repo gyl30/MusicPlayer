@@ -1,14 +1,12 @@
 #include <QApplication>
 #include <QPainter>
 #include <QSet>
-#include <QTreeWidget>
-#include <QTreeWidgetItemIterator>
+#include <QTreeView>
 #include <QWidget>
 #include <utility>
 
 #include "app_theme.h"
 #include "song_delegate.h"
-#include "song_text.h"
 #include "themed_icon.h"
 
 // 歌名与歌手之间的间距。
@@ -187,29 +185,6 @@ int duration_column_width(const QTreeView* tree, const QSet<QString>& durations)
         text_width = qMax(text_width, metrics.horizontalAdvance(text));
     }
     return qMax(text_width + 24, 64);
-}
-
-void update_duration_column_width(QTreeWidget* tree)
-{
-    QSet<QString> durations;
-    for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it)
-    {
-        durations.insert((*it)->text(1));
-    }
-    tree->setColumnWidth(1, duration_column_width(tree, durations));
-}
-
-void set_song_item_text(QTreeWidgetItem* item, const Song& song)
-{
-    item->setText(0, song_display_title(song));
-    item->setData(0, kArtistRole, song_display_artist(song));
-    item->setData(0, kAlbumRole, song_display_album(song));
-    item->setData(0, kSearchTextRole, song_search_text(song));
-}
-
-bool song_item_matches(const QTreeWidgetItem* item, const QString& keyword)
-{
-    return keyword.isEmpty() || item->data(0, kSearchTextRole).toString().contains(keyword, Qt::CaseInsensitive);
 }
 
 QString format_duration_ms(qint64 duration_ms)

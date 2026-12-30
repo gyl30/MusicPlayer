@@ -1,4 +1,3 @@
-#include <QCollator>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QMenu>
@@ -6,7 +5,7 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QShortcut>
-#include <QTreeWidgetItemIterator>
+#include <QScrollBar>
 #include <algorithm>
 
 #include "confirm_dialog.h"
@@ -16,14 +15,17 @@
 #include "analysis/library_analysis.h"
 #include <QToolTip>
 #include "song_delegate.h"
-#include "song_text.h"
 
 constexpr auto kGroupingSettingKey = "library/grouping";
 
-music_library_view::music_library_view(playlist_manager* manager, QWidget* parent) : QTreeWidget(parent), manager_(manager)
+music_library_view::music_library_view(playlist_manager* manager, QWidget* parent) : QTreeView(parent), manager_(manager)
 {
     setObjectName("musicLibraryView");
-    setColumnCount(2);
+    model_ = new music_library_model(this);
+    setModel(model_);
+    setSelectionBehavior(SelectRows);
+    connect(selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { filtered_selection_.clear(); });
+    connect(selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { filtered_current_.clear(); });
     delegate_ = new song_delegate(song_delegate::rows::all_songs, this);
     setItemDelegate(delegate_);
     setUniformRowHeights(true);
@@ -43,43 +45,47 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     empty_hint_ = new list_empty_hint(this);
     connect(empty_hint_, &list_empty_hint::action_clicked, this, &music_library_view::add_requested);
 
-    connect(this, &QTreeWidget::customContextMenuRequested, this, &music_library_view::show_context_menu);
-    // 分组节点单击展开或折叠，歌曲双击或回车播放。
-    const auto activate = [this](QTreeWidgetItem* item, bool from_click)
+    connect(this, &QTreeView::customContextMenuRequested, this, &music_library_view::show_context_menu);
+    const auto toggle = [this](const QModelIndex& item) { setExpanded(item, !isExpanded(item)); };
+    const auto play = [this](const QModelIndex& item)
     {
-        if (item == nullptr) return;
-        if (item->childCount() > 0)
-        {
-            item->setExpanded(!item->isExpanded());
-            return;
-        }
-        if (!from_click) emit play_requested(item->data(0, Qt::UserRole).toString());
+        if (item.isValid() && !model_->hasChildren(item)) emit play_requested(item.data(Qt::UserRole).toString());
     };
-    connect(this, &QTreeWidget::itemClicked, this, [activate](QTreeWidgetItem* item, int)
+    connect(this, &QTreeView::clicked, this, [this, toggle](const QModelIndex& cell)
     {
-        if (item->childCount() > 0) activate(item, true);
+        const auto item = cell.siblingAtColumn(0);
+        if (model_->hasChildren(item)) toggle(item);
     });
-    connect(this, &QTreeWidget::itemDoubleClicked, this, [activate](QTreeWidgetItem* item, int)
-    {
-        if (item->childCount() == 0) activate(item, false);
-    });
+    connect(this, &QTreeView::doubleClicked, this, [play](const QModelIndex& cell) { play(cell.siblingAtColumn(0)); });
     for (const auto key : {Qt::Key_Return, Qt::Key_Enter})
     {
-        connect(new QShortcut(key, this, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, [this, activate]
+        connect(new QShortcut(key, this, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, [this, toggle, play]
         {
-            activate(currentItem(), false);
+            const auto item = currentIndex().siblingAtColumn(0);
+            if (!item.isValid()) return;
+            if (model_->hasChildren(item)) toggle(item);
+            else play(item);
         });
     }
-    connect(this, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* item) { collapsed_groups_.insert(item->data(0, Qt::UserRole).toString()); });
-    connect(this, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) { collapsed_groups_.remove(item->data(0, Qt::UserRole).toString()); });
+    connect(this, &QTreeView::collapsed, this, [this](const QModelIndex& item) { collapsed_groups_.insert(item.data(Qt::UserRole).toString()); });
+    connect(this, &QTreeView::expanded, this, [this](const QModelIndex& item) { collapsed_groups_.remove(item.data(Qt::UserRole).toString()); });
     connect(new QShortcut(QKeySequence::Delete, this, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &music_library_view::on_delete_action);
 
     connect(manager_, &playlist_manager::library_changed, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::playlist_added, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::playlist_removed, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::playlist_renamed, this, &music_library_view::refresh_when_visible);
-    connect(manager_, &playlist_manager::songs_scanned, this, &music_library_view::refresh_when_visible);
+    const auto playlist_changed = [this]
+    {
+        if (isVisible()) refresh(!dirty_ && !reviewing_);
+        else dirty_ = true;
+    };
+    connect(manager_, &playlist_manager::songs_changed_in_playlist, this, playlist_changed);
+    connect(manager_, &playlist_manager::playlist_removed, this, playlist_changed);
+    connect(manager_, &playlist_manager::playlist_renamed, this, playlist_changed);
+    connect(manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
+    {
+        if (dirty_ || reviewing_ || !isVisible()) return refresh_when_visible();
+        update_rows([&] { model_->update_tags(tags); });
+        setColumnWidth(1, duration_column_width(this, model_->durations()));
+    });
 
     auto* analysis = manager_->analysis();
     connect(analysis, &library_analysis::updated, this, [this, analysis]
@@ -106,7 +112,8 @@ void music_library_view::set_grouping(grouping mode)
     collapsed_groups_.clear();
     QSettings("MusicPlayer", "MusicPlayer").setValue(kGroupingSettingKey, mode == grouping::artist ? "artist" : mode == grouping::album ? "album" : "none");
     update_row_layout();
-    refresh();
+    if (dirty_) refresh();
+    else update_rows([&] { model_->regroup(mode); });
 }
 
 void music_library_view::update_row_layout()
@@ -119,38 +126,30 @@ void music_library_view::update_row_layout()
 QStringList music_library_view::song_paths()
 {
     if (dirty_) refresh();
-    QStringList paths;
-    for (int i = 0; i < topLevelItemCount(); ++i)
-    {
-        const QTreeWidgetItem* top = topLevelItem(i);
-        if (top->childCount() == 0) paths.append(top->data(0, Qt::UserRole).toString());
-        for (int j = 0; j < top->childCount(); ++j) paths.append(top->child(j)->data(0, Qt::UserRole).toString());
-    }
-    return paths;
+    return model_->paths();
+}
+
+bool music_library_view::contains_path(const QString& path)
+{
+    if (dirty_) refresh();
+    return model_->contains_path(path);
 }
 
 void music_library_view::set_playing_path(const QString& file_path)
 {
-    if (playing_path_ == file_path) return;
-    playing_path_ = file_path;
-    for (QTreeWidgetItemIterator it(this, QTreeWidgetItemIterator::NoChildren); *it != nullptr; ++it)
-    {
-        const bool playing = (*it)->data(0, Qt::UserRole).toString() == playing_path_;
-        if ((*it)->data(0, kPlayingRole).toBool() != playing) (*it)->setData(0, kPlayingRole, playing);
-    }
-    // 标记只存在第 0 列，时长列的高亮需要一并重绘。
-    viewport()->update();
+    model_->set_playing_path(file_path);
 }
 
 void music_library_view::showEvent(QShowEvent* event)
 {
-    QTreeWidget::showEvent(event);
+    QTreeView::showEvent(event);
     if (dirty_) refresh();
+    if (model_->keyword() != filter_) update_rows([&] { model_->filter(filter_); });
 }
 
 void music_library_view::resizeEvent(QResizeEvent* event)
 {
-    QTreeWidget::resizeEvent(event);
+    QTreeView::resizeEvent(event);
     delegate_->update_row_height(this);
 }
 
@@ -160,7 +159,7 @@ void music_library_view::refresh_when_visible()
     if (isVisible()) refresh();
 }
 
-void music_library_view::refresh()
+void music_library_view::refresh(bool memberships_only)
 {
     bool readable = false;
     auto entries = manager_->get_library_songs(&readable);
@@ -173,212 +172,107 @@ void music_library_view::refresh()
         update_empty_hint();
         return;
     }
-    const QStringList selected_list = selected_paths();
-    const QSet<QString> selected(selected_list.cbegin(), selected_list.cend());
-    const QString current = currentItem() != nullptr ? currentItem()->data(0, Qt::UserRole).toString() : QString();
+    if (memberships_only && model_->update_memberships(entries)) return;
+    update_rows([&] { model_->load(std::move(entries), grouping_, reviewing_); });
+    setColumnWidth(1, duration_column_width(this, model_->durations()));
+}
 
-    QList<Song> songs;
-    for (const auto& entry : entries) songs.append(entry.song);
-
-    const QString unknown_group = grouping_ == grouping::artist ? QStringLiteral("未知歌手") : QStringLiteral("未知专辑");
-    QMap<QString, QTreeWidgetItem*> groups;
-    const auto group_item = [&](const Song& song) -> QTreeWidgetItem*
-    {
-        if (grouping_ == grouping::none) return nullptr;
-        const QString name = grouping_ == grouping::artist ? song.artist : song.album;
-        const QString key = name.isEmpty() ? unknown_group : name;
-        QTreeWidgetItem*& group = groups[key];
-        if (group == nullptr)
-        {
-            group = new QTreeWidgetItem;
-            group->setData(0, Qt::UserRole, key);
-            group->setFlags(Qt::ItemIsEnabled);
-        }
-        return group;
-    };
-
-    clear();
-    QList<QTreeWidgetItem*> rows;
-    for (const qsizetype index : sorted_song_order(songs))
-    {
-        const Song& song = songs[index];
-        const QStringList& playlists = entries[index].playlists;
-        auto* item = new QTreeWidgetItem;
-        const bool available = QFileInfo(song.file_path).isFile();
-        set_song_item_text(item, song);
-        item->setText(1, available ? format_duration_ms(song.duration_ms) : QStringLiteral("失效"));
-        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-        item->setData(0, Qt::UserRole, song.file_path);
-        item->setData(0, kPlayingRole, song.file_path == playing_path_);
-        QStringList tip = song_tooltip_lines(song);
-        tip.append(playlists.isEmpty() ? QStringLiteral("未加入歌单") : QString("所在歌单：%1").arg(playlists.join("、")));
-        if (!available) tip.append(QStringLiteral("文件不存在或无法访问"));
-        item->setToolTip(0, tip.join('\n'));
-        if (QTreeWidgetItem* group = group_item(song))
-        {
-            group->addChild(item);
-        }
-        else
-        {
-            rows.append(item);
-        }
-    }
+void music_library_view::update_rows(const std::function<void()>& change)
+{
+    const auto selected = selected_paths() + filtered_selection_;
+    const auto current = currentIndex().isValid() ? currentIndex().siblingAtColumn(0).data(Qt::UserRole).toString() : filtered_current_;
+    const int scroll = verticalScrollBar()->value();
+    change();
 
     if (grouping_ != grouping::none)
     {
-        QCollator collator;
-        collator.setNumericMode(true);
-        collator.setCaseSensitivity(Qt::CaseInsensitive);
-        QStringList names = groups.keys();
-        std::sort(names.begin(), names.end(), [&](const QString& left, const QString& right)
+        for (int i = 0; i < model_->rowCount(); ++i)
         {
-            // 未知分组放在最后。
-            if ((left == unknown_group) != (right == unknown_group)) return right == unknown_group;
-            return collator.compare(left, right) < 0;
-        });
-        for (const QString& name : names)
-        {
-            QTreeWidgetItem* group = groups.value(name);
-            group->setText(0, QString("%1 [%2]").arg(name, QString::number(group->childCount())));
-            rows.append(group);
+            const auto group = model_->index(i, 0);
+            setExpanded(group, !collapsed_groups_.contains(group.data(Qt::UserRole).toString()));
         }
     }
-    addTopLevelItems(rows);
-    update_duration_column_width(this);
-
-    // 逐首选中的耗时随数量平方增长，先合并相邻的行，最后一次选中。
     QItemSelection selection;
-    for (int i = 0; i < topLevelItemCount(); ++i)
+    QStringList hidden;
+    for (const auto& path : selected)
     {
-        QTreeWidgetItem* top = topLevelItem(i);
-        if (top->childCount() > 0) top->setExpanded(!collapsed_groups_.contains(top->data(0, Qt::UserRole).toString()));
-        const auto restore = [&](QTreeWidgetItem* item)
+        const auto first = model_->find_song(path);
+        if (!first.isValid())
         {
-            const QString path = item->data(0, Qt::UserRole).toString();
-            if (selected.contains(path))
-            {
-                const QModelIndex first = indexFromItem(item, 0);
-                const QModelIndex last = indexFromItem(item, columnCount() - 1);
-                if (!selection.isEmpty() && selection.last().parent() == first.parent() && selection.last().bottom() + 1 == first.row())
-                {
-                    selection.last() = QItemSelectionRange(selection.last().topLeft(), last);
-                }
-                else
-                {
-                    selection.append(QItemSelectionRange(first, last));
-                }
-            }
-            if (path == current) setCurrentItem(item, 0, QItemSelectionModel::NoUpdate);
-        };
-        if (top->childCount() == 0) restore(top);
-        for (int j = 0; j < top->childCount(); ++j) restore(top->child(j));
+            if (model_->contains_path(path)) hidden.append(path);
+            continue;
+        }
+        const auto last = first.siblingAtColumn(1);
+        if (!selection.isEmpty() && selection.last().parent() == first.parent() && selection.last().bottom() + 1 == first.row())
+            selection.last() = QItemSelectionRange(selection.last().topLeft(), last);
+        else selection.select(first, last);
     }
     selectionModel()->select(selection, QItemSelectionModel::Select);
-    set_filter(filter_);
+    const auto index = model_->find_song(current);
+    if (index.isValid()) selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+    filtered_selection_ = std::move(hidden);
+    filtered_current_ = !index.isValid() && model_->contains_path(current) ? current : QString{};
+    verticalScrollBar()->setValue(scroll);
+    update_empty_hint();
 }
 
 void music_library_view::set_filter(const QString& keyword)
 {
-    filter_ = keyword.trimmed();
-    for (int i = 0; i < topLevelItemCount(); ++i)
-    {
-        QTreeWidgetItem* top = topLevelItem(i);
-        if (top->childCount() == 0)
-        {
-            top->setHidden(!song_item_matches(top, filter_));
-            continue;
-        }
-        bool any_visible = false;
-        for (int j = 0; j < top->childCount(); ++j)
-        {
-            const bool visible = song_item_matches(top->child(j), filter_);
-            top->child(j)->setHidden(!visible);
-            any_visible = any_visible || visible;
-        }
-        if (reviewing_ && any_visible)
-            for (int j = 0; j < top->childCount(); ++j) top->child(j)->setHidden(false);
-        top->setHidden(!any_visible);
-    }
-    update_empty_hint();
+    const auto filter = keyword.trimmed();
+    if (filter_ == filter) return;
+    filter_ = filter;
+    if (isVisible()) update_rows([&] { model_->filter(filter_); });
 }
 
 void music_library_view::update_empty_hint()
 {
-    if (topLevelItemCount() == 0 && read_failed_)
-    {
-        empty_hint_->show_message("音乐库读取失败，原有数据没有改动");
-        return;
-    }
-    if (topLevelItemCount() == 0)
-    {
-        empty_hint_->show_import("音乐库还是空的，添加音乐后会显示在这里");
-        return;
-    }
-    for (int i = 0; i < topLevelItemCount(); ++i)
-    {
-        if (!topLevelItem(i)->isHidden())
-        {
-            empty_hint_->hide();
-            return;
-        }
-    }
-    empty_hint_->show_no_match(filter_);
+    if (model_->rowCount() > 0) empty_hint_->hide();
+    else if (!model_->paths().isEmpty()) empty_hint_->show_no_match(filter_);
+    else if (read_failed_) empty_hint_->show_message("音乐库读取失败，原有数据没有改动");
+    else empty_hint_->show_import("音乐库还是空的，添加音乐后会显示在这里");
 }
 
 void music_library_view::focus_first_match()
 {
-    for (int i = 0; i < topLevelItemCount(); ++i)
+    auto item = model_->index(0, 0);
+    if (!item.isValid()) return;
+    if (model_->hasChildren(item))
     {
-        QTreeWidgetItem* top = topLevelItem(i);
-        if (top->isHidden()) continue;
-        QTreeWidgetItem* song = top;
-        for (int j = 0; song == top && j < top->childCount(); ++j)
-        {
-            if (!top->child(j)->isHidden()) song = top->child(j);
-        }
-        if (song->childCount() > 0) continue;
-        if (song->parent() != nullptr) song->parent()->setExpanded(true);
-        setCurrentItem(song);
-        setFocus();
-        return;
+        expand(item);
+        item = model_->index(0, 0, item);
     }
+    setCurrentIndex(item);
+    setFocus();
 }
 
 QStringList music_library_view::selected_paths() const
 {
     QStringList paths;
-    for (QTreeWidgetItem* item : selectedItems())
+    for (const auto& item : selectionModel()->selectedRows())
     {
-        // 分组节点不可选；折叠分组中的歌曲看不到，不参与批量操作。
-        const bool collapsed = item->parent() != nullptr && !item->parent()->isExpanded();
-        if (!item->isHidden() && !collapsed && item->childCount() == 0) paths.append(item->data(0, Qt::UserRole).toString());
+        if (item.parent().isValid() && !isExpanded(item.parent())) continue;
+        paths.append(item.data(Qt::UserRole).toString());
     }
     return paths;
 }
 
 void music_library_view::show_context_menu(const QPoint& position)
 {
-    QTreeWidgetItem* item = itemAt(position);
-    if (item != nullptr && item->childCount() > 0)
-    {
-        item = nullptr;
-    }
-    if (item != nullptr && !item->isSelected())
-    {
-        setCurrentItem(item);
-    }
+    auto item = indexAt(position).siblingAtColumn(0);
+    if (model_->hasChildren(item)) item = {};
+    if (item.isValid() && !selectionModel()->isSelected(item)) setCurrentIndex(item);
 
     QMenu menu(this);
     if (reviewing_)
     {
-        if (item && item->parent()) add_review_actions(menu, item);
+        if (item.parent().isValid()) add_review_actions(menu, item);
         add_library_tools(menu);
         menu.exec(viewport()->mapToGlobal(position));
         return;
     }
-    if (item != nullptr)
+    if (item.isValid())
     {
-        const auto path = item->data(0, Qt::UserRole).toString();
+        const auto path = item.data(Qt::UserRole).toString();
         menu.addAction("播放", this, [this, path] { emit play_requested(path); });
         QMenu* add_menu = menu.addMenu("添加到歌单");
         for (const auto& playlist : manager_->get_all_playlists())
@@ -397,7 +291,7 @@ void music_library_view::show_context_menu(const QPoint& position)
         action->setCheckable(true);
         action->setChecked(grouping_ == mode);
     }
-    add_library_tools(menu, item ? selected_paths() : QStringList{});
+    add_library_tools(menu, item.isValid() ? selected_paths() : QStringList{});
     menu.exec(viewport()->mapToGlobal(position));
 }
 
@@ -533,9 +427,9 @@ void music_library_view::add_library_tools(QMenu& menu, const QStringList& selec
     }
 }
 
-void music_library_view::add_review_actions(QMenu& menu, QTreeWidgetItem* item)
+void music_library_view::add_review_actions(QMenu& menu, const QModelIndex& item)
 {
-    const auto keep = item->data(0, Qt::UserRole).toString();
+    const auto keep = item.data(Qt::UserRole).toString();
     auto* analysis = manager_->analysis();
     menu.addAction("试听此版", this, [this, keep] { emit play_requested(keep); });
     auto* details = menu.addMenu("音质信息");
@@ -545,11 +439,11 @@ void music_library_view::add_review_actions(QMenu& menu, QTreeWidgetItem* item)
     if (info.bitrate) details->addAction(QString("%1 kbps").arg(info.bitrate))->setEnabled(false);
     if (info.peak > 0) details->addAction("峰值超限")->setEnabled(false);
     if (info.errors) details->addAction("解码有提示，请检查首尾")->setEnabled(false);
-    const auto* parent = item->parent();
-    for (int i = 0; i < parent->childCount(); ++i)
+    const auto parent = item.parent();
+    for (int i = 0; i < model_->rowCount(parent); ++i)
     {
-        if (parent->child(i) == item) continue;
-        const auto remove = parent->child(i)->data(0, Qt::UserRole).toString();
+        if (i == item.row()) continue;
+        const auto remove = model_->index(i, 0, parent).data(Qt::UserRole).toString();
         menu.addAction(QString("保留此版，合并版本 %1").arg(i+1), this, [this, analysis, keep, remove]
         {
             const auto text = QString("保留 %1\n合并 %2 的歌单引用？原文件均保留。").arg(keep, remove);

@@ -3,7 +3,9 @@
 
 #include <QPushButton>
 #include <QSet>
-#include <QTreeWidget>
+#include <functional>
+#include <QTreeView>
+#include "music_library_model.h"
 
 class QMenu;
 class list_empty_hint;
@@ -11,7 +13,7 @@ class playlist_manager;
 class song_delegate;
 
 // 音乐库：列出所有导入过的音乐文件，与歌单无关地批量管理。
-class music_library_view : public QTreeWidget
+class music_library_view : public QTreeView
 {
     Q_OBJECT
 
@@ -24,15 +26,11 @@ class music_library_view : public QTreeWidget
 
     // 按当前显示顺序列出所有歌曲（忽略搜索过滤），数据有变化时先刷新。
     QStringList song_paths();
+    bool contains_path(const QString& path);
     // 标记正在播放的歌曲，空路径清除标记；刷新后保持。
     void set_playing_path(const QString& file_path);
 
-    enum class grouping
-    {
-        none,
-        artist,
-        album
-    };
+    using grouping = music_library_model::grouping;
     void set_grouping(grouping mode);
 
    public slots:
@@ -50,7 +48,8 @@ class music_library_view : public QTreeWidget
     void resizeEvent(QResizeEvent* event) override;
 
    private:
-    void refresh();
+    void refresh(bool memberships_only = false);
+    void update_rows(const std::function<void()>& change);
     void refresh_when_visible();
     void update_empty_hint();
     // 按当前分组方式设置缩进和组内显示的内容。
@@ -58,19 +57,21 @@ class music_library_view : public QTreeWidget
     void show_context_menu(const QPoint& position);
     void set_review(bool on);
     void add_library_tools(QMenu& menu, const QStringList& selected = {});
-    void add_review_actions(QMenu& menu, QTreeWidgetItem* item);
+    void add_review_actions(QMenu& menu, const QModelIndex& item);
     [[nodiscard]] QStringList selected_paths() const;
 
     playlist_manager* manager_ = nullptr;
     song_delegate* delegate_ = nullptr;
     list_empty_hint* empty_hint_ = nullptr;
-    QString playing_path_;
+    music_library_model* model_ = nullptr;
     grouping grouping_ = grouping::none;
     grouping saved_grouping_ = grouping::none;
     bool reviewing_ = false;
     // 用户折叠的分组名称，刷新后保持折叠。
     QSet<QString> collapsed_groups_;
     QString filter_;
+    QStringList filtered_selection_;
+    QString filtered_current_;
     // 隐藏时只记录数据已变化，显示时再重建，避免在歌单页操作时反复刷新。
     bool dirty_ = true;
     bool read_failed_ = false;

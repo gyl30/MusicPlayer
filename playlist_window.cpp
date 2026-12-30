@@ -853,7 +853,7 @@ void playlist_window::setup_connections()
             preload_requested_ = false;
         }
         // 与歌单中恢复的歌曲一致：没有正在进行的播放可以保留。
-        if (restored_library_song_ && !library_view_->song_paths().contains(current_playing_file_path_)) on_stop_requested();
+        if (restored_library_song_ && !library_view_->contains_path(current_playing_file_path_)) on_stop_requested();
     });
 
     connect(playlist_manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
@@ -881,7 +881,7 @@ void playlist_window::setup_connections()
     connect(controller_, &playback_controller::approaching_end, this, [this]
     {
         const auto path = next_track_path();
-        if (path.isEmpty() || (!library_queue_.isEmpty() && !library_view_->song_paths().contains(path))) return;
+        if (path.isEmpty() || (!library_queue_.isEmpty() && !library_view_->contains_path(path))) return;
         controller_->confirm_next(path, playlist_manager_->analysis()->gain(path));
     });
     connect(controller_, &playback_controller::playback_finished, this, &playlist_window::handle_playback_finished);
@@ -1882,8 +1882,6 @@ void playlist_window::play_library_entry(int index, qint64 restore_position_ms)
 
 bool playlist_window::step_library_queue(int step)
 {
-    const QStringList songs = library_view_->song_paths();
-    const QSet<QString> available(songs.cbegin(), songs.cend());
     const int count = static_cast<int>(library_queue_.size());
     int index = library_queue_index_;
     for (int tried = 0; tried < count; ++tried)
@@ -1901,7 +1899,7 @@ bool playlist_window::step_library_queue(int step)
             index = index < 0 ? count - 1 : 0;
         }
         // 建立队列后从音乐库移除的歌曲不再播放。
-        if (available.contains(library_queue_.at(index)))
+        if (library_view_->contains_path(library_queue_.at(index)))
         {
             play_library_entry(index);
             return true;
