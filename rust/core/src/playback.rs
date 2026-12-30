@@ -81,6 +81,9 @@ fn short_periods(config: &cpal::SupportedStreamConfig) -> &'static [cpal::FrameC
         return &[];
     }
     if cfg!(target_os = "linux") && rate == cpal::SAMPLE_RATE_48K {
+        if min <= 384 {
+            return &[384, 480, 576, 768];
+        }
         if min <= 480 {
             return &[480, 576, 768];
         }
@@ -323,6 +326,14 @@ mod tests {
         let supported = Range { min: 576, max: 768 };
         #[cfg(target_os = "linux")]
         {
+            assert_eq!(
+                periods(48000, Range { min: 384, max: 768 }),
+                &[384, 480, 576, 768]
+            );
+            assert_eq!(
+                periods(48000, Range { min: 385, max: 768 }),
+                &[480, 576, 768]
+            );
             assert_eq!(
                 periods(48000, Range { min: 480, max: 768 }),
                 &[480, 576, 768]
