@@ -370,6 +370,14 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
         // prepare 失败后再执行会覆盖真正的错误原因。
         query_songs.exec();
     }
+    // 同一歌单里歌手和专辑常有重复。限制临时索引的大小，读完后只保留共享的字符串。
+    QSet<QString> tags;
+    auto shared_tag = [&tags](const QString& value)
+    {
+        if (value.isEmpty()) return value;
+        if (tags.size() >= 8192) tags.clear();
+        return *tags.insert(value);
+    };
     while (query_songs.next())
     {
         Song song;
@@ -378,9 +386,9 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
         const QVariant duration_value = query_songs.value(2);
         song.duration_ms = duration_value.isNull() ? 0 : qMax<qint64>(0, duration_value.toLongLong());
         song.title = query_songs.value(3).toString();
-        song.artist = query_songs.value(4).toString();
-        song.album = query_songs.value(5).toString();
-        playlist.songs.append(song);
+        song.artist = shared_tag(query_songs.value(4).toString());
+        song.album = shared_tag(query_songs.value(5).toString());
+        playlist.songs.append(std::move(song));
     }
     if (!read_completed(query_songs, "读取播放列表歌曲"))
     {

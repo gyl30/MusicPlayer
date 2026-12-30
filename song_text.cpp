@@ -1,4 +1,5 @@
 #include <QCollator>
+#include <QStringBuilder>
 #include <QFileInfo>
 #include <algorithm>
 #include <numeric>
@@ -8,6 +9,7 @@
 QString normalize_display_text(const QString& text)
 {
     QString display_text = text.trimmed();
+    if (!display_text.contains(QLatin1Char('&'))) return display_text;
     display_text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
     display_text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
     display_text.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
@@ -30,7 +32,8 @@ QString song_display_album(const Song& song) { return normalize_display_text(son
 
 QString song_search_text(const Song& song)
 {
-    return normalize_display_text(QStringList{song.file_name, song.title, song.artist, song.album}.join('\n'));
+    constexpr QLatin1Char newline('\n');
+    return normalize_display_text(song.file_name % newline % song.title % newline % song.artist % newline % song.album);
 }
 
 QStringList song_tooltip_lines(const Song& song)
