@@ -214,6 +214,11 @@ bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
 bool playlist_manager::remove_songs_from_playlist(qint64 playlist_id, const QList<int>& song_indices)
 {
     LOG_INFO("从播放列表id {} 移除 {} 首歌曲", playlist_id, song_indices.count());
+    if (song_indices.size() == 1)
+    {
+        auto id = playlist_catalog::member_at(playlist_id, song_indices.first());
+        return id && remove_playlist_links(playlist_id, {*id});
+    }
     const auto ids = playlist_catalog::song_ids(playlist_id);
     if (!ids) return false;
     QList<qint64> removed;

@@ -1488,7 +1488,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
     {
         context_menu_item_ = nullptr;
     }
-    song_tree_widget_->playlists()->replace(item, playlist, std::move(snapshot.ids), incremental);
+    song_tree_widget_->playlists()->replace(item, playlist, std::move(snapshot.ids), incremental ? delta : playlist_delta{});
     apply_song_filter();
 
     const bool detached = currently_playing_item_ == nullptr && detached_index_ >= 0;

@@ -9,6 +9,19 @@
 
 namespace playlist_catalog
 {
+std::optional<qint64> member_at(qint64 playlist_id, int row)
+{
+    if (row < 0) return {};
+    QSqlQuery query;
+    if (!query.prepare("SELECT ps.song_id,s.file_path,s.file_name,s.duration_ms,s.title,s.artist,s.album "
+                       "FROM PlaylistSongs ps JOIN Songs s ON s.song_id=ps.song_id "
+                       "WHERE ps.playlist_id=? ORDER BY ps.position,ps.song_id LIMIT 1 OFFSET ?")) return {};
+    query.addBindValue(playlist_id);
+    query.addBindValue(row);
+    if (!query.exec() || !query.next()) return {};
+    return query.value(0).toLongLong();
+}
+
 std::optional<QList<qint64>> song_ids(qint64 playlist_id)
 {
     QSqlQuery query;

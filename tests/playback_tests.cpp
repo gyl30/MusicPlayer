@@ -3472,7 +3472,12 @@ private slots:
         QTRY_COMPARE(count(), 1);
         QCOMPARE(list->child(4099)->text(0), QString("音乐 4100"));
         QCOMPARE(list->child(4099)->text(1), QString("10:00:00"));
+        auto* kept = list->child(4099);
+        kept->setSelected(true);
+        QPersistentModelIndex retained(tree->playlists()->index_of(kept));
         QVERIFY(manager->remove_songs_from_playlist(id, {1, 10}));
+        QCOMPARE(retained.data().toString(), QString("音乐 4100"));
+        QVERIFY(list->child(4097)->isSelected());
         emit manager->songs_scanned({{"/bench/5.wav", {100000, "其他", {}, {}}}});
         QVERIFY(list->isHidden() || count() == 1);
         QTRY_VERIFY(!list->isHidden() && count() == 1);
@@ -3486,6 +3491,7 @@ private slots:
         QCOMPARE(list->child(1)->text(0), QString("音乐 3"));
         QVERIFY(manager->add_songs_to_playlist(id, {"/bench/2.wav", "/bench/1.wav"}));
         QCOMPARE(list->childCount(), 4099);
+        QVERIFY(list->child(4097)->isSelected());
         QCOMPARE(list->child(4098)->text(0), QString("音乐 2"));
         search->setText("音乐 4100");
         search->clear();

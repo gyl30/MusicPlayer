@@ -49,6 +49,7 @@ class playlist_row
     playlist_group* group_ = nullptr;
     playlist_track* track_ = nullptr;
     int source_ = -1;
+    int search_slot_ = -1;
     bool playing_ = false;
 };
 
@@ -72,7 +73,7 @@ class playlist_model final : public QAbstractItemModel
     playlist_row* append(qint64 id, const QString& name, const QList<Song>& songs);
     playlist_row* append(playlist_catalog::snapshot snapshot);
     void remove(playlist_row* list);
-    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {}, bool reuse_search = false);
+    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {}, const playlist_delta& delta = {});
     bool prepare_filter(QFutureWatcher<void>& pending) const;
     void filter(const QString& keyword);
     const QString& keyword() const { return keyword_; }
@@ -87,6 +88,8 @@ class playlist_model final : public QAbstractItemModel
     void bind(playlist_row& row, const Song& song);
     void load(playlist_group& group, const QList<Song>& songs, QList<qint64> ids);
     void release(playlist_group& group);
+    void unbind(playlist_row& row);
+    bool patch(playlist_group& group, const playlist_delta& delta);
     void change_duration(qint64 ms, int delta);
     void project(const QString& keyword, const QHash<playlist_group*, QList<int>>* changed_groups);
 
