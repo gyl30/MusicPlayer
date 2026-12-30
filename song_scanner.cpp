@@ -5,6 +5,7 @@
 #include "scoped_exit.h"
 #include "tag_text.h"
 #include "ffmpeg_error.h"
+#include "wav_probe.h"
 
 extern "C"
 {
@@ -105,7 +106,7 @@ scanned_song song_scanner::scan(const QString& path)
         LOG_WARN("读取歌曲信息失败 file {} error {}", path.toStdString(), ffmpeg_error_string(ret));
         return result;
     }
-    ret = avformat_find_stream_info(context, nullptr);
+    ret = find_audio_stream_info(context, path);
     if (ret < 0)
     {
         LOG_WARN("读取歌曲流信息失败 file {} error {}", path.toStdString(), ffmpeg_error_string(ret));

@@ -8,6 +8,7 @@
 #include "scoped_exit.h"
 #include "audio_decoder.h"
 #include "ffmpeg_error.h"
+#include "wav_probe.h"
 #include "lyrics_parser.h"
 #include "tag_text.h"
 
@@ -421,7 +422,7 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avformat_open_input", ffmpeg_error_string(ret));
     }
 
-    ret = avformat_find_stream_info(format_ctx_, nullptr);
+    ret = find_audio_stream_info(format_ctx_, file_path);
     if (ret < 0)
     {
         return fail("avformat_find_stream_info", ffmpeg_error_string(ret));

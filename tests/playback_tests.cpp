@@ -252,6 +252,7 @@ private:
     struct decode_result
     {
         QAudioFormat format;
+        qint64 duration_ms = 0;
         std::vector<qint16> samples;
         QStringList errors;
         int finished = 0;
@@ -278,8 +279,9 @@ private:
     {
         std::atomic<bool> done{false};
         audio_decoder decoder;
-        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64, const QAudioFormat& format)
+        connect(&decoder, &audio_decoder::duration_ready, &decoder, [&](qint64, qint64 duration_ms, const QAudioFormat& format)
         {
+            result.duration_ms = duration_ms;
             result.format = format;
             decoder.resume_decoding();
         }, Qt::DirectConnection);
@@ -4548,6 +4550,23 @@ private slots:
             QCOMPARE(errors.count(), 0);
             controller.stop();
         }
+
+        decode_result first, replay, tail;
+        decode_all(tone_, first);
+        decode_all(tone_, replay);
+        decode_all(tone_, tail, 9000, 0.5);
+        for (const auto* result : {&first, &replay, &tail})
+        {
+            QCOMPARE(result->errors, QStringList());
+            QCOMPARE(result->finished, 1);
+            QCOMPARE(result->duration_ms, 12000);
+            QCOMPARE(result->format.sampleRate(), 48000);
+            QCOMPARE(result->format.channelCount(), 1);
+        }
+        QCOMPARE(first.samples.size(), size_t{12 * 48000});
+        QVERIFY(first.samples == replay.samples);
+        QCOMPARE(tail.samples.size(), size_t{3 * 48000});
+        QVERIFY(std::equal(tail.samples.cbegin(), tail.samples.cend(), first.samples.cbegin() + 9 * 48000));
     }
 
     void mid_stream_format_change_data()
