@@ -129,7 +129,12 @@ void music_library_view::set_grouping(grouping mode)
         settings->moveToThread(QThread::currentThread());
         settings->sync();
     });
-    if (dirty_ || model_->lazy()) refresh_when_visible();
+    if (loading_) reload_ = true;
+    else if (dirty_ || model_->lazy())
+    {
+        dirty_ = true;
+        refresh();
+    }
     else update_rows([&] { model_->regroup(mode); });
 }
 
