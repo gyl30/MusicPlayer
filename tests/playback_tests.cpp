@@ -1251,6 +1251,134 @@ private slots:
         }
     }
 
+    // 逐键输入、退格、换词、刷新标签和重建歌单之后，结果都与逐首匹配一致；清空后恢复全部歌曲和展开状态。
+    void song_search_incremental()
+    {
+        const QStringList paths = tagged_songs({{"step-1.mp3", "夜曲", "Jay Chou"}, {"step-2.mp3", "夜的第七章", "JAY"},
+                                                {"step-3.mp3", "红豆", "王菲"}, {"step-4.mp3", "Jaywalk", "Élan"}});
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* search = window.findChild<QLineEdit*>("songSearchEdit");
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(manager->create_new_playlist("其他"));
+        QVERIFY(manager->create_new_playlist("空"));
+        const auto lists = manager->get_all_playlists();
+        QVERIFY(manager->add_songs_to_playlist(lists[0].id, paths.first(3)));
+        QVERIFY(manager->add_songs_to_playlist(lists[1].id, paths.last(2)));
+        QTreeWidgetItem* first = tree->topLevelItem(0);
+        QTreeWidgetItem* other = tree->topLevelItem(1);
+        QTreeWidgetItem* empty = tree->topLevelItem(2);
+        QTRY_VERIFY_WITH_TIMEOUT(first->child(2)->text(0) == "红豆" && other->child(1)->text(0) == "Jaywalk", 5000);
+        first->setExpanded(false);
+        other->setExpanded(true);
+        empty->setExpanded(false);
+        window.findChild<QPushButton*>("searchButton")->click();
+
+        // 返回显示的歌曲数，隐藏状态与逐首匹配不符时返回 -1。
+        const auto shown = [&]
+        {
+            const QString keyword = search->text().trimmed();
+            int total = 0;
+            for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            {
+                auto* playlist = tree->topLevelItem(i);
+                int visible = 0;
+                for (int j = 0; j < playlist->childCount(); ++j)
+                {
+                    const bool match = playlist->child(j)->data(0, kSearchTextRole).toString().contains(keyword, Qt::CaseInsensitive);
+                    if (tree->isRowHidden(j, tree->indexFromItem(playlist)) == match) return -1;
+                    visible += match;
+                }
+                if (playlist->isHidden() != (!keyword.isEmpty() && visible == 0)) return -1;
+                total += visible;
+            }
+            return total;
+        };
+        const auto type = [&](const QString& text, const QList<int>& expected)
+        {
+            for (int i = 0; i < text.size(); ++i)
+            {
+                QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, text.mid(i, 1));
+                QApplication::sendEvent(search, &press);
+                if (shown() != expected[i]) return false;
+            }
+            return true;
+        };
+        const auto erase = [&](const QList<int>& expected)
+        {
+            return std::all_of(expected.begin(), expected.end(), [&](int count)
+            {
+                QTest::keyClick(search, Qt::Key_Backspace);
+                return shown() == count;
+            });
+        };
+
+        // 大小写不敏感，末尾空格不影响结果；退格后重新显示歌曲。
+        QVERIFY(type("jAy C", {3, 3, 3, 3, 1}));
+        QVERIFY(erase({3, 3, 3, 3}));
+        QVERIFY(type("X", {0}));
+        QVERIFY(erase({3}));
+        // 换成不相关的词，以及在开头插入文字。
+        search->setText("红豆");
+        QCOMPARE(shown(), 2);
+        search->setText("éLAN");
+        QCOMPARE(shown(), 1);
+        search->setText("曲");
+        QCOMPARE(shown(), 1);
+        search->setCursorPosition(0);
+        QVERIFY(type("夜", {1}));
+        QTest::keyClick(search, Qt::Key_Delete);
+        QCOMPARE(shown(), 2);
+
+        // 标签改变后立即按新标签过滤，之后仍可继续输入和退格；手动折叠的歌单保持折叠，选中的歌曲不变。
+        QVERIFY(first->isExpanded());
+        QVERIFY(other->isHidden());
+        QTreeWidgetItem* selected = first->child(1);
+        tree->setCurrentItem(selected);
+        first->setExpanded(false);
+        const int duration_width = tree->columnWidth(1);
+        const auto scan = [&](const QString& path, qint64 duration, const QString& title)
+        {
+            emit manager->songs_scanned({{path, scanned_song{duration, title, "新歌手", {}}}});
+        };
+        scan(paths[0], 1000, "晨曲");
+        QCOMPARE(shown(), 1);
+        scan(paths[2], 360000000, "夜空");
+        QCOMPARE(shown(), 3);
+        QVERIFY(!first->isExpanded());
+        QVERIFY(other->isExpanded());
+        QVERIFY(tree->columnWidth(1) > duration_width);
+        scan(paths[2], 1000, "夜空");
+        QCOMPARE(tree->columnWidth(1), duration_width);
+        QVERIFY(type("空", {2}));
+        QVERIFY(erase({3, 5}));
+        QVERIFY(first->child(1) == selected && selected->isSelected());
+
+        // 过滤期间重建歌单，新节点继续参与后续的输入和退格。
+        QVERIFY(type("夜空", {3, 2}));
+        QVERIFY(manager->add_songs_to_playlist(lists[1].id, {paths[1]}));
+        QCOMPARE(other->childCount(), 3);
+        const int rebuilt = shown();
+        QVERIFY(rebuilt >= 0);
+        QTest::keyClick(search, Qt::Key_Backspace);
+        QVERIFY(shown() > rebuilt);
+        search->clear();
+        QCOMPARE(shown(), 6);
+        QVERIFY(!first->isExpanded());
+        QVERIFY(other->isExpanded());
+        QVERIFY(!empty->isExpanded());
+
+        // 刷新标签时会发出信号，监听者此时清空搜索也能正确恢复。
+        search->setText("夜空");
+        connect(tree, &QTreeWidget::itemChanged, search, &QLineEdit::clear);
+        scan(paths[1], 1000, "晴天");
+        QVERIFY(search->text().isEmpty());
+        QCOMPARE(shown(), 6);
+        QVERIFY(!first->isExpanded());
+        QVERIFY(other->isExpanded());
+    }
+
     // 歌手画在歌名之后；宽度不够时先省略歌手，再省略歌名。各种状态下两者都清晰可读。
     void song_row_text()
     {

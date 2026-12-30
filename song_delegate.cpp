@@ -174,23 +174,44 @@ void song_delegate::paint_song_details(QPainter* painter, const QModelIndex& ind
     }
 }
 
-void update_duration_column_width(QTreeWidget* tree)
+// 显示这些时长文本所需的列宽。
+static int duration_column_width(const QTreeWidget* tree, const QSet<QString>& durations)
 {
     QFont duration_font = tree->font();
     duration_font.setPointSize(11);
     duration_font.setBold(true);
     const QFontMetrics metrics(duration_font);
-    QSet<QString> durations{QStringLiteral("--:--")};
+    int text_width = metrics.horizontalAdvance(QStringLiteral("--:--"));
+    for (const auto& text : durations)
+    {
+        text_width = qMax(text_width, metrics.horizontalAdvance(text));
+    }
+    return qMax(text_width + 24, 64);
+}
+
+void update_duration_column_width(QTreeWidget* tree)
+{
+    QSet<QString> durations;
     for (QTreeWidgetItemIterator it(tree); *it != nullptr; ++it)
     {
         durations.insert((*it)->text(1));
     }
-    int text_width = 0;
-    for (const auto& text : std::as_const(durations))
+    tree->setColumnWidth(1, duration_column_width(tree, durations));
+}
+
+void update_duration_column_width(QTreeWidget* tree, const QSet<QString>& removed, const QSet<QString>& added)
+{
+    const int current = tree->columnWidth(1);
+    const int required = duration_column_width(tree, added);
+    if (required >= current)
     {
-        text_width = qMax(text_width, metrics.horizontalAdvance(text));
+        tree->setColumnWidth(1, required);
     }
-    tree->setColumnWidth(1, qMax(text_width + 24, 64));
+    else if (duration_column_width(tree, removed) >= current)
+    {
+        // 原来最长的时长可能已经没有了，只能重新找出最长的。
+        update_duration_column_width(tree);
+    }
 }
 
 void set_song_item_text(QTreeWidgetItem* item, const Song& song)

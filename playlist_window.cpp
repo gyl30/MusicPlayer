@@ -36,6 +36,7 @@
 #include <QDirIterator>
 #include <algorithm>
 #include <functional>
+#include <memory>
 
 #include "log.h"
 #include "app_frame.h"
@@ -43,7 +44,9 @@
 #include "tray_icon.h"
 #include "quick_editor.h"
 #include "playlist_window.h"
+#include "playlist_filter.h"
 #include "playlist_manager.h"
+#include "playlist_song_item.h"
 #include "folder_sync.h"
 #include <QToolTip>
 #include "playback_controller.h"
@@ -189,90 +192,6 @@ static void set_item_text_with_tooltip(QTreeWidgetItem* item, const QString& tex
     const QString display_text = normalize_display_text(text);
     item->setText(0, display_text);
     item->setToolTip(0, display_text);
-}
-
-// 搜索和量宽会访问每一行，标题、歌手、专辑和提示只为实际显示的行生成。
-class playlist_song_item final : public QTreeWidgetItem
-{
-public:
-    explicit playlist_song_item(const Song& song) : song_(song), search_(song_search_text(song))
-    {
-        setText(1, format_duration_ms(song.duration_ms));
-    }
-
-    const QString& path() const { return song_.file_path; }
-
-    void update_tags(const scanned_song& tags)
-    {
-        song_ = {path(), QFileInfo(path()).fileName(), tags.duration_ms, tags.title, tags.artist, tags.album};
-        search_ = song_search_text(song_);
-        setText(1, format_duration_ms(tags.duration_ms));
-        emitDataChanged();
-    }
-
-    QVariant data(int column, int role) const override
-    {
-        if (column == 0)
-        {
-            switch (role)
-            {
-                case Qt::EditRole:
-                case Qt::DisplayRole: return song_display_title(song_);
-                case Qt::UserRole: return song_.file_path;
-                case Qt::ToolTipRole: return song_tooltip_lines(song_).join('\n');
-                case kArtistRole: return song_display_artist(song_);
-                case kAlbumRole: return song_display_album(song_);
-                case kSearchTextRole: return search_;
-            }
-        }
-        else if (column == 1)
-        {
-            if (role == Qt::ToolTipRole) return text(1);
-            if (role == Qt::UserRole) return song_.duration_ms;
-            if (role == Qt::TextAlignmentRole) return int(Qt::AlignRight | Qt::AlignVCenter);
-        }
-        return QTreeWidgetItem::data(column, role);
-    }
-
-    void setData(int column, int role, const QVariant& value) override
-    {
-        if (column == 0 && role == Qt::UserRole)
-        {
-            song_.file_path = value.toString();
-            emitDataChanged();
-            return;
-        }
-        QTreeWidgetItem::setData(column, role, value);
-    }
-
-private:
-    Song song_;
-    QString search_;
-};
-
-static void append_song_items(QTreeWidgetItem* playlist_item, const QList<Song>& songs)
-{
-    QList<QTreeWidgetItem*> items;
-    items.reserve(songs.size());
-    for (const auto& song : songs) items.append(new playlist_song_item(song));
-    playlist_item->addChildren(items);
-}
-
-// 返回歌单是否可见。清除关键字后空歌单也应显示。
-static bool filter_playlist_songs(QTreeWidgetItem* playlist_item, const QString& keyword)
-{
-    auto* tree = playlist_item->treeWidget();
-    const QModelIndex parent = tree->indexFromItem(playlist_item);
-    bool any_match = keyword.isEmpty();
-    for (int i = 0; i < playlist_item->childCount(); ++i)
-    {
-        QTreeWidgetItem* song_item = playlist_item->child(i);
-        const bool match = song_item_matches(song_item, keyword);
-        tree->setRowHidden(i, parent, !match);
-        any_match = any_match || match;
-    }
-    playlist_item->setHidden(!any_match);
-    return any_match;
 }
 
 static void apply_playing_item_visual_state(QTreeWidgetItem* item)
@@ -554,6 +473,7 @@ void playlist_window::setup_ui()
     song_tree->songs_dropped = [this](const QPoint& position) { handle_song_drop(position); };
     song_tree->files_dropped = [this](const QList<QUrl>& urls, const QPoint& position) { handle_file_drop(urls, position); };
     song_tree_widget_ = song_tree;
+    playlist_filter_ = std::make_unique<playlist_filter>(song_tree_widget_);
     song_tree_widget_->setObjectName("songTreeWidget");
     song_tree_widget_->setColumnCount(2);
     song_tree_widget_->setUniformRowHeights(true);
@@ -973,33 +893,7 @@ void playlist_window::setup_connections()
 
     connect(playlist_manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
     {
-        const QString keyword = search_edit_->text().trimmed();
-        for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
-        {
-            auto* playlist = song_tree_widget_->topLevelItem(i);
-            const auto parent = song_tree_widget_->indexFromItem(playlist);
-            bool any_match = keyword.isEmpty();
-            for (int j = 0; j < playlist->childCount(); ++j)
-            {
-                auto* item = dynamic_cast<playlist_song_item*>(playlist->child(j));
-                if (!item) continue;
-                const auto result = results.constFind(item->path());
-                if (result != results.constEnd())
-                {
-                    item->update_tags(*result);
-                    if (!keyword.isEmpty()) song_tree_widget_->setRowHidden(j, parent, !song_item_matches(item, keyword));
-                }
-                any_match = any_match || !song_tree_widget_->isRowHidden(j, parent);
-            }
-            if (!keyword.isEmpty())
-            {
-                // 只展开新出现匹配的歌单，不改动过滤期间手动折叠的歌单。
-                const bool was_hidden = playlist->isHidden();
-                playlist->setHidden(!any_match);
-                if (any_match && was_hidden) playlist->setExpanded(true);
-            }
-        }
-        update_duration_column_width(song_tree_widget_);
+        playlist_filter_->update_tags(results);
         update_empty_hint();
     });
 
@@ -1493,7 +1387,7 @@ void playlist_window::populate_playlists_on_startup()
             }
         }
 
-        append_song_items(playlist_item, playlist.songs);
+        playlist_item->addChildren(playlist_song_item::create(playlist.songs));
     }
     song_tree_widget_->blockSignals(false);
     update_duration_column_width(song_tree_widget_);
@@ -1630,7 +1524,8 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
         context_menu_item_ = nullptr;
     }
     qDeleteAll(item->takeChildren());
-    append_song_items(item, playlist.songs);
+    item->addChildren(playlist_song_item::create(playlist.songs));
+    playlist_filter_->songs_rebuilt(playlist_id);
     set_item_text_with_tooltip(item, QString("%1 [%2]").arg(playlist.name, QString::number(playlist.songs.count())));
     update_duration_column_width(song_tree_widget_);
     apply_song_filter();
@@ -1665,30 +1560,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
 
 void playlist_window::apply_song_filter()
 {
-    const QString keyword = search_edit_->text().trimmed();
-    for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
-    {
-        QTreeWidgetItem* playlist_item = song_tree_widget_->topLevelItem(i);
-        const qint64 id = playlist_item->data(0, Qt::UserRole).toLongLong();
-        if (keyword.isEmpty())
-        {
-            if (!expansion_before_filter_.isEmpty()) filter_playlist_songs(playlist_item, keyword);
-            if (expansion_before_filter_.contains(id))
-            {
-                playlist_item->setExpanded(expansion_before_filter_.value(id));
-            }
-            continue;
-        }
-        if (!expansion_before_filter_.contains(id))
-        {
-            expansion_before_filter_.insert(id, playlist_item->isExpanded());
-        }
-        playlist_item->setExpanded(filter_playlist_songs(playlist_item, keyword));
-    }
-    if (keyword.isEmpty())
-    {
-        expansion_before_filter_.clear();
-    }
+    playlist_filter_->apply(search_edit_->text().trimmed());
     update_empty_hint();
 }
 

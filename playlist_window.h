@@ -4,9 +4,9 @@
 #include <QMainWindow>
 #include <QList>
 #include <QMap>
-#include <QHash>
 #include <QPoint>
 #include <QUrl>
+#include <memory>
 
 #include "app_theme.h"
 #include "playlist_data.h"
@@ -25,6 +25,7 @@ class music_library_view;
 class list_empty_hint;
 
 class playback_controller;
+class playlist_filter;
 class playlist_manager;
 class quick_editor;
 class tray_icon;
@@ -184,8 +185,7 @@ class playlist_window : public QMainWindow
     list_empty_hint* empty_hint_ = nullptr;
     QStackedWidget* list_stack_ = nullptr;
     music_library_view* library_view_ = nullptr;
-    // 开始过滤前各歌单的展开状态，清除关键字后恢复。
-    QHash<qint64, bool> expansion_before_filter_;
+    std::unique_ptr<playlist_filter> playlist_filter_;
 
     // 启动时读取数据失败的说明，正常时为空。
     QString load_error_;
