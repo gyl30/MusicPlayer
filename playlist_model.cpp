@@ -42,6 +42,7 @@ struct playlist_group
     bool filtered = false;
     bool was_expanded = false;
     QList<int> hidden_selection;
+    int hidden_current = -1;
 };
 
 playlist_row* playlist_row::parent() const { return track_ ? &group_->header : nullptr; }
@@ -109,9 +110,35 @@ void playlist_row::setSelected(bool selected)
     view()->selectionModel()->select(view()->playlists()->index_of(this), command | QItemSelectionModel::Rows);
 }
 
+class playlist_selection final : public QItemSelectionModel
+{
+   public:
+    explicit playlist_selection(playlist_model* model) : QItemSelectionModel(model, model) {}
+
+    void select(const QItemSelection& selection, SelectionFlags command) override
+    {
+        if (command.testFlag(Clear)) static_cast<playlist_model*>(model())->clear_hidden_selection();
+        QItemSelectionModel::select(selection, command);
+    }
+};
+
+void playlist_model::clear_hidden_selection()
+{
+    if (keyword_.isEmpty()) return;
+    for (const auto& group : groups_) group->hidden_selection.clear();
+}
+
+void playlist_view::clearSelection()
+{
+    selectionModel()->select(QItemSelection{}, QItemSelectionModel::Clear);
+}
+
 playlist_view::playlist_view() : model_(new playlist_model(this))
 {
     setModel(model_);
+    auto* previous = selectionModel();
+    setSelectionModel(new playlist_selection(model_));
+    delete previous;
     setSelectionBehavior(SelectRows);
 }
 
@@ -240,6 +267,7 @@ void playlist_model::release(playlist_group& group)
         tracks_.erase(track.song.file_path);
     }
     group.hidden_selection.clear();
+    group.hidden_current = -1;
     group.rows.clear();
     group.hits.clear();
     group.filtered = false;
@@ -359,12 +387,14 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
         if (!reset)
         {
             selected = view_->selectedItems();
+            current = view_->currentItem();
             for (const auto& group : groups_)
             {
                 for (int i : std::as_const(group->hidden_selection)) selected.append(&group->rows[i]);
                 group->hidden_selection.clear();
+                if (!current && group->hidden_current >= 0) current = &group->rows[group->hidden_current];
+                group->hidden_current = -1;
             }
-            current = view_->currentItem();
             beginResetModel();
             reset = true;
         }
@@ -380,7 +410,8 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
             if (song->track_ && song->isHidden()) song->group_->hidden_selection.append(song->source_);
             else song->setSelected(true);
         }
-        if (current) view_->setCurrentItem(current, QItemSelectionModel::NoUpdate);
+        if (current && current->track_ && current->isHidden()) current->group_->hidden_current = current->source_;
+        else if (current) view_->setCurrentItem(current, QItemSelectionModel::NoUpdate);
     }
     for (int i = 0; i < rowCount(); ++i)
     {

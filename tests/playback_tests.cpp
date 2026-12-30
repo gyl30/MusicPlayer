@@ -900,6 +900,34 @@ private slots:
         }
     }
 
+    void renamed_restore_removed()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto before = dir.filePath("原名.wav");
+        const auto after = dir.filePath("新名.wav");
+        QVERIFY(QFile::copy(tone_, before));
+        qint64 list;
+        {
+            playlist_manager manager;
+            QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+            list = manager.get_all_playlists().first().id;
+            QVERIFY(manager.add_songs_to_playlist(list, {before}));
+            QSignalSpy refreshed(&manager, &playlist_manager::refresh_finished);
+            manager.refresh_folders();
+            QTRY_COMPARE(refreshed.size(), 1);
+        }
+        save_playback_settings(before);
+        playlist_window window;
+        auto* manager = window.findChild<playlist_manager*>();
+        QVERIFY(QFile::rename(before, after));
+        manager->refresh_folders();
+        QTRY_COMPARE(manager->get_playlist_by_id(list).songs.first().file_path, after);
+        compare_playback_settings(after);
+        QVERIFY(manager->remove_songs_from_playlist(list, {0}));
+        QVERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+    }
+
     void folder_offline()
     {
         QTemporaryDir dir;
@@ -6919,6 +6947,23 @@ private slots:
         press_delete(true);
         QCOMPARE(count(), 2);
         search->clear();
+        auto* first = tree->topLevelItem(0)->child(0);
+        auto* second = tree->topLevelItem(0)->child(1);
+        tree->setCurrentItem(first);
+        search->setText("delete-hidden-other");
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, tree->visualItemRect(second).center());
+        search->clear();
+        QCOMPARE(tree->selectedItems(), QList<playlist_row*>{second});
+        QCOMPARE(tree->currentItem(), second);
+        tree->setCurrentItem(first);
+        search->setText("delete-hidden-other");
+        search->clear();
+        QCOMPARE(tree->currentItem(), first);
+        QCOMPARE(tree->selectedItems(), QList<playlist_row*>{first});
+        search->setText("delete-hidden-other");
+        tree->clearSelection();
+        search->clear();
+        QVERIFY(tree->selectedItems().isEmpty());
 
         press_delete(true);
         QCOMPARE(count(), 1);

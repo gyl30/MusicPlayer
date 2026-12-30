@@ -1429,8 +1429,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
         return;
     }
 
-    const bool refreshed_restored_item = restored_song_item_ != nullptr && restored_song_item_->parent() == item &&
-                                         restored_song_item_->data(0, Qt::UserRole).toString() == current_playing_file_path_;
+    const bool refreshed_restored_item = restored_song_item_ && restored_song_item_->parent() == item;
     const int playing_index = currently_playing_item_ != nullptr && currently_playing_item_->parent() == item
                                   ? item->indexOfChild(currently_playing_item_)
                                   : -1;
@@ -1461,10 +1460,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     {
         clicked_song_item_ = nullptr;
     }
-    if (restored_song_item_ != nullptr && restored_song_item_->parent() == item)
-    {
-        restored_song_item_ = nullptr;
-    }
+    if (refreshed_restored_item) restored_song_item_ = nullptr;
     if (context_menu_item_ != nullptr && context_menu_item_->parent() == item)
     {
         context_menu_item_ = nullptr;

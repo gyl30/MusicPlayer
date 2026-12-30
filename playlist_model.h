@@ -64,6 +64,7 @@ class playlist_model final : public QAbstractItemModel
     void remove(playlist_row* list);
     void replace(playlist_row* list, const Playlist& playlist);
     void filter(const QString& keyword);
+    void clear_hidden_selection();
     void update_tags(const QMap<QString, scanned_song>& results);
     void changed(const playlist_row* row);
     void update_width() const;
@@ -94,6 +95,7 @@ class playlist_view : public QTreeView
     playlist_row* currentItem() const { return playlist_model::entry(currentIndex()); }
     void setCurrentItem(playlist_row* row, QItemSelectionModel::SelectionFlags flags = QItemSelectionModel::ClearAndSelect);
     QList<playlist_row*> selectedItems() const;
+    void clearSelection();
     QRect visualItemRect(const playlist_row* row) const { return visualRect(model_->index_of(row)); }
     void scrollToItem(const playlist_row* row, ScrollHint hint = EnsureVisible) { scrollTo(model_->index_of(row), hint); }
 
