@@ -47,7 +47,8 @@ struct playlist_group
 
     playlist_view* view;
     qint64 id;
-    QString title;
+    QString name;
+    bool unreadable = false;
     playlist_row header;
     std::vector<playlist_row> rows;
     QList<int> hits;
@@ -69,7 +70,11 @@ QVariant playlist_row::data(int column, int role) const
     {
         if (column != 0) return {};
         if (role == Qt::UserRole) return group_->id;
-        if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::EditRole) return group_->title;
+        if (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::EditRole)
+        {
+            const auto count = group_->unreadable ? QStringLiteral("读取失败") : QString::number(group_->count());
+            return normalize_display_text(QString("%1 [%2]").arg(group_->name, count));
+        }
         return {};
     }
     if (column == 0)
@@ -95,9 +100,17 @@ QVariant playlist_row::data(int column, int role) const
     return {};
 }
 
-void playlist_row::set_title(const QString& title)
+QString playlist_row::playlist_name() const { return group_->name; }
+
+void playlist_row::rename(const QString& name)
 {
-    group_->title = normalize_display_text(title);
+    group_->name = name;
+    view()->playlists()->changed(this);
+}
+
+void playlist_row::mark_unreadable()
+{
+    group_->unreadable = true;
     view()->playlists()->changed(this);
 }
 
@@ -283,16 +296,11 @@ void playlist_model::release(playlist_group& group)
     group.filtered = false;
 }
 
-static QString list_title(const QString& name, qsizetype count)
-{
-    return normalize_display_text(QString("%1 [%2]").arg(name, QString::number(count)));
-}
-
 playlist_row* playlist_model::append(qint64 id, const QString& name, const QList<Song>& songs)
 {
     const int pos = rowCount();
     auto list = std::make_unique<playlist_group>(view_, id, pos);
-    list->title = list_title(name, songs.size());
+    list->name = name;
     load(*list, songs);
     beginInsertRows({}, pos, pos);
     groups_.push_back(std::move(list));
@@ -326,7 +334,8 @@ void playlist_model::replace(playlist_row* list, const Playlist& playlist)
         load(group, playlist.songs);
         endInsertRows();
     }
-    group.title = list_title(playlist.name, playlist.songs.size());
+    group.name = playlist.name;
+    group.unreadable = false;
     changed(list);
     list->setExpanded(expanded);
     update_width();

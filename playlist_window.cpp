@@ -208,9 +208,6 @@ static QStringList audio_files_in_folder(const QString& folder)
     return files;
 }
 
-// 读取失败的歌单注明原因，避免被当成空歌单。
-static void mark_playlist_unreadable(playlist_row* item, const QString& name) { item->set_title(name + " [读取失败]"); }
-
 static void warn_read_failed(QWidget* parent)
 {
     QMessageBox::warning(parent, "读取失败", "歌单读取失败，没有进行任何修改，请稍后重试。");
@@ -1332,10 +1329,10 @@ void playlist_window::populate_playlists_on_startup()
     for (const auto& summary : playlist_manager_->get_all_playlists())
     {
         const Playlist playlist = playlist_manager_->get_playlist_by_id(summary.id);
-        auto* playlist_item = song_tree_widget_->playlists()->append(summary.id, playlist.name, playlist.songs);
+        auto* playlist_item = song_tree_widget_->playlists()->append(summary.id, summary.name, playlist.songs);
         if (playlist.id == -1)
         {
-            mark_playlist_unreadable(playlist_item, summary.name);
+            playlist_item->mark_unreadable();
             if (load_error_.isEmpty())
             {
                 load_error_ = "部分歌单读取失败，其中的歌曲没有显示。\n原有数据没有改动，请重新启动程序后再试。";
@@ -1378,7 +1375,10 @@ void playlist_window::on_playlist_removed(qint64 playlist_id)
     update_empty_hint();
 }
 
-void playlist_window::on_playlist_renamed(qint64 playlist_id) { on_songs_changed(playlist_id); }
+void playlist_window::on_playlist_renamed(qint64 playlist_id, const QString& name)
+{
+    if (auto* item = find_item_by_id(song_tree_widget_, playlist_id)) item->rename(name);
+}
 
 void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed)
 {
@@ -1439,7 +1439,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     if (playlist.id == -1)
     {
         // 保留原有显示和播放状态，读取恢复后下次刷新会更新。
-        mark_playlist_unreadable(item, item->text(0).section(" [", 0, -2));
+        item->mark_unreadable();
         return;
     }
     // 批量或连续移除时，只计算原分界点前仍留在本歌单的歌曲。
@@ -1653,14 +1653,15 @@ void playlist_window::on_rename_playlist_action()
 
 void playlist_window::edit_playlist_name(qint64 playlist_id, const QString& text)
 {
-    const QString default_name = playlist_id == -1 ? "新建歌单" : playlist_manager_->get_playlist_by_id(playlist_id).name;
+    auto* item = find_item_by_id(song_tree_widget_, playlist_id);
+    const QString default_name = item ? item->playlist_name() : QStringLiteral("新建歌单");
     auto* editor = new quick_editor(text.isEmpty() ? default_name : text, this);
     connect(editor, &quick_editor::editing_finished, this, [this, playlist_id](bool accepted, const QString& name)
     {
         if (accepted) save_playlist_name(playlist_id, name.trimmed());
     });
 
-    if (playlist_row* item = find_item_by_id(song_tree_widget_, playlist_id))
+    if (item)
     {
         editor->move(song_tree_widget_->viewport()->mapToGlobal(song_tree_widget_->visualItemRect(item).topLeft()));
     }
@@ -1697,7 +1698,7 @@ void playlist_window::on_delete_playlist_action()
         return;
     }
     const qint64 playlist_id = context_menu_item_->data(0, Qt::UserRole).toLongLong();
-    const QString playlist_name = playlist_manager_->get_playlist_by_id(playlist_id).name;
+    const QString playlist_name = context_menu_item_->playlist_name();
 
     if (confirm_action(this, "删除歌单", QString("确定要删除歌单“%1”吗？此操作无法撤销，音乐文件不会被删除。").arg(playlist_name), "删除"))
     {
@@ -1738,7 +1739,7 @@ void playlist_window::show_add_menu(QPushButton* add_button)
         for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
         {
             playlist_row* playlist_item = song_tree_widget_->topLevelItem(i);
-            QAction* action = targets->addAction(playlist_manager_->get_playlist_by_id(playlist_item->data(0, Qt::UserRole).toLongLong()).name);
+            QAction* action = targets->addAction(playlist_item->playlist_name());
             action->setData(QVariantList{static_cast<int>(source), i});
             action->setCheckable(true);
             action->setChecked(playlist_item == current);

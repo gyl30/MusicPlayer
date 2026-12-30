@@ -56,7 +56,7 @@ class playlist_manager : public QObject
    signals:
     void playlist_added(const Playlist& new_playlist);
     void playlist_removed(qint64 playlist_id);
-    void playlist_renamed(qint64 playlist_id);
+    void playlist_renamed(qint64 playlist_id, const QString& name);
     void songs_changed_in_playlist(qint64 playlist_id);
     // 后台扫描写入了时长和标签的歌曲，以文件路径为键。
     void songs_scanned(const QMap<QString, scanned_song>& results);

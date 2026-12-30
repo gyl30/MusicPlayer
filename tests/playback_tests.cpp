@@ -1525,7 +1525,6 @@ private slots:
         tree->playlists()->replace(group, {1, "歌单1", {{"/a", "a", 71000, "歌曲1", {}, {}}, {"/b", "b", 71000, "Song1", {}, {}}}});
         auto* song = group->child(0);
         auto* latin = group->child(1);
-        group->set_title("歌单1");
         group->setExpanded(true);
         const QImage image = viewport_image(tree);
         // 行内 [left, right) 中最后一个字符的底部相对行顶的位置。
@@ -1544,6 +1543,11 @@ private slots:
             };
             int x = right - 1;
             while (x > left && column(x) < 0) --x;
+            if (item == group)
+            {
+                while (x > left && column(x) >= 0) --x;
+                while (x > left && column(x) < 0) --x;
+            }
             int bottom = -1;
             for (; x > left && column(x) >= 0; --x) bottom = qMax(bottom, column(x));
             return bottom;
@@ -3421,8 +3425,9 @@ private slots:
         QVERIFY(manager->create_new_playlist("目标"));
         const qint64 first_id = manager->get_all_playlists().first().id;
         const qint64 target_id = manager->get_all_playlists().last().id;
-        const auto menus = click_add_button(window, {"添加文件", "目标"}, tone_);
-        QCOMPARE(menus, QList<QStringList>({{"添加文件", "添加文件夹"}, {"默认列表", "目标"}}));
+        QVERIFY(manager->rename_playlist(target_id, "目标 [2026]"));
+        const auto menus = click_add_button(window, {"添加文件", "目标 [2026]"}, tone_);
+        QCOMPARE(menus, QList<QStringList>({{"添加文件", "添加文件夹"}, {"默认列表", "目标 [2026]"}}));
         QCOMPARE(manager->get_playlist_by_id(target_id).songs.size(), 1);
         QCOMPARE(manager->get_playlist_by_id(first_id).songs.size(), 0);
     }

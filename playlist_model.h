@@ -25,7 +25,9 @@ class playlist_row
     QVariant data(int column, int role) const;
     QString text(int column) const { return data(column, Qt::DisplayRole).toString(); }
     void set_playing(bool playing);
-    void set_title(const QString& title);
+    QString playlist_name() const;
+    void rename(const QString& name);
+    void mark_unreadable();
 
     bool isHidden() const;
     bool isExpanded() const;

@@ -56,7 +56,7 @@ class playlist_window : public QMainWindow
 
     void on_playlist_added(const Playlist& new_playlist);
     void on_playlist_removed(qint64 playlist_id);
-    void on_playlist_renamed(qint64 playlist_id);
+    void on_playlist_renamed(qint64 playlist_id, const QString& name);
     void on_songs_changed(qint64 playlist_id);
     void on_paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed);
 

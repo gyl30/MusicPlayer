@@ -242,7 +242,7 @@ bool playlist_manager::rename_playlist(qint64 id, const QString& new_name)
     {
         return false;
     }
-    emit playlist_renamed(id);
+    emit playlist_renamed(id, new_name);
     return true;
 }
 
