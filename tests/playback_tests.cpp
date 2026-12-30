@@ -3666,6 +3666,36 @@ private slots:
         search->clear();
         QCoreApplication::processEvents();
         QCOMPARE(count(), 4099);
+
+        auto* hidden = list->child(1);
+        tree->setCurrentItem(hidden);
+        kept->setSelected(true);
+        kept->set_playing(true);
+        search->setText("音乐 4");
+        QTRY_VERIFY(hidden->isHidden() && !kept->isHidden());
+        const QPersistentModelIndex survivor(tree->playlists()->index_of(kept));
+        auto* removed = tree->playlists()->find_song(list, "/bench/40.wav");
+        const QPersistentModelIndex discarded(tree->playlists()->index_of(removed));
+        QVERIFY(discarded.isValid());
+        const int visible = count();
+        QList<qint64> ids{42, 1, 40};
+        for (int i = 100; i < 170; ++i) ids.append(i);
+        QVERIFY(manager->remove_playlist_links(id, ids));
+        QCOMPARE(count(), visible - 2);
+        QVERIFY(!discarded.isValid());
+        QCOMPARE(survivor.data().toString(), QString("音乐 4100"));
+        QVERIFY(kept->isSelected());
+        QVERIFY(kept->data(0, kPlayingRole).toBool());
+        search->clear();
+        QCOMPARE(list->childCount(), 4026);
+        QCOMPARE(list->child(0), hidden);
+        QVERIFY(hidden->isSelected());
+        QCOMPARE(tree->currentItem(), hidden);
+        QCOMPARE(list->indexOfChild(kept), 4024);
+        QVERIFY(manager->add_songs_to_playlist(id, {"/bench/40.wav"}));
+        QCOMPARE(list->child(4026)->text(0), QString("音乐 40"));
+        QVERIFY(!list->child(4026)->data(0, kPlayingRole).toBool());
+        QVERIFY(!list->child(4026)->isSelected());
     }
 
     void large_playlist_ui()

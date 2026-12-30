@@ -1335,45 +1335,57 @@ void playlist_window::on_songs_changed(qint64 playlist_id, const playlist_delta&
         return;
     }
 
-    const bool incremental = item->indexed() && !item->unreadable() && (!delta.appended.isEmpty() || !delta.removed.isEmpty());
-    auto snapshot = incremental
-        ? playlist_catalog::snapshot{{playlist_id, item->playlist_name(), {}}, item->updated_ids(delta)}
-        : playlist_catalog::load(*playlist_manager_, playlist_id, item->playlist_name());
-    const auto& playlist = snapshot.playlist;
-    if (playlist.id == -1)
+    const auto edit = item->prepare_edit(delta);
+    playlist_catalog::snapshot snapshot;
+    if (!edit)
     {
-        // 保留原有显示和播放状态，读取恢复后下次刷新会更新。
-        item->mark_unreadable();
-        return;
+        snapshot = playlist_catalog::load(*playlist_manager_, playlist_id, item->playlist_name());
+        if (snapshot.playlist.id == -1)
+        {
+            // 保留原有显示和播放状态，读取恢复后下次刷新会更新。
+            item->mark_unreadable();
+            return;
+        }
     }
     const bool playing_here = playlist_id == queue_.playlist_id();
     const bool was_attached = playing_here && !queue_.detached();
+    bool retained = false;
     if (playing_here)
     {
         controller_->prepare_next({});
         preload_requested_ = false;
         int prefix = queue_.index();
-        if (prefix > 0 && item->indexed() && !snapshot.ids.isEmpty() && snapshot.size() < item->childCount())
+        if (edit)
+        {
+            const auto& rows = edit->removed_rows;
+            const auto it = std::lower_bound(rows.cbegin(), rows.cend(), prefix);
+            retained = was_attached && (it == rows.cend() || *it != prefix);
+            prefix -= static_cast<int>(it - rows.cbegin());
+        }
+        else if (prefix > 0 && item->indexed() && !snapshot.ids.isEmpty() && snapshot.size() < item->childCount())
             prefix = item->surviving_prefix(prefix, snapshot.ids);
         else if (prefix > 0 && snapshot.size() < item->childCount())
         {
             QSet<QString> before;
             for (int i = 0; i < prefix; ++i)
                 before.insert(item->child(i)->data(0, Qt::UserRole).toString());
-            prefix = static_cast<int>(std::count_if(playlist.songs.cbegin(), playlist.songs.cend(),
+            prefix = static_cast<int>(std::count_if(snapshot.playlist.songs.cbegin(), snapshot.playlist.songs.cend(),
                 [&](const Song& song) { return before.contains(song.file_path); }));
         }
-        queue_.detach(prefix, static_cast<int>(snapshot.size()));
+        const auto count = edit ? item->childCount() - edit->removed_rows.size() + edit->appended.size() : snapshot.size();
+        queue_.detach(prefix, static_cast<int>(count));
     }
     if (context_menu_item_ != nullptr && context_menu_item_->parent() == item)
     {
         context_menu_item_ = nullptr;
     }
-    song_tree_widget_->playlists()->replace(item, playlist, std::move(snapshot.ids), incremental ? delta : playlist_delta{});
+    auto* model = song_tree_widget_->playlists();
+    if (edit) model->patch(item, *edit);
+    else model->replace(item, snapshot.playlist, std::move(snapshot.ids));
     apply_song_filter();
 
     if (!queue_.detached()) return;
-    auto* current = find_song_child_by_path(item, queue_.path());
+    auto* current = retained ? item->child(queue_.index()) : find_song_child_by_path(item, queue_.path());
     if (!current && was_attached)
     {
         // 跨歌单移动时，目标歌单可能已先完成刷新。

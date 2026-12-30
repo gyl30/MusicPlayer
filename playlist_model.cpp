@@ -3,6 +3,7 @@
 #include <QTimer>
 #include <QStringMatcher>
 #include <QVarLengthArray>
+#include <deque>
 #include <numeric>
 #include <algorithm>
 
@@ -40,6 +41,15 @@ struct playlist_group
         header.source_ = index;
     }
 
+    playlist_row& append_row()
+    {
+        auto* item = unused.isEmpty() ? &pool.emplace_back() : unused.takeLast();
+        item->group_ = this;
+        item->source_ = count();
+        rows.push_back(item);
+        return *item;
+    }
+
     int count() const { return static_cast<int>(rows.size()); }
     int visible_count() const { return filtered ? static_cast<int>(hits.size()) : count(); }
     int visible_row(int source) const
@@ -56,7 +66,11 @@ struct playlist_group
     bool search_failed = false;
     bool awaiting_filter = false;
     playlist_row header;
-    std::vector<std::unique_ptr<playlist_row>> rows;
+    // QModelIndex 持有行地址。编辑顺序时只移动指针。
+    std::deque<playlist_row> pool;
+    QList<playlist_row*> unused;
+    std::vector<playlist_row*> rows;
+    std::vector<playlist_track*> tracks;
     QList<qint64> ids;
     QList<int> hits;
     bool filtered = false;
@@ -67,7 +81,7 @@ struct playlist_group
 
 playlist_row* playlist_row::parent() const { return this == &group_->header ? nullptr : &group_->header; }
 int playlist_row::childCount() const { return parent() ? 0 : group_->count(); }
-playlist_row* playlist_row::child(int row) const { return row >= 0 && row < childCount() ? group_->rows[row].get() : nullptr; }
+playlist_row* playlist_row::child(int row) const { return row >= 0 && row < childCount() ? group_->rows[row] : nullptr; }
 int playlist_row::indexOfChild(const playlist_row* song) const { return song && song->parent() == this ? song->source_ : -1; }
 playlist_view* playlist_row::view() const { return group_->view; }
 
@@ -85,23 +99,24 @@ QVariant playlist_row::data(int column, int role) const
         return {};
     }
     if (column == 0 && role == kPlayingRole) return playing_;
-    if (!track_ && role != Qt::DisplayRole && role != Qt::EditRole && role != Qt::ToolTipRole &&
+    const auto* track = group_->tracks.empty() ? nullptr : group_->tracks[source_];
+    if (!track && role != Qt::DisplayRole && role != Qt::EditRole && role != Qt::ToolTipRole &&
         role != Qt::UserRole && role != kArtistRole && role != kAlbumRole && role != kSearchTextRole) return {};
-    const auto* cached = track_ ? nullptr : view()->playlists()->materialize(*this);
-    if (!track_ && !cached) return {};
-    const auto song = [&] { return track_ ? track_->song() : *cached; };
-    const auto duration = track_ ? track_->duration_ms : cached->duration_ms;
+    const auto* cached = track ? nullptr : view()->playlists()->materialize(*this);
+    if (!track && !cached) return {};
+    const auto song = [&] { return track ? track->song() : *cached; };
+    const auto duration = track ? track->duration_ms : cached->duration_ms;
     if (column == 0)
     {
         switch (role)
         {
             case Qt::DisplayRole:
             case Qt::EditRole: return song_display_title(song());
-            case Qt::UserRole: return track_ ? track_->path : cached->file_path;
+            case Qt::UserRole: return track ? track->path : cached->file_path;
             case Qt::ToolTipRole: return song_tooltip_lines(song()).join('\n');
             case kArtistRole: return song_display_artist(song());
             case kAlbumRole: return song_display_album(song());
-            case kSearchTextRole: return track_ ? track_->search : song_search_text(*cached);
+            case kSearchTextRole: return track ? track->search : song_search_text(*cached);
         }
     }
     else
@@ -116,16 +131,24 @@ QVariant playlist_row::data(int column, int role) const
 QString playlist_row::playlist_name() const { return group_->name; }
 bool playlist_row::indexed() const { return !group_->ids.isEmpty(); }
 
-QList<qint64> playlist_row::updated_ids(const playlist_delta& delta) const
+std::optional<playlist_edit> playlist_row::prepare_edit(const playlist_delta& delta) const
 {
-    auto ids = group_->ids;
-    if (!delta.removed.isEmpty())
+    if (!indexed() || unreadable() || (delta.removed.isEmpty() && delta.appended.isEmpty())) return {};
+
+    playlist_edit edit;
+    edit.appended = delta.appended;
+    if (delta.removed.size() == 1)
+    {
+        const auto pos = group_->ids.indexOf(delta.removed.first());
+        if (pos >= 0) edit.removed_rows.append(static_cast<int>(pos));
+    }
+    else if (!delta.removed.isEmpty())
     {
         const QSet<qint64> removed(delta.removed.cbegin(), delta.removed.cend());
-        ids.removeIf([&](qint64 id) { return removed.contains(id); });
+        for (int i = 0; i < group_->count(); ++i)
+            if (removed.contains(group_->ids.at(i))) edit.removed_rows.append(i);
     }
-    ids.append(delta.appended);
-    return ids;
+    return edit;
 }
 
 int playlist_row::surviving_prefix(int end, const QList<qint64>& next) const
@@ -224,7 +247,7 @@ QModelIndex playlist_model::index(int row, int column, const QModelIndex& parent
     if (!hasIndex(row, column, parent)) return {};
     if (!parent.isValid()) return createIndex(row, column, &groups_[row]->header);
     auto* list = entry(parent)->group_;
-    return createIndex(row, column, list->rows[list->filtered ? list->hits.at(row) : row].get());
+    return createIndex(row, column, list->rows[list->filtered ? list->hits.at(row) : row]);
 }
 
 QModelIndex playlist_model::parent(const QModelIndex& index) const
@@ -292,7 +315,7 @@ void playlist_model::bind(playlist_row& row, const Song& song)
         track.assign(song);
         change_duration(song.duration_ms, 1);
     }
-    row.track_ = &track;
+    row.group_->tracks.push_back(&track);
     track.references.append(&row);
 }
 
@@ -321,21 +344,19 @@ void playlist_model::load(playlist_group& group, const QList<Song>& songs, QList
     group.ids = std::move(ids);
     if (!group.ids.isEmpty()) store_->prepare();
     if (tracks_.empty() && !songs.isEmpty()) tracks_.reserve(songs.size());
-    group.rows.resize(group.ids.isEmpty() ? songs.size() : group.ids.size());
-    for (int i = 0; i < group.count(); ++i)
+    const auto count = group.ids.isEmpty() ? songs.size() : group.ids.size();
+    group.rows.reserve(count);
+    group.tracks.reserve(songs.size());
+    for (int i = 0; i < count; ++i)
     {
-        group.rows[i] = std::make_unique<playlist_row>();
-        auto& row = *group.rows[i];
-        row.group_ = &group;
-        row.source_ = i;
+        auto& row = group.append_row();
         if (group.ids.isEmpty()) bind(row, songs[i]);
     }
 }
 
 void playlist_model::unbind(playlist_row& row)
 {
-    if (!row.track_) return;
-    auto& track = *row.track_;
+    auto& track = *row.group_->tracks[row.source_];
     track.references.removeOne(&row);
     if (!track.references.isEmpty()) return;
     change_duration(track.duration_ms, -1);
@@ -344,7 +365,11 @@ void playlist_model::unbind(playlist_row& row)
 
 void playlist_model::release(playlist_group& group)
 {
-    for (auto& row : group.rows) unbind(*row);
+    if (group.ids.isEmpty())
+        for (auto* row : group.rows) unbind(*row);
+    group.tracks.clear();
+    group.pool.clear();
+    group.unused.clear();
     group.hidden_selection.clear();
     group.hidden_current = -1;
     group.rows.clear();
@@ -385,48 +410,113 @@ void playlist_model::remove(playlist_row* list)
     update_width();
 }
 
-bool playlist_model::patch(playlist_group& group, const playlist_delta& delta)
+void playlist_model::remove_rows(playlist_group& group, const QList<int>& removed)
 {
-    if (group.awaiting_filter || group.search_failed || delta.removed.size() + delta.appended.size() > 64)
-        return false;
-    QList<Song> songs;
-    for (const auto id : delta.appended)
-    {
-        auto song = playlist_catalog::read(id);
-        if (!song) return false;
-        songs.append(std::move(*song));
-    }
     const auto root = index_of(&group.header);
-    if (!delta.removed.isEmpty()) lazy_durations_.clear();
-    for (const auto id : delta.removed)
+    int first = -1, last = -1, visible = 0;
+    for (const int pos : removed)
     {
-        const int pos = static_cast<int>(group.ids.indexOf(id));
-        if (pos < 0) continue;
-        const int visible = group.visible_row(pos);
-        if (visible >= 0) beginRemoveRows(root, visible, visible);
-        unbind(*group.rows[pos]);
-        group.rows.erase(group.rows.begin() + pos);
-        group.ids.removeAt(pos);
-        for (int i = pos; i < group.count(); ++i) group.rows[i]->source_ = i;
-        const auto shift = [pos](QList<int>& rows)
-        {
-            rows.removeOne(pos);
-            for (auto& i : rows) if (i > pos) --i;
-        };
-        shift(group.hits);
-        shift(group.hidden_selection);
-        if (group.hidden_current == pos) group.hidden_current = -1;
-        if (group.hidden_current > pos) --group.hidden_current;
-        if (visible >= 0) endRemoveRows();
+        const int row = group.visible_row(pos);
+        if (row < 0) continue;
+        if (first < 0) first = row;
+        last = row;
+        ++visible;
     }
+    // 非连续删除一次压缩顺序，再按稳定行地址重映射 Qt 持久索引。
+    const bool layout = visible && last - first + 1 != visible;
+    QModelIndexList before;
+    if (layout)
+    {
+        emit layoutAboutToBeChanged({root});
+        before = persistentIndexList();
+    }
+    else if (first >= 0) beginRemoveRows(root, first, last);
+
+    lazy_durations_.clear();
+    for (const int pos : removed)
+    {
+        auto* row = group.rows[pos];
+        row->source_ = -1;
+        row->playing_ = false;
+        group.unused.append(row);
+    }
+    int dest = removed.first();
+    for (int i = dest; i < group.count(); ++i)
+    {
+        auto* row = group.rows[i];
+        if (row->source_ < 0) continue;
+        row->source_ = dest;
+        group.rows[dest] = row;
+        group.ids[dest++] = group.ids.at(i);
+    }
+    group.rows.resize(dest);
+    group.ids.resize(dest);
+    const auto shifted = [&](int pos)
+    {
+        const auto it = std::lower_bound(removed.cbegin(), removed.cend(), pos);
+        if (it != removed.cend() && *it == pos) return -1;
+        return pos - static_cast<int>(it - removed.cbegin());
+    };
+    for (auto* rows : {&group.hits, &group.hidden_selection})
+    {
+        for (int& pos : *rows) pos = shifted(pos);
+        rows->removeAll(-1);
+    }
+    group.hidden_current = shifted(group.hidden_current);
+    if (group.filtered && group.hits.size() == group.count())
+    {
+        group.filtered = false;
+        group.hits.clear();
+    }
+
+    if (layout)
+    {
+        QModelIndexList after;
+        after.reserve(before.size());
+        for (const auto& idx : before) after.append(index_of(entry(idx), idx.column()));
+        changePersistentIndexList(before, after);
+        emit layoutChanged({root});
+    }
+    else if (first >= 0) endRemoveRows();
+    if (group.rows.empty())
+    {
+        group.pool.clear();
+        group.unused.clear();
+    }
+}
+
+void playlist_model::patch(playlist_row* list, const playlist_edit& edit)
+{
+    auto& group = *list->group_;
+    if (!edit.removed_rows.isEmpty()) remove_rows(group, edit.removed_rows);
+
+    QList<Song> songs;
+    const bool reload = group.awaiting_filter || group.search_failed || edit.appended.size() > 64;
+    if (!reload)
+    {
+        for (const auto id : edit.appended)
+        {
+            auto song = playlist_catalog::read(id);
+            if (!song) break;
+            songs.append(std::move(*song));
+        }
+    }
+    if (reload || songs.size() != edit.appended.size())
+    {
+        auto ids = group.ids;
+        ids.append(edit.appended);
+        replace(list, {group.id, group.name, {}}, std::move(ids));
+        return;
+    }
+
+    const auto root = index_of(list);
     for (int i = 0; i < songs.size(); ++i)
     {
+        const auto& song = songs.at(i);
+        const auto id = edit.appended.at(i);
         const int pos = group.count();
-        auto row = std::make_unique<playlist_row>();
-        row->group_ = &group;
-        row->source_ = pos;
-        store_->update(delta.appended.at(i), songs.at(i));
-        const bool show = keyword_.isEmpty() || song_search_text(songs.at(i)).contains(keyword_, Qt::CaseInsensitive);
+        store_->update(id, song);
+        const bool show = keyword_.isEmpty() || song_search_text(song).contains(keyword_, Qt::CaseInsensitive);
         const int visible = group.visible_count();
         if (show) beginInsertRows(root, visible, visible);
         if (!show && !group.filtered)
@@ -436,23 +526,21 @@ bool playlist_model::patch(playlist_group& group, const playlist_delta& delta)
             std::iota(group.hits.begin(), group.hits.end(), 0);
         }
         if (show && group.filtered) group.hits.append(pos);
-        group.ids.append(delta.appended.at(i));
-        group.rows.push_back(std::move(row));
+        group.ids.append(id);
+        group.append_row();
         if (show) endInsertRows();
     }
     changed(&group.header);
     update_width();
-    return true;
 }
 
-void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids, const playlist_delta& delta)
+void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids)
 {
     const auto size = ids.isEmpty() ? playlist.songs.size() : ids.size();
     auto& group = *list->group_;
     const QModelIndex root = index_of(list);
     const int count = group.visible_count();
     const bool expanded = list->isExpanded();
-    if ((!delta.removed.isEmpty() || !delta.appended.isEmpty()) && patch(group, delta)) return;
     if (list->indexed() || !ids.isEmpty())
     {
         lazy_durations_.clear();
@@ -492,10 +580,10 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     const bool refine = !changed_groups && !keyword_.isEmpty() && keyword.contains(keyword_, Qt::CaseInsensitive);
     const QStringMatcher matcher(keyword, Qt::CaseInsensitive);
     const auto cached = clearing ? nullptr : store_->search();
-    const auto matches = [&](playlist_row& row)
+    const auto matches = [&](const playlist_group& group, int i)
     {
-        if (row.group_->search_failed) return false;
-        const auto text = row.track_ ? QStringView(row.track_->search) : store_->text(row.group_->ids.at(row.source_), cached.get());
+        if (group.search_failed) return false;
+        const auto text = group.ids.isEmpty() ? QStringView(group.tracks[i]->search) : store_->text(group.ids.at(i), cached.get());
         return keyword.size() == 1 ? text.contains(keyword.front(), Qt::CaseInsensitive) : matcher.indexIn(text) >= 0;
     };
 
@@ -533,7 +621,7 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
                 QList<int> toggles;
                 const auto rows = changed_groups->constFind(list.get());
                 for (int i : *rows)
-                    if (matches(*list->rows[i]) != (list->visible_row(i) >= 0)) toggles.append(i);
+                    if (matches(*list, i) != (list->visible_row(i) >= 0)) toggles.append(i);
                 if (toggles.isEmpty()) continue;
                 std::sort(toggles.begin(), toggles.end());
                 QList<int> all;
@@ -548,12 +636,12 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
             else if (can_refine && list->filtered)
             {
                 for (int i : std::as_const(list->hits))
-                    if (matches(*list->rows[i])) hits.append(i);
+                    if (matches(*list, i)) hits.append(i);
             }
             else
             {
                 for (int i = 0; i < list->count(); ++i)
-                    if (matches(*list->rows[i])) hits.append(i);
+                    if (matches(*list, i)) hits.append(i);
             }
         }
         const bool filtered = !clearing && hits.size() != list->count();
@@ -564,9 +652,9 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
             current = view_->currentItem();
             for (const auto& group : groups_)
             {
-                for (int i : std::as_const(group->hidden_selection)) selected.append(group->rows[i].get());
+                for (int i : std::as_const(group->hidden_selection)) selected.append(group->rows[i]);
                 group->hidden_selection.clear();
-                if (!current && group->hidden_current >= 0) current = group->rows[group->hidden_current].get();
+                if (!current && group->hidden_current >= 0) current = group->rows[group->hidden_current];
                 group->hidden_current = -1;
             }
             beginResetModel();
@@ -621,7 +709,7 @@ void playlist_model::update_tags(const QMap<QString, scanned_song>& results)
                 cached = true;
             }
             affected[list.get()].append(static_cast<int>(pos));
-            updated.append(list->rows[pos].get());
+            updated.append(list->rows[pos]);
         }
         auto found = tracks_.find(it.key());
         if (found == tracks_.end()) continue;

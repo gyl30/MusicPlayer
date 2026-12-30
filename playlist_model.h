@@ -5,6 +5,7 @@
 #include <QTreeView>
 #include <QFutureWatcher>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -16,6 +17,12 @@ class playlist_view;
 class playlist_model;
 struct playlist_group;
 struct playlist_track;
+
+struct playlist_edit
+{
+    QList<int> removed_rows;
+    QList<track_id> appended;
+};
 
 // 播放、拖放和选择使用歌单原序，搜索只改变视图行号。
 class playlist_row
@@ -33,7 +40,7 @@ class playlist_row
     void mark_unreadable();
     bool unreadable() const;
     bool indexed() const;
-    QList<qint64> updated_ids(const playlist_delta& delta) const;
+    std::optional<playlist_edit> prepare_edit(const playlist_delta& delta) const;
     int surviving_prefix(int end, const QList<qint64>& next) const;
 
     bool isHidden() const;
@@ -47,7 +54,6 @@ class playlist_row
     friend class playlist_model;
     friend struct playlist_group;
     playlist_group* group_ = nullptr;
-    playlist_track* track_ = nullptr;
     int source_ = -1;
     bool playing_ = false;
 };
@@ -72,7 +78,8 @@ class playlist_model final : public QAbstractItemModel
     playlist_row* append(qint64 id, const QString& name, const QList<Song>& songs);
     playlist_row* append(playlist_catalog::snapshot snapshot);
     void remove(playlist_row* list);
-    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {}, const playlist_delta& delta = {});
+    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {});
+    void patch(playlist_row* list, const playlist_edit& edit);
     bool prepare_filter(QFutureWatcher<void>& pending) const;
     std::shared_ptr<track_store> store() const { return store_; }
     void filter(const QString& keyword);
@@ -89,7 +96,7 @@ class playlist_model final : public QAbstractItemModel
     void load(playlist_group& group, const QList<Song>& songs, QList<qint64> ids);
     void release(playlist_group& group);
     void unbind(playlist_row& row);
-    bool patch(playlist_group& group, const playlist_delta& delta);
+    void remove_rows(playlist_group& group, const QList<int>& removed);
     void change_duration(qint64 ms, int delta);
     void project(const QString& keyword, const QHash<playlist_group*, QList<int>>* changed_groups);
 
