@@ -8,6 +8,8 @@
 #include <QUuid>
 #include <QSqlError>
 #include <cstring>
+#include <limits>
+#include <algorithm>
 
 extern "C"
 {
@@ -157,7 +159,66 @@ std::shared_ptr<library_catalog> library_order_cache::restore()
     return {};
 }
 
-bool library_order_cache::merge(library_catalog& catalog) const
+std::shared_ptr<library_catalog> library_order_cache::refresh(QSqlDatabase db) const
+{
+    if (!previous_ || dirty_.size() > 4) return {};
+    auto catalog = std::make_shared<library_catalog>(mode_);
+    auto& ids = catalog->ids;
+    ids.reserve(previous_->ids.size());
+    for (auto id : std::as_const(previous_->ids))
+        if (!dirty_.contains(id >> search_blocks::shift)) ids.append(id);
+    const auto retained = ids.size();
+
+    QSqlQuery rows(db);
+    rows.setForwardOnly(true);
+    if (!rows.prepare("SELECT song_id,file_name,title,artist,album FROM Songs WHERE song_id BETWEEN ? AND ? ORDER BY song_id")) return {};
+    const auto song = [](const QSqlQuery& row)
+    {
+        return Song{{}, row.value(1).toString(), 0, row.value(2).toString(), row.value(3).toString(), row.value(4).toString()};
+    };
+    QHash<track_id, Song> changed;
+    auto ranges = dirty_.values();
+    std::sort(ranges.begin(), ranges.end());
+    for (const auto block : std::as_const(ranges))
+    {
+        if (block < (std::numeric_limits<track_id>::min() >> search_blocks::shift) ||
+            block > (std::numeric_limits<track_id>::max() >> search_blocks::shift)) return {};
+        const auto start = block * search_blocks::size;
+        rows.bindValue(0, start);
+        rows.bindValue(1, start + (search_blocks::size - 1));
+        if (!rows.exec()) return {};
+        while (rows.next())
+        {
+            const auto id = rows.value(0).toLongLong();
+            ids.append(id);
+            changed.insert(id, song(rows));
+        }
+        if (rows.lastError().isValid()) return {};
+    }
+    std::inplace_merge(ids.begin(), ids.begin() + retained, ids.end());
+    if (!rows.prepare("SELECT song_id,file_name,title,artist,album FROM Songs WHERE song_id=?")) return {};
+    QHash<int, song_sort_key> keys;
+    bool ok = true;
+    const auto lookup = [&](int pos) -> song_sort_key
+    {
+        const auto found = keys.constFind(pos);
+        if (found != keys.cend()) return found.value();
+        const auto id = ids.at(pos);
+        auto value = changed.value(id);
+        if (!changed.contains(id))
+        {
+            rows.bindValue(0, id);
+            if (rows.exec() && rows.next()) value = song(rows);
+            else ok = false;
+        }
+        return *keys.insert(pos, {song_display_title(value), song_display_artist(value), value.file_name});
+    };
+    if (!merge(*catalog, changed, lookup) || !ok) return {};
+    return catalog;
+}
+
+bool library_order_cache::merge(library_catalog& catalog, const QHash<track_id, Song>& changed,
+                                const library_catalog::key_lookup& lookup) const
 {
     if (!previous_) return false;
     const auto& old = *previous_;
@@ -169,7 +230,8 @@ bool library_order_cache::merge(library_catalog& catalog) const
         const auto id = catalog.ids.at(i);
         if (dirty_.contains(id >> search_blocks::shift))
         {
-            additions[catalog.rows.at(i).section].append(i);
+            const auto section = lookup ? library_catalog::section_for(mode_, changed.value(id)) : catalog.rows.at(i).section;
+            additions[section].append(i);
             continue;
         }
         while (pos < old.ids.size() && old.ids.at(pos) < id) ++pos;
@@ -182,7 +244,7 @@ bool library_order_cache::merge(library_catalog& catalog) const
         for (auto& member : group.members) member = remap.at(member);
         group.members.removeAll(-1);
     }
-    catalog.reorder(QBitArray(catalog.ids.size()), std::move(additions));
+    catalog.reorder(QBitArray(catalog.ids.size()), std::move(additions), lookup);
     return true;
 }
 

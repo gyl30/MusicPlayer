@@ -1522,6 +1522,26 @@ private slots:
         QVERIFY(updated && updated != first.result());
         QCOMPARE(updated->paths(), reference.paths());
         QVERIFY(first.result()->paths() != updated->paths());
+
+        const auto initial = manager.tracks()->snapshot();
+        QVERIFY(q.exec("UPDATE Songs SET title='批量更新' WHERE song_id BETWEEN 1 AND 512"));
+        QMap<QString, scanned_song> batch;
+        for (int i = 1; i <= 512; ++i)
+            batch.insert(QString("/test/%1").arg(i), {1000, "批量更新", "歌手", QString("专辑 %1").arg(i % 3), i});
+        emit manager.songs_scanned(batch);
+        view.song_paths();
+        QTRY_VERIFY(manager.tracks()->snapshot() && manager.tracks()->snapshot() != initial);
+        view.set_filter("批量更新");
+        int matches = 0;
+        for (int row = 0; row < model->rowCount(); ++row) matches += model->rowCount(model->index(row, 0));
+        QCOMPARE(matches, 512);
+        view.set_filter({});
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/moved' WHERE song_id=4099"));
+        library_changes renamed;
+        renamed.renamed.insert(file, "/moved");
+        emit manager.library_changed(renamed);
+        QVERIFY(view.song_paths().contains("/moved"));
+        QCOMPARE(view.currentIndex().data(Qt::UserRole).toString(), QString("/moved"));
     }
 
     void library_order_blocks()
@@ -1536,8 +1556,14 @@ private slots:
         const auto read = [&](::library_grouping mode) { return library_catalog::read(file, mode, {}); };
         const auto check = [&](::library_grouping mode)
         {
+            const auto incremental = library_catalog::read(file, mode, {}, {}, library_catalog::detail::order_only);
+            QVERIFY(incremental);
             const auto result = read(mode);
             QVERIFY(result);
+            QCOMPARE(incremental->ids, result->ids);
+            QCOMPARE(incremental->groups.size(), result->groups.size());
+            for (int i = 0; i < result->groups.size(); ++i)
+                QCOMPARE(incremental->groups.at(i).members, result->groups.at(i).members);
             music_library_model reference(nullptr);
             reference.load(manager.get_library_songs(), mode, false);
             QCOMPARE(result->paths(), reference.paths());

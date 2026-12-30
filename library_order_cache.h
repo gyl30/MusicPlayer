@@ -11,7 +11,9 @@ class library_order_cache
    public:
     library_order_cache(QSqlDatabase db, library_grouping mode);
     std::shared_ptr<library_catalog> restore();
-    bool merge(library_catalog& catalog) const;
+    std::shared_ptr<library_catalog> refresh(QSqlDatabase db) const;
+    bool merge(library_catalog& catalog, const QHash<track_id, Song>& changed = {},
+               const library_catalog::key_lookup& lookup = {}) const;
     void save(const library_catalog& catalog) const;
 
    private:

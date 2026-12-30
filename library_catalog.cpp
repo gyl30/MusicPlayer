@@ -36,7 +36,16 @@ std::shared_ptr<library_catalog> library_catalog::read(const QString& file, libr
     if (!db.open() || !db.transaction()) return {};
     library_order_cache cache(db, mode);
     const auto order = cache.restore();
-    if (order && level == detail::order_only) return order;
+    if (level == detail::order_only)
+    {
+        if (order) return order;
+        if (auto updated = cache.refresh(db))
+        {
+            if (!db.commit()) return {};
+            cache.save(*updated);
+            return updated;
+        }
+    }
     if (order && preview) preview(std::make_shared<library_catalog>(*order));
     auto result = std::make_shared<library_catalog>(mode, std::move(index));
     QSqlQuery query(db);
