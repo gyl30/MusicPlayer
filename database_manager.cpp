@@ -258,6 +258,9 @@ bool database_manager::initialize()
         db_.close();
         return false;
     }
+    QSqlQuery index(db_);
+    if (!index.exec("CREATE INDEX IF NOT EXISTS PlaylistOrder ON PlaylistSongs(playlist_id, position, song_id)"))
+        LOG_WARN("创建歌单顺序索引失败 {}", index.lastError().text().toStdString());
     // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
     upgrade_song_tags(db_);
     return true;
