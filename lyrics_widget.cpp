@@ -55,6 +55,7 @@ lyrics_widget::~lyrics_widget() = default;
 void lyrics_widget::set_lyrics(const QList<LyricLine>& lyrics)
 {
     lyrics_ = lyrics;
+    row_heights_.clear();
     manual_scroll_hold_->stop();
     current_index_ = -1;
     next_index_ = 0;
@@ -144,6 +145,7 @@ int lyrics_widget::get_line_at_time(qint64 time_ms) const
 void lyrics_widget::update_fonts()
 {
     const bool reading = height() > kReadingHeight;
+    row_heights_.clear();
     font_normal_ = font();
     font_normal_.setPointSize(reading ? 12 : 10);
     font_active_ = font();
@@ -157,7 +159,11 @@ void lyrics_widget::update_fonts()
 void lyrics_widget::changeEvent(QEvent* event)
 {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::LayoutDirectionChange) normal_lines_.clear();
+    if (event->type() == QEvent::LayoutDirectionChange)
+    {
+        layout_dirty_ = true;
+        row_heights_.clear();
+    }
     if (event->type() != QEvent::FontChange) return;
     update_fonts();
     start_animation();
@@ -256,6 +262,14 @@ void lyrics_widget::mouseReleaseEvent(QMouseEvent* event)
     event->accept();
 }
 
+static bool has_stable_wrap(const QString& text)
+{
+    if (text.isEmpty() || text.front().isSpace() || text.back().isSpace()) return false;
+    return std::none_of(text.cbegin(), text.cend(), [](QChar c) {
+        return (c != ' ' && c.isSpace()) || c == QChar::SoftHyphen;
+    });
+}
+
 // 行的位置依赖前面所有行的折行高度。只计算到可见区域底部和当前行，往下滚动时接着计算。
 void lyrics_widget::ensure_layout(double scroll)
 {
@@ -274,33 +288,46 @@ void lyrics_widget::ensure_layout(double scroll)
     if (line_rects_.size() > current_index_ && y > bottom) return;
 
     const int max_width = width() - kLineHorizontalPadding * 2;
-    const auto height_at = [lines = lyrics_.constData(), max_width](const QFontMetrics& fm, qsizetype i)
+    const auto measure = [max_width](const QFontMetrics& fm, const QString& text)
     {
-        return fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, lines[i].text).height();
+        return fm.boundingRect(0, 0, max_width, 0, Qt::TextWordWrap | Qt::AlignCenter, text).size();
     };
     const int begin = static_cast<int>(line_rects_.size());
     const int end = current_index_ + 1;
     if (end - begin >= 128)
     {
         line_rects_.resize(end);
+        row_heights_.resize(end);
+        auto* heights = row_heights_.data();
+        const auto* lines = lyrics_.constData();
         auto* rows = line_rects_.data();
         QList<int> chunks;
         for (int i = begin; i < end; i += 32) chunks.append(i);
         QtConcurrent::blockingMap(&layout_pool_, chunks, [=, font = font_active_](int start)
         {
             const QFontMetrics fm(font);
-            for (int i = start; i < qMin(start + 32, end); ++i) rows[i] = QRectF(0, 0, max_width, height_at(fm, i));
+            for (int i = start; i < qMin(start + 32, end); ++i)
+            {
+                auto& height = heights[i];
+                if (max_width >= height.min_width && max_width <= height.max_width) continue;
+                const auto& text = lines[i].text;
+                const auto size = measure(fm, text);
+                // 斜体与回退字体的右侧伸出量可能不同。直体的居中包围框两端各留一像素取整。
+                const bool reusable = font.style() == QFont::StyleNormal && has_stable_wrap(text);
+                const int min_width = reusable ? size.width() + 2 : max_width;
+                height = {min_width, max_width, size.height()};
+            }
         });
         for (int i = begin; i < end; ++i)
         {
-            rows[i].moveTop(y);
+            rows[i] = QRectF(0, y, max_width, heights[i].height);
             y += rows[i].height() + line_spacing_;
         }
     }
     const QFontMetrics fm(font_active_);
     for (auto i = line_rects_.size(); i < lyrics_.size() && (i < end || y <= bottom); ++i)
     {
-        const int h = height_at(fm, i);
+        const int h = measure(fm, lyrics_.at(i).text).height();
         line_rects_.append(QRectF(0, y, max_width, h));
         y += h + line_spacing_;
     }

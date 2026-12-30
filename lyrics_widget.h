@@ -92,6 +92,13 @@ class lyrics_widget : public QWidget
    private:
     QList<LyricLine> lyrics_;
     QList<QRectF> line_rects_;
+    struct row_measurement
+    {
+        int min_width = 0;
+        int max_width = -1;
+        int height = 0;
+    };
+    QList<row_measurement> row_heights_;
     QThreadPool layout_pool_;
     QCache<int, QTextLayout> normal_lines_{48};
 

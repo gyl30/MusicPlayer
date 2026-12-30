@@ -3101,6 +3101,29 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(299000), 2000);
         lyrics.resize(420, 400);
         QTRY_COMPARE_WITH_TIMEOUT(line_at_center(), qint64(299000), 2000);
+
+        const QStringList mixed{"宽度改变后会自动折行 mixed text 123", "一行 文字\n译文", "　\n", "i…    ☀🙂🧒", "co\u00adoperate"};
+        for (int i = 0; i < lines.size(); ++i) lines[i].text = mixed[i % mixed.size()];
+        const auto at_offset = [&](int width) {
+            lyrics.resize(width, 400);
+            scroll(100000);
+            scroll(-12000);
+            return lyrics.grab().toImage();
+        };
+        for (bool italic : {false, true})
+        {
+            auto font = lyrics.font();
+            font.setItalic(italic);
+            lyrics.setFont(font);
+            lyrics.set_lyrics(lines);
+            lyrics.set_current_time(299000);
+            at_offset(420);
+            at_offset(308);
+            const auto resized = at_offset(287);
+            lyrics.set_lyrics(lines);
+            lyrics.set_current_time(299000);
+            QCOMPARE(resized, at_offset(287));
+        }
     }
 
     void title_marquee()
