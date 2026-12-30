@@ -1,10 +1,10 @@
 #include "music_library_model.h"
 
 #include <QFileInfo>
-#include <QStringMatcher>
 #include <algorithm>
 #include "song_delegate.h"
 #include "song_text.h"
+#include "song_search_matcher.h"
 #include "playlist_catalog.h"
 #include "track_store.h"
 #include "track_paths.h"
@@ -270,7 +270,7 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
     QHash<QString, QList<int>> additions;
     QList<int> updated;
     bool refilter = false;
-    const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
+    const song_search_matcher matcher(filter_);
     for (auto it = tags.cbegin(); it != tags.cend(); ++it)
     {
         const int pos = catalog_.positions.value(it.key(), -1);
@@ -290,7 +290,7 @@ void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
             additions[section];
             additions[item.section].append(pos);
         }
-        if (!filter_.isEmpty() && (locations_.at(pos).row >= 0) != (matcher.indexIn(catalog_.search_text(pos)) >= 0))
+        if (!filter_.isEmpty() && (locations_.at(pos).row >= 0) != matcher.matches(catalog_.search_text(pos)))
             refilter = true;
     }
     if (additions.isEmpty() && !refilter)
@@ -330,7 +330,7 @@ void music_library_model::filter(const QString& keyword)
 
 void music_library_model::project()
 {
-    const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
+    const song_search_matcher matcher(filter_);
     const auto current = preview() ? store_->snapshot() : nullptr;
     const auto* index = current ? current.get() : catalog_.index.get();
     locations_.resize(catalog_.ids.size());
@@ -353,7 +353,7 @@ void music_library_model::project()
                 const auto text = pending_text_.constFind(id);
                 const auto value = text != pending_text_.cend() ? QStringView(text.value()) :
                                    preview() ? store_->text(catalog_.ids.at(id), index) : catalog_.search_text(id);
-                if (matcher.indexIn(value) >= 0) group.hits.append(id);
+                if (matcher.matches(value)) group.hits.append(id);
             }
             if (catalog_.review && !group.hits.isEmpty()) group.hits = group.members;
         }

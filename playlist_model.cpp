@@ -1,7 +1,6 @@
 #include <QFileInfo>
 #include <QScrollBar>
 #include <QTimer>
-#include <QStringMatcher>
 #include <QVarLengthArray>
 #include <deque>
 #include <numeric>
@@ -13,6 +12,7 @@
 #include "filtered_selection_model.h"
 #include "song_delegate.h"
 #include "song_text.h"
+#include "song_search_matcher.h"
 
 struct playlist_track
 {
@@ -568,13 +568,13 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     const bool clearing = keyword.isEmpty();
     if (clearing && keyword_.isEmpty()) return;
     const bool refine = !changed_groups && !keyword_.isEmpty() && keyword.contains(keyword_, Qt::CaseInsensitive);
-    const QStringMatcher matcher(keyword, Qt::CaseInsensitive);
+    const song_search_matcher matcher(keyword);
     const auto cached = clearing ? nullptr : store_->search();
     const auto matches = [&](const playlist_group& group, int i)
     {
         if (group.search_failed) return false;
         const auto text = group.ids.isEmpty() ? QStringView(group.tracks[i]->search) : store_->text(group.ids.at(i), cached.get());
-        return keyword.size() == 1 ? text.contains(keyword.front(), Qt::CaseInsensitive) : matcher.indexIn(text) >= 0;
+        return keyword.size() == 1 ? text.contains(keyword.front(), Qt::CaseInsensitive) : matcher.matches(text);
     };
 
     QList<playlist_row*> selected;

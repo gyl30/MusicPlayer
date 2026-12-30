@@ -1685,6 +1685,24 @@ private slots:
         }
     }
 
+    void short_song_queries()
+    {
+        music_library_model model(nullptr);
+        const Song first{"/first", "a.wav", 1000, "9 Y9 AX9", "ΟΣ", "🎵"};
+        const Song other{"/other", "b.wav", 1000, "AX0 Y9", "ΟΑ", "🎶"};
+        model.load({{first, {}, 1}, {other, {}, 2}}, library_grouping::none, false);
+        for (const auto& query : QStringList{"x9", "ax9", "ος", "🎵"})
+        {
+            model.filter(query);
+            QCOMPARE(model.rowCount(), 1);
+            QCOMPARE(model.index(0, 0).data(Qt::UserRole).toString(), first.file_path);
+        }
+        model.filter("z9");
+        QCOMPARE(model.rowCount(), 0);
+        model.filter({});
+        QCOMPARE(model.rowCount(), 2);
+    }
+
     void library_title_order()
     {
         const QStringList paths = tagged_songs({{"order-1.mp3", "Song 10", "甲"}, {"order-2.mp3", "song 2", "Zed"}, {"order-3.mp3", "Song 2", "Beta"},
