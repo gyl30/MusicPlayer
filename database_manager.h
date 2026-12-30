@@ -4,7 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QList>
-#include <QSet>
+#include <unordered_set>
 #include <QMap>
 #include <QSqlDatabase>
 #include <QThreadPool>
@@ -21,7 +21,8 @@ class database_manager : public QObject
     ~database_manager() override;
 
     bool initialize();
-    bool folder_inputs(QSet<QString>& paths, QByteArray& snapshot);
+    QString database_path() const { return db_.databaseName(); }
+    static bool folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot);
     bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after);
 
     Playlist create_playlist(const QString& name);

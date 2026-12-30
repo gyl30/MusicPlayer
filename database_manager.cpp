@@ -942,14 +942,30 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     return q.exec() && q.numRowsAffected() == 1 && transaction.commit();
 }
 
-bool database_manager::folder_inputs(QSet<QString>& paths, QByteArray& snapshot)
+static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& paths, QByteArray& snapshot)
 {
-    QSqlQuery query(db_);
+    if (!db.open() || !db.transaction()) return false;
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
     if (!query.exec("SELECT snapshot FROM FolderState WHERE id=1") || !query.next()) return false;
     snapshot = query.value(0).toByteArray();
     if (!query.exec("SELECT file_path FROM Songs")) return false;
     while (query.next()) paths.insert(query.value(0).toString());
-    return read_completed(query, "读取同步路径");
+    return read_completed(query, "读取同步路径") && db.commit();
+}
+
+bool database_manager::folder_inputs(const QString& file, std::unordered_set<QString>& paths, QByteArray& snapshot)
+{
+    const auto name = QUuid::createUuid().toString();
+    bool ok;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setDatabaseName(file);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
+        ok = read_folder_inputs(db, paths, snapshot);
+    }
+    QSqlDatabase::removeDatabase(name);
+    return ok;
 }
 
 bool database_manager::apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after)

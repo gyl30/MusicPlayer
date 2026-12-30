@@ -951,6 +951,17 @@ private slots:
         QTRY_COMPARE(refreshed.size(), 2);
         QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
         QCOMPARE(manager.get_library_songs().size(), 1);
+
+        QSqlQuery query;
+        QVERIFY(query.exec("ALTER TABLE FolderState RENAME TO MissingState"));
+        manager.refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 3);
+        QCOMPARE(refreshed.last().first().toString(), QString("音乐库刷新失败，请稍后重试"));
+        QVERIFY(query.exec("ALTER TABLE MissingState RENAME TO FolderState"));
+        manager.refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 4);
+        QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
+        QCOMPARE(manager.get_library_songs().size(), 1);
     }
 
     void library_store()

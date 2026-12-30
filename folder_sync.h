@@ -6,6 +6,7 @@
 #include <QMap>
 #include <QSet>
 #include <QTimer>
+#include <optional>
 
 inline const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm", "*.aac"};
 
@@ -26,12 +27,10 @@ struct folder_changes
     QStringList added;
     QStringList removed;
     QStringList modified;
-    QSet<QString> unavailable;
+    QStringList unavailable;
     bool confirmed_missing(const QString& path) const;
     bool changed() const { return !renamed.isEmpty() || !removed.isEmpty() || !added.isEmpty() || !modified.isEmpty(); }
 };
-
-folder_changes compare_folders(folder_snapshot previous, const QSet<QString>& songs, const QSet<QString>& roots);
 
 class database_manager;
 class folder_sync : public QObject
@@ -52,12 +51,17 @@ private:
     void finish();
     database_manager* db_;
     QFileSystemWatcher watcher_;
-    QFutureWatcher<QPair<folder_changes, QByteArray>> worker_;
+    struct scan_result
+    {
+        folder_changes changes;
+        QByteArray before;
+        QByteArray after;
+    };
+    QFutureWatcher<std::optional<scan_result>> worker_;
     QTimer delay_;
     QTimer fallback_;
     QSet<QString> roots_;
-    QSet<QString> unavailable_;
-    QByteArray previous_;
+    QStringList unavailable_;
     bool busy_ = false;
     bool again_ = false;
     bool manual_ = false;
