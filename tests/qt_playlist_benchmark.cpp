@@ -95,6 +95,8 @@ int main(int argc, char** argv)
     QApplication::processEvents();
     timer.restart();
     search->setText("artist");
+    while (tree->playlists()->keyword() != "artist" && timer.elapsed() < 5000) QApplication::processEvents(QEventLoop::WaitForMoreEvents, 10);
+    if (tree->playlists()->keyword() != "artist") qFatal("首次筛选未完成");
     finish("broad_ms");
     for (int i = 0; i < lists; ++i)
     {

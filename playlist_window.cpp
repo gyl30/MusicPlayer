@@ -43,6 +43,7 @@
 #include "quick_editor.h"
 #include "playlist_window.h"
 #include "playlist_model.h"
+#include "playlist_catalog.h"
 #include "playlist_manager.h"
 #include "folder_sync.h"
 #include <QToolTip>
@@ -779,24 +780,12 @@ void playlist_window::setup_connections()
     connect(search_edit_, &QLineEdit::textChanged, library_view_, &music_library_view::set_filter);
     connect(new QShortcut(QKeySequence::Find, this), &QShortcut::activated, this, &playlist_window::open_search);
     connect(new QShortcut(Qt::Key_Escape, search_edit_, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, this, &playlist_window::close_search);
+    connect(&search_ready_, &QFutureWatcher<void>::finished, this, &playlist_window::apply_song_filter);
     connect(search_edit_, &QLineEdit::returnPressed, this, [this]
     {
-        if (library_page_active())
-        {
-            library_view_->focus_first_match();
-            return;
-        }
-        for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
-        {
-            playlist_row* playlist_item = song_tree_widget_->topLevelItem(i);
-            const auto first = song_tree_widget_->model()->index(0, 0, song_tree_widget_->playlists()->index_of(playlist_item));
-            if (first.isValid())
-            {
-                song_tree_widget_->setCurrentIndex(first);
-                song_tree_widget_->setFocus();
-                return;
-            }
-        }
+        if (library_page_active()) library_view_->focus_first_match();
+        else if (filter_pending_) focus_after_search_ = true;
+        else focus_search_result();
     });
     connect(new QShortcut(Qt::Key_Space, this), &QShortcut::activated, this, &playlist_window::toggle_playback);
     connect(new QShortcut(Qt::Key_Left, this), &QShortcut::activated, this, [this] { seek_relative(-kSeekStepMs); });
@@ -1335,9 +1324,11 @@ void playlist_window::populate_playlists_on_startup()
     song_tree_widget_->blockSignals(true);
     for (const auto& summary : playlist_manager_->get_all_playlists())
     {
-        const Playlist playlist = playlist_manager_->get_playlist_by_id(summary.id);
-        auto* playlist_item = song_tree_widget_->playlists()->append(summary.id, summary.name, playlist.songs);
-        if (playlist.id == -1)
+        auto snapshot = playlist_catalog::load(*playlist_manager_, summary.id, summary.name);
+        const bool failed = snapshot.playlist.id == -1;
+        if (failed) snapshot.playlist = summary;
+        auto* playlist_item = song_tree_widget_->playlists()->append(std::move(snapshot));
+        if (failed)
         {
             playlist_item->mark_unreadable();
             if (load_error_.isEmpty())
@@ -1405,31 +1396,31 @@ void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, co
     for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
     {
         auto* list = song_tree_widget_->topLevelItem(i);
-        bool changed = false;
-        QSet<QString> selected;
+        bool changed = list->indexed();
+        QStringList selected;
         QString current;
-        for (int j = 0; j < list->childCount(); ++j)
+        if (!changed)
         {
-            auto* item = list->child(j);
-            auto path = item->data(0, Qt::UserRole).toString();
-            if (renamed.contains(path))
+            for (int j = 0; j < list->childCount() && !changed; ++j)
             {
-                path = renamed.value(path);
-                changed = true;
+                const auto path = list->child(j)->data(0, Qt::UserRole).toString();
+                changed = renamed.contains(path) || deleted.contains(path);
             }
-            if (deleted.contains(path)) changed = true;
-            if (item->isSelected()) selected.insert(path);
-            if (item == song_tree_widget_->currentItem()) current = path;
         }
         if (!changed) continue;
-        on_songs_changed(list->data(0, Qt::UserRole).toLongLong());
-        for (int j = 0; j < list->childCount(); ++j)
+        const auto new_path = [&](playlist_row* row)
         {
-            auto* item = list->child(j);
-            const auto path = item->data(0, Qt::UserRole).toString();
-            if (selected.contains(path)) item->setSelected(true);
-            if (path == current) song_tree_widget_->setCurrentItem(item, QItemSelectionModel::NoUpdate);
-        }
+            const auto path = row->data(0, Qt::UserRole).toString();
+            return renamed.value(path, path);
+        };
+        for (auto* row : song_tree_widget_->selectedItems())
+            if (row->parent() == list) selected.append(new_path(row));
+        if (auto* row = song_tree_widget_->currentItem(); row && row->parent() == list) current = new_path(row);
+        on_songs_changed(list->data(0, Qt::UserRole).toLongLong());
+        for (const auto& path : selected)
+            if (auto* row = find_song_child_by_path(list, path)) row->setSelected(true);
+        if (auto* row = find_song_child_by_path(list, current))
+            song_tree_widget_->setCurrentItem(row, QItemSelectionModel::NoUpdate);
     }
 }
 
@@ -1445,7 +1436,8 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     const int playing_index = currently_playing_item_ != nullptr && currently_playing_item_->parent() == item
                                   ? item->indexOfChild(currently_playing_item_)
                                   : -1;
-    const Playlist playlist = playlist_manager_->get_playlist_by_id(playlist_id);
+    auto snapshot = playlist_catalog::load(*playlist_manager_, playlist_id, item->playlist_name());
+    const auto& playlist = snapshot.playlist;
     if (playlist.id == -1)
     {
         // 保留原有显示和播放状态，读取恢复后下次刷新会更新。
@@ -1458,7 +1450,9 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
         controller_->prepare_next({});
         preload_requested_ = false;
         if (playing_index >= 0) detached_index_ = playing_index;
-        if (detached_index_ > 0 && playlist.songs.size() < item->childCount())
+        if (detached_index_ > 0 && item->indexed() && !snapshot.ids.isEmpty() && snapshot.size() < item->childCount())
+            detached_index_ = item->surviving_prefix(detached_index_, snapshot.ids);
+        else if (detached_index_ > 0 && snapshot.size() < item->childCount())
         {
             QSet<QString> before;
             for (int i = 0; i < detached_index_; ++i)
@@ -1477,7 +1471,7 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
     {
         context_menu_item_ = nullptr;
     }
-    song_tree_widget_->playlists()->replace(item, playlist);
+    song_tree_widget_->playlists()->replace(item, playlist, std::move(snapshot.ids));
     apply_song_filter();
 
     const bool detached = currently_playing_item_ == nullptr && detached_index_ >= 0;
@@ -1510,8 +1504,28 @@ void playlist_window::on_songs_changed(qint64 playlist_id)
 
 void playlist_window::apply_song_filter()
 {
-    song_tree_widget_->playlists()->filter(search_edit_->text().trimmed());
+    const auto keyword = search_edit_->text().trimmed();
+    filter_pending_ = !keyword.isEmpty() && !song_tree_widget_->playlists()->prepare_filter(search_ready_);
+    if (filter_pending_) return;
+    song_tree_widget_->playlists()->filter(keyword);
     update_empty_hint();
+    if (focus_after_search_ && !keyword.isEmpty() && search_edit_->hasFocus()) focus_search_result();
+    focus_after_search_ = false;
+}
+
+void playlist_window::focus_search_result()
+{
+    for (int i = 0; i < song_tree_widget_->topLevelItemCount(); ++i)
+    {
+        playlist_row* playlist_item = song_tree_widget_->topLevelItem(i);
+        const auto first = song_tree_widget_->model()->index(0, 0, song_tree_widget_->playlists()->index_of(playlist_item));
+        if (first.isValid())
+        {
+            song_tree_widget_->setCurrentIndex(first);
+            song_tree_widget_->setFocus();
+            return;
+        }
+    }
 }
 
 void playlist_window::update_empty_hint()

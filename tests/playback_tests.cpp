@@ -3433,6 +3433,51 @@ private slots:
         QTest::qWait(250);
     }
 
+    void indexed_playlist()
+    {
+        {
+            playlist_manager source;
+            QCOMPARE(source.initialize_and_load(), library_load_result::loaded);
+            const auto id = source.get_all_playlists().first().id;
+            QSqlQuery q;
+            QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
+                           "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                           "SELECT i,'/bench/'||i||'.wav',i||'.wav','音乐 '||i,'歌手',"
+                           "CASE WHEN i=4100 THEN 'A&amp;B' ELSE '' END,36000000 FROM ids"));
+            QVERIFY(q.exec(QString("INSERT INTO PlaylistSongs SELECT %1,song_id,2*song_id FROM Songs").arg(id)));
+        }
+        playlist_window window;
+        window.show();
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+        auto* search = window.findChild<QLineEdit*>("songSearchEdit");
+        auto* manager = window.findChild<playlist_manager*>();
+        auto* list = tree->topLevelItem(0);
+        const auto id = list->data(0, Qt::UserRole).toLongLong();
+        QCOMPARE(list->childCount(), 4100);
+        window.findChild<QPushButton*>("searchButton")->click();
+        const auto count = [&] { return tree->model()->rowCount(tree->playlists()->index_of(list)); };
+        search->setText("音乐");
+        search->setText("A&B");
+        QTRY_COMPARE(count(), 1);
+        QCOMPARE(list->child(4099)->text(0), QString("音乐 4100"));
+        QCOMPARE(list->child(4099)->text(1), QString("10:00:00"));
+        QVERIFY(manager->remove_songs_from_playlist(id, {1, 10}));
+        QVERIFY(list->isHidden() || count() == 1);
+        QTRY_VERIFY(!list->isHidden() && count() == 1);
+        QCOMPARE(list->childCount(), 4098);
+        QCOMPARE(tree->playlists()->find_song(list, "/bench/4100.wav"), list->child(4097));
+        search->clear();
+        QCOMPARE(count(), 4098);
+        QCOMPARE(list->child(1)->text(0), QString("音乐 3"));
+        QVERIFY(manager->add_songs_to_playlist(id, {"/bench/2.wav", "/bench/1.wav"}));
+        QCOMPARE(list->childCount(), 4099);
+        QCOMPARE(list->child(4098)->text(0), QString("音乐 2"));
+        search->setText("音乐 4100");
+        search->clear();
+        QCoreApplication::processEvents();
+        QCOMPARE(count(), 4099);
+    }
+
     void large_playlist_ui()
     {
         const auto old_style = qApp->styleSheet();

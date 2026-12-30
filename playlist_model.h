@@ -3,12 +3,15 @@
 
 #include <QAbstractItemModel>
 #include <QTreeView>
+#include <QThreadPool>
+#include <QFutureWatcher>
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
 #include "playlist_data.h"
 
+namespace playlist_catalog { struct snapshot; }
 class playlist_view;
 class playlist_model;
 struct playlist_group;
@@ -29,6 +32,8 @@ class playlist_row
     void rename(const QString& name);
     void mark_unreadable();
     bool unreadable() const;
+    bool indexed() const;
+    int surviving_prefix(int end, const QList<qint64>& next) const;
 
     bool isHidden() const;
     bool isExpanded() const;
@@ -64,20 +69,28 @@ class playlist_model final : public QAbstractItemModel
     playlist_row* find_song(const playlist_row* list, const QString& path) const;
 
     playlist_row* append(qint64 id, const QString& name, const QList<Song>& songs);
+    playlist_row* append(playlist_catalog::snapshot snapshot);
     void remove(playlist_row* list);
-    void replace(playlist_row* list, const Playlist& playlist);
+    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {});
+    bool prepare_filter(QFutureWatcher<void>& pending) const;
     void filter(const QString& keyword);
+    const QString& keyword() const { return keyword_; }
     void clear_hidden_selection();
     void update_tags(const QMap<QString, scanned_song>& results);
     void changed(const playlist_row* row);
     void update_width() const;
 
    private:
-    void load(playlist_group& group, const QList<Song>& songs);
+    friend class playlist_row;
+    playlist_track* materialize(playlist_row& row);
+    void bind(playlist_row& row, const Song& song);
+    void load(playlist_group& group, const QList<Song>& songs, QList<qint64> ids);
     void release(playlist_group& group);
     void change_duration(qint64 ms, int delta);
     void project(const QString& keyword, const QHash<playlist_group*, QList<int>>* changed_groups);
 
+    bool width_pending_ = false;
+    QThreadPool searches_;
     playlist_view* view_;
     std::vector<std::unique_ptr<playlist_group>> groups_;
     std::unordered_map<QString, playlist_track> tracks_;
