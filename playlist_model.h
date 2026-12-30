@@ -3,7 +3,6 @@
 
 #include <QAbstractItemModel>
 #include <QTreeView>
-#include <QThreadPool>
 #include <QFutureWatcher>
 #include <memory>
 #include <unordered_map>
@@ -12,6 +11,7 @@
 #include "playlist_data.h"
 
 namespace playlist_catalog { struct snapshot; }
+class track_store;
 class playlist_view;
 class playlist_model;
 struct playlist_group;
@@ -49,7 +49,6 @@ class playlist_row
     playlist_group* group_ = nullptr;
     playlist_track* track_ = nullptr;
     int source_ = -1;
-    int search_slot_ = -1;
     bool playing_ = false;
 };
 
@@ -75,6 +74,7 @@ class playlist_model final : public QAbstractItemModel
     void remove(playlist_row* list);
     void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {}, const playlist_delta& delta = {});
     bool prepare_filter(QFutureWatcher<void>& pending) const;
+    std::shared_ptr<track_store> store() const { return store_; }
     void filter(const QString& keyword);
     const QString& keyword() const { return keyword_; }
     void clear_hidden_selection();
@@ -84,7 +84,7 @@ class playlist_model final : public QAbstractItemModel
 
    private:
     friend class playlist_row;
-    playlist_track* materialize(playlist_row& row);
+    const Song* materialize(const playlist_row& row);
     void bind(playlist_row& row, const Song& song);
     void load(playlist_group& group, const QList<Song>& songs, QList<qint64> ids);
     void release(playlist_group& group);
@@ -94,11 +94,12 @@ class playlist_model final : public QAbstractItemModel
     void project(const QString& keyword, const QHash<playlist_group*, QList<int>>* changed_groups);
 
     bool width_pending_ = false;
-    QThreadPool searches_;
+    std::shared_ptr<track_store> store_;
     playlist_view* view_;
     std::vector<std::unique_ptr<playlist_group>> groups_;
     std::unordered_map<QString, playlist_track> tracks_;
     QHash<qint64, int> durations_;
+    QSet<qint64> lazy_durations_;
     QString keyword_;
 };
 

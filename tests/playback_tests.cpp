@@ -3457,6 +3457,27 @@ private slots:
                            "CASE WHEN i=4100 THEN 'A&amp;B' ELSE '' END,36000000 FROM ids"));
             QVERIFY(q.exec(QString("INSERT INTO PlaylistSongs SELECT %1,song_id,2*song_id FROM Songs").arg(id)));
         }
+        const auto check_search = [](const QString& term, const QString& expected)
+        {
+            playlist_window window;
+            window.show();
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+            auto* list = tree->topLevelItem(0);
+            window.findChild<QPushButton*>("searchButton")->click();
+            window.findChild<QLineEdit*>("songSearchEdit")->setText(term);
+            const auto root = tree->playlists()->index_of(list);
+            QTRY_COMPARE(tree->model()->rowCount(root), 1);
+            QCOMPARE(tree->model()->index(0, 0, root).data().toString(), expected);
+        };
+        check_search("a&b", "音乐 4100");
+        check_search("A&B", "音乐 4100");
+        run_on_database("UPDATE Songs SET album='新专辑' WHERE song_id=4100");
+        check_search("新专辑", "音乐 4100");
+        run_on_database("UPDATE Songs SET album='A&amp;B' WHERE song_id=4100");
+        check_search("A&b", "音乐 4100");
+        write_file(data_file("music_library.db.search-v1"), "truncated");
+        check_search("A&B", "音乐 4100");
+
         playlist_window window;
         window.show();
         auto* tree = window.findChild<playlist_view*>("songTreeWidget");
@@ -3492,6 +3513,8 @@ private slots:
         QVERIFY(manager->add_songs_to_playlist(id, {"/bench/2.wav", "/bench/1.wav"}));
         QCOMPARE(list->childCount(), 4099);
         QVERIFY(list->child(4097)->isSelected());
+        for (int i = 0; i < 4096; i += 23) QVERIFY(!list->child(i)->text(0).isEmpty());
+        QCOMPARE(list->child(4098)->text(0), QString("音乐 2"));
         QCOMPARE(list->child(4098)->text(0), QString("音乐 2"));
         search->setText("音乐 4100");
         search->clear();

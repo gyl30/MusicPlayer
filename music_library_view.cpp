@@ -21,10 +21,11 @@
 
 constexpr auto kGroupingSettingKey = "library/grouping";
 
-music_library_view::music_library_view(playlist_manager* manager, QWidget* parent) : QTreeView(parent), manager_(manager)
+music_library_view::music_library_view(playlist_manager* manager, QWidget* parent, std::shared_ptr<track_store> store)
+    : QTreeView(parent), manager_(manager)
 {
     setObjectName("musicLibraryView");
-    model_ = new music_library_model(this);
+    model_ = new music_library_model(this, std::move(store));
     setModel(model_);
     setSelectionBehavior(SelectRows);
     filtered_selection_model::install(this, [this] { filtered_selection_.clear(); });

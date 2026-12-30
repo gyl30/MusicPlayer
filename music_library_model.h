@@ -4,13 +4,17 @@
 #include <QAbstractItemModel>
 #include <QSet>
 #include <optional>
+#include <memory>
 #include <unordered_map>
 #include "playlist_data.h"
+
+class track_store;
+class track_search;
 
 class music_library_model final : public QAbstractItemModel
 {
    public:
-    explicit music_library_model(QObject* parent);
+    explicit music_library_model(QObject* parent, std::shared_ptr<track_store> store = {});
     enum class grouping { none, artist, album };
 
     int columnCount(const QModelIndex& = {}) const override { return 2; }
@@ -38,6 +42,7 @@ class music_library_model final : public QAbstractItemModel
         QStringList playlists;
         QString search;
         mutable std::optional<bool> available;
+        track_id id = -1;
         int parent_row = -1;
         int row = -1;
     };
@@ -48,11 +53,14 @@ class music_library_model final : public QAbstractItemModel
         QList<qsizetype> hits;
     };
 
+    QStringView search_text(const details& item) const;
     void update_durations();
     void build_groups();
     void project();
     bool is_group(const QModelIndex& index) const;
 
+    std::shared_ptr<track_store> store_;
+    std::shared_ptr<const track_search> snapshot_;
     QList<Song> songs_;
     QList<details> details_;
     std::unordered_map<QString, qsizetype> by_path_;

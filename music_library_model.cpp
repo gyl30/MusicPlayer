@@ -6,8 +6,15 @@
 #include <algorithm>
 #include "song_delegate.h"
 #include "song_text.h"
+#include "track_store.h"
 
-music_library_model::music_library_model(QObject* parent) : QAbstractItemModel(parent) {}
+music_library_model::music_library_model(QObject* parent, std::shared_ptr<track_store> store)
+    : QAbstractItemModel(parent), store_(std::move(store)) {}
+
+QStringView music_library_model::search_text(const details& item) const
+{
+    return snapshot_ && item.search.isNull() ? snapshot_->text(item.id) : QStringView(item.search);
+}
 
 bool music_library_model::is_group(const QModelIndex& idx) const
 {
@@ -76,7 +83,7 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
         case kPlayingRole: return song.file_path == playing_path_;
         case kArtistRole: return song_display_artist(song);
         case kAlbumRole: return song_display_album(song);
-        case kSearchTextRole: return meta.search;
+        case kSearchTextRole: return search_text(meta).toString();
         case Qt::ToolTipRole:
         {
             QStringList tip = song_tooltip_lines(song);
@@ -111,6 +118,7 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
     mode_ = mode;
     review_ = review;
     by_path_.clear();
+    snapshot_ = store_ ? store_->snapshot() : nullptr;
     songs_.clear();
     details_.clear();
     by_path_.reserve(entries.size());
@@ -119,7 +127,9 @@ void music_library_model::load(QList<LibrarySong> entries, grouping mode, bool r
     for (auto& entry : entries)
     {
         by_path_.emplace(entry.song.file_path, songs_.size());
-        details_.append({std::move(entry.playlists), song_search_text(entry.song), {}});
+        auto text = song_search_text(entry.song);
+        if (snapshot_ && snapshot_->text(entry.id) == text) text = {};
+        details_.append({std::move(entry.playlists), std::move(text), {}, entry.id});
         songs_.append(std::move(entry.song));
     }
     order_ = sorted_song_order(songs_);
@@ -247,7 +257,7 @@ void music_library_model::project()
             {
                 auto& meta = details_[id];
                 meta.row = -1;
-                if (matcher.indexIn(meta.search) >= 0) group.hits.append(id);
+                if (matcher.indexIn(search_text(meta)) >= 0) group.hits.append(id);
             }
             if (review_ && !group.hits.isEmpty()) group.hits = group.members;
         }

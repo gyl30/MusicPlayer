@@ -527,7 +527,7 @@ void playlist_window::setup_ui()
     connect(empty_hint_, &list_empty_hint::action_clicked, this, &playlist_window::show_add_menu);
     list_stack_ = new QStackedWidget(library_panel);
     list_stack_->addWidget(song_tree_widget_);
-    library_view_ = new music_library_view(playlist_manager_, list_stack_);
+    library_view_ = new music_library_view(playlist_manager_, list_stack_, song_tree_widget_->playlists()->store());
     list_stack_->addWidget(library_view_);
     library->addWidget(list_stack_, 1);
     for (auto* tab : {library_tab, playlist_tab}) connect(tab, &QPushButton::clicked, this, &playlist_window::uncover_list);

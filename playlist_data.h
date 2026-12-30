@@ -5,6 +5,8 @@
 #include <QList>
 #include <QStringList>
 
+using track_id = qint64;
+
 struct Song
 {
     QString file_path;
@@ -34,6 +36,7 @@ struct LibrarySong
 {
     Song song;
     QStringList playlists;
+    track_id id = -1;
 };
 
 struct playlist_delta

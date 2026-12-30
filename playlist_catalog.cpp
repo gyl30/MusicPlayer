@@ -1,11 +1,8 @@
 #include "playlist_catalog.h"
-#include "song_text.h"
 #include "playlist_manager.h"
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlError>
-#include <QUuid>
-#include <QtConcurrentRun>
 
 namespace playlist_catalog
 {
@@ -79,49 +76,5 @@ std::optional<Song> read(qint64 id)
     if (!query.exec() || !query.next()) return {};
     return Song{query.value(0).toString(), query.value(1).toString(), qMax<qint64>(0, query.value(2).toLongLong()),
                 query.value(3).toString(), query.value(4).toString(), query.value(5).toString()};
-}
-
-static search_index build(QSqlDatabase db, qint64 playlist_id, const QList<qint64>& ids)
-{
-    QSqlQuery query(db);
-    query.setForwardOnly(true);
-    if (!query.prepare(R"(
-        SELECT s.song_id, s.file_name || char(10) || COALESCE(s.title,'') || char(10) ||
-               COALESCE(s.artist,'') || char(10) || COALESCE(s.album,'')
-        FROM PlaylistSongs ps JOIN Songs s ON s.song_id=ps.song_id WHERE ps.playlist_id=?
-        ORDER BY ps.position,ps.song_id
-    )")) return {};
-    query.addBindValue(playlist_id);
-    if (!query.exec()) return {};
-    search_index index;
-    index.offsets.reserve(ids.size() + 1);
-    for (const auto id : ids)
-    {
-        if (!query.next() || query.value(0).toLongLong() != id) return {};
-        index.offsets.append(index.text.size());
-        index.text.append(normalize_display_text(query.value(1).toString()));
-    }
-    index.offsets.append(index.text.size());
-    return index;
-}
-
-search_index retry_search(qint64 playlist_id, const QList<qint64>& ids)
-{
-    return build(QSqlDatabase::database(), playlist_id, ids);
-}
-
-QFuture<search_index> prepare_search(qint64 playlist_id, const QList<qint64>& ids, QThreadPool* pool)
-{
-    const auto file = QSqlDatabase::database().databaseName();
-    return QtConcurrent::run(pool, [file, playlist_id, ids] {
-        const auto connection = QUuid::createUuid().toString();
-        auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
-        db.setDatabaseName(file);
-        db.setConnectOptions("QSQLITE_OPEN_READONLY");
-        auto index = db.open() ? build(db, playlist_id, ids) : search_index{};
-        db = {};
-        QSqlDatabase::removeDatabase(connection);
-        return index;
-    });
 }
 }

@@ -164,6 +164,7 @@ set(MUSICPLAYER_SOURCES
     themed_icon.cpp
     playlist_model.cpp
     playlist_catalog.cpp
+    track_store.cpp
     playlist_window.cpp
     player_window.cpp
     scrolling_text_label.cpp

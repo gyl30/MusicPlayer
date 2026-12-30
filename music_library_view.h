@@ -19,7 +19,7 @@ class music_library_view : public QTreeView
     Q_OBJECT
 
    public:
-    explicit music_library_view(playlist_manager* manager, QWidget* parent = nullptr);
+    explicit music_library_view(playlist_manager* manager, QWidget* parent = nullptr, std::shared_ptr<track_store> store = {});
 
     void set_filter(const QString& keyword);
     void clearSelection() { selectionModel()->select(QItemSelection{}, QItemSelectionModel::Clear); }

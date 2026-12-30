@@ -439,7 +439,7 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
     QSqlQuery query;
     query.setForwardOnly(true);
     if (!query.exec(R"(
-        SELECT s.file_path, s.file_name, s.duration_ms, p.name, s.title, s.artist, s.album
+        SELECT s.file_path, s.file_name, s.duration_ms, p.name, s.title, s.artist, s.album, s.song_id
         FROM Songs s
         LEFT JOIN PlaylistSongs ps ON ps.song_id = s.song_id
         LEFT JOIN Playlists p ON p.playlist_id = ps.playlist_id
@@ -455,6 +455,7 @@ QList<LibrarySong> database_manager::get_library_songs(bool* ok)
         if (songs.isEmpty() || songs.last().song.file_path != path)
         {
             LibrarySong entry;
+            entry.id = query.value(7).toLongLong();
             entry.song.file_path = path;
             entry.song.file_name = query.value(1).toString();
             const QVariant duration_value = query.value(2);
