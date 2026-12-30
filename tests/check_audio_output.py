@@ -258,12 +258,30 @@ def check(binary, mode=None):
             # 虚拟声卡唤醒时间不固定，以播放器持久化的实际进度为准。
             wait_for(lambda: saved()["position_ms"] > paused["position_ms"] + 500,
                      "重新打开设备后播放进度没有继续前进", timeout=10, interval=.2)
+            resumed = saved()
+            assert resumed["current"] == paused["current"], resumed
+            print(binary.name, "暂停断流后续播", paused["position_ms"], "→", resumed["position_ms"], "ms")
+
+            xdo("key", "space")
+            wait_for(lambda: toggle_center() == play_icon, "第二次暂停未生效")
+            wait_for(lambda: not streams(), "长时间暂停后仍占用音频设备", timeout=6, interval=.1)
+            target = saved()["position_ms"] - 5000
+            xdo("key", "Left")
+            wait_for(lambda: saved()["position_ms"] == target, "释放设备后无法在暂停时跳转")
+            assert not streams(), "暂停跳转不应打开设备"
+            start = time.monotonic()
+            xdo("key", "space")
+            wait_for(streams, "长时间暂停后未重新打开设备")
+            wait_for(lambda: saved()["position_ms"] > target + 500,
+                     "长时间暂停后无法从跳转位置续播", timeout=10, interval=.2)
             close_player(screen, window)
             assert player.wait(timeout=8) == 0
             state = saved()
             assert state["current"] == paused["current"], state
-            assert state["position_ms"] > paused["position_ms"] + 500, state
-            print(binary.name, "暂停断流后续播", paused["position_ms"], "→", state["position_ms"], "ms")
+            elapsed = (time.monotonic() - start) * 1000
+            assert target + 500 < state["position_ms"] < target + elapsed + 500, state
+            assert db.execute("SELECT play_count FROM tracks ORDER BY path").fetchall() == plays
+            print(binary.name, "长暂停跳转后续播", target, "→", state["position_ms"], "ms")
     finally:
         if player and player.poll() is None:
             player.kill()

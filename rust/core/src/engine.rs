@@ -300,10 +300,7 @@ impl Engine {
             if matches!(self.preload, Preload::Refresh) {
                 self.prepare_next(&mut audio);
             }
-            let monitor = match self.state.playback {
-                Playback::Stopped => &idle,
-                Playback::Playing | Playback::Paused => &audio_tick,
-            };
+            let monitor = if audio.active() { &audio_tick } else { &idle };
             let result = select! {
                 recv(rx) -> msg => match msg {
                     Ok(command) => {
@@ -712,16 +709,12 @@ impl Engine {
                         self.play_first(audio)?;
                     }
                 }
-                playback => {
-                    let pausing = playback == Playback::Playing;
-                    audio.pause(pausing);
-                    s.playback = if pausing {
-                        Playback::Paused
-                    } else {
-                        Playback::Playing
-                    };
+                Playback::Playing => {
+                    audio.pause(true);
+                    s.playback = Playback::Paused;
                     self.save()?;
                 }
+                Playback::Paused => self.resume(audio)?,
             },
             Stop => self.stop(audio),
             Next | Previous => {

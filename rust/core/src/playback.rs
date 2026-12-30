@@ -147,6 +147,7 @@ struct TrackOutput {
     control: Arc<Mutex<Control>>,
     handoff: Arc<Handoff>,
     format: Format,
+    paused_since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -197,6 +198,7 @@ impl Output {
             control,
             handoff,
             format: device.format(),
+            paused_since: paused.then(Instant::now),
         });
         Ok(duration)
     }
@@ -243,9 +245,14 @@ impl Output {
         self.device = None;
     }
 
-    pub fn pause(&self, paused: bool) {
-        if let Some(sink) = &self.sink {
+    pub fn active(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    pub fn pause(&mut self, paused: bool) {
+        if let Some(sink) = &mut self.sink {
             sink.level.paused.store(paused, Relaxed);
+            sink.paused_since = paused.then(Instant::now);
         }
     }
 
@@ -269,6 +276,12 @@ impl Output {
     }
 
     pub fn update(&mut self, state: &mut Snapshot) -> Result<()> {
+        if let Some(since) = self.sink.as_ref().and_then(|s| s.paused_since)
+            && since.elapsed() >= Duration::from_secs(3)
+        {
+            self.disconnect();
+            return Ok(());
+        }
         let previous = state.position_ms;
         if state.playback == Playback::Playing
             && let Some(sink) = &self.sink

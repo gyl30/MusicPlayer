@@ -82,12 +82,32 @@ impl Engine {
         result
     }
 
+    pub(super) fn resume(&mut self, audio: &mut Output) -> Result<()> {
+        if audio.active() {
+            audio.pause(false);
+        } else {
+            let s = &self.state;
+            let track = s.current.as_ref().context("没有当前歌曲")?;
+            audio
+                .start(
+                    track,
+                    s.volume,
+                    s.position_ms,
+                    false,
+                    self.track_gain(track),
+                )
+                .inspect_err(|_| audio.disconnect())?;
+            self.preload = Preload::Refresh;
+        }
+        self.state.playback = Playback::Playing;
+        self.save()
+    }
+
     pub(super) fn progress(&mut self, audio: &mut Output) -> Result<()> {
         let previous = self.state.position_ms;
         match audio.update(&mut self.state) {
             Err(err) if self.state.playback == Playback::Paused => {
                 audio.disconnect();
-                self.state.playback = Playback::Stopped;
                 Err(err)
             }
             Err(err) => self.failed(audio, err),
