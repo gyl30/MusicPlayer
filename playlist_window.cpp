@@ -1012,7 +1012,8 @@ void playlist_window::seek_relative(qint64 offset_ms)
     {
         return;
     }
-    qint64 target = qMax<qint64>(0, current_progress_ms_ + offset_ms);
+    const qint64 origin = controller_->seek_target_ms().value_or(current_progress_ms_);
+    qint64 target = qMax<qint64>(0, origin + offset_ms);
     if (current_duration_ms_ > 0)
     {
         target = qMin(target, current_duration_ms_);

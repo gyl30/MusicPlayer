@@ -2731,6 +2731,23 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 2, 1000);
         QCOMPARE(seek.last().first().toLongLong(), forward - 5000);
 
+        // 暂停时进度不会自动更新，每次按键都应从上个目标继续跳转。
+        QTest::keyClick(&window, Qt::Key_Right);
+        QTest::keyClick(&window, Qt::Key_Right);
+        QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 3, 1000);
+        QCOMPARE(seek.last().first().toLongLong(), forward + 5000);
+
+        // 中途在进度条选定绝对位置，覆盖前一个按键，再从该位置继续。
+        QTest::keyClick(&window, Qt::Key_Left);
+        controller->seek(1000);
+        QTest::keyClick(&window, Qt::Key_Right);
+        QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 4, 1000);
+        QCOMPARE(seek.last().first().toLongLong(), 6000);
+        QTest::keyClick(&window, Qt::Key_Left);
+        QTest::keyClick(&window, Qt::Key_Left);
+        QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 5, 1000);
+        QCOMPARE(seek.last().first().toLongLong(), 0);
+
         QTest::keyClick(&window, Qt::Key_Right, Qt::ControlModifier);
         QCOMPARE(started.count(), 2);
         QCOMPARE(started.last().first().toString(), second);
@@ -2744,7 +2761,7 @@ private slots:
         volume->setFocus();
         QTest::keyClick(volume, Qt::Key_Right);
         QCOMPARE(volume->value(), 55);
-        QCOMPARE(seek.count(), 2);
+        QCOMPARE(seek.count(), 5);
 
         tree->setFocus();
         auto* playlist = tree->topLevelItem(0);

@@ -29,6 +29,7 @@ class playback_controller : public QObject
     void prepare_next(const QString& path);
     void confirm_next(const QString& path, float normalization);
     bool is_media_loaded() const { return is_media_loaded_; }
+    std::optional<qint64> seek_target_ms() const { return seek_target_ms_; }
 
    public slots:
     void play_file(const QString& file_path, qint64 start_position_ms = 0);
