@@ -3,6 +3,8 @@
 
 #include <QPushButton>
 #include <QSet>
+#include <QFutureWatcher>
+#include <QMap>
 #include <functional>
 #include <QTreeView>
 #include <QThreadPool>
@@ -50,7 +52,9 @@ class music_library_view : public QTreeView
     void resizeEvent(QResizeEvent* event) override;
 
    private:
-    void refresh();
+    void refresh(bool wait = false);
+    void finish_load();
+    void apply_tags();
     void update_rows(const std::function<void()>& change);
     void refresh_when_visible();
     void update_empty_hint();
@@ -67,6 +71,11 @@ class music_library_view : public QTreeView
     list_empty_hint* empty_hint_ = nullptr;
     music_library_model* model_ = nullptr;
     QThreadPool grouping_saves_;
+    QThreadPool loads_;
+    QFutureWatcher<std::shared_ptr<library_catalog>>* loading_ = nullptr;
+    QMap<QString, scanned_song> pending_tags_;
+    bool reload_ = false;
+    bool focus_pending_ = false;
     grouping grouping_ = grouping::none;
     grouping saved_grouping_ = grouping::none;
     bool reviewing_ = false;

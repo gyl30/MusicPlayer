@@ -7,6 +7,8 @@
 #include <QShortcut>
 #include <QScrollBar>
 #include <QThread>
+#include <QtConcurrentRun>
+#include <QSqlDatabase>
 #include <QSharedPointer>
 #include <algorithm>
 
@@ -83,9 +85,9 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     });
     connect(manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
     {
-        if (dirty_ || reviewing_ || !isVisible()) return refresh_when_visible();
-        update_rows([&] { model_->update_tags(tags); });
-        setColumnWidth(1, duration_column_width(this, model_->durations()));
+        if (reviewing_ || (!loading_ && (dirty_ || !isVisible()))) return refresh_when_visible();
+        pending_tags_.insert(tags);
+        if (!loading_) apply_tags();
     });
 
     auto* analysis = manager_->analysis();
@@ -98,6 +100,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
         if (review && isVisible()) set_review(!analysis->groups().isEmpty());
         if (isVisible()) QToolTip::showText(mapToGlobal(rect().center()), message, this);
     });
+    loads_.setMaxThreadCount(1);
     grouping_saves_.setMaxThreadCount(1);
     const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
@@ -122,28 +125,28 @@ void music_library_view::set_grouping(grouping mode)
         settings->moveToThread(QThread::currentThread());
         settings->sync();
     });
-    update_row_layout();
-    if (dirty_) refresh();
+    if (dirty_ || model_->lazy()) refresh_when_visible();
     else update_rows([&] { model_->regroup(mode); });
 }
 
 void music_library_view::update_row_layout()
 {
     using rows = song_delegate::rows;
-    delegate_->set_layout(grouping_ == grouping::artist ? rows::nested_in_artists : grouping_ == grouping::album ? rows::nested_in_albums : rows::all_songs);
-    setIndentation(grouping_ == grouping::none ? 0 : 6);
+    const auto mode = model_->mode();
+    delegate_->set_layout(mode == grouping::artist ? rows::nested_in_artists : mode == grouping::album ? rows::nested_in_albums : rows::all_songs);
+    setIndentation(mode == grouping::none ? 0 : 6);
 }
 
 QStringList music_library_view::song_paths()
 {
-    if (dirty_) refresh();
+    if (dirty_) refresh(true);
     return model_->paths();
 }
 
 bool music_library_view::contains_path(const QString& path)
 {
     if (dirty_ && !reviewing_) return playlist_catalog::song_id(path).has_value();
-    if (dirty_) refresh();
+    if (dirty_) refresh(true);
     return model_->contains_path(path);
 }
 
@@ -168,11 +171,76 @@ void music_library_view::resizeEvent(QResizeEvent* event)
 void music_library_view::refresh_when_visible()
 {
     dirty_ = true;
-    if (isVisible()) refresh();
+    if (loading_) reload_ = true;
+    else if (isVisible()) refresh();
 }
 
-void music_library_view::refresh()
+void music_library_view::apply_tags()
 {
+    if (pending_tags_.isEmpty()) return;
+    const auto tags = std::exchange(pending_tags_, {});
+    update_rows([&] { model_->update_tags(tags); });
+    setColumnWidth(1, duration_column_width(this, model_->durations()));
+}
+
+void music_library_view::finish_load()
+{
+    auto* watcher = std::exchange(loading_, nullptr);
+    watcher->deleteLater();
+    if (std::exchange(reload_, false))
+    {
+        if (isVisible()) refresh();
+        return;
+    }
+    auto catalog = watcher->result();
+    dirty_ = read_failed_ = !catalog;
+    if (catalog)
+    {
+        update_rows([&] { model_->install(std::move(*catalog)); });
+        apply_tags();
+        setColumnWidth(1, duration_column_width(this, model_->durations()));
+    }
+    else update_empty_hint();
+    if (std::exchange(focus_pending_, false) && isVisible()) focus_first_match();
+}
+
+void music_library_view::refresh(bool wait)
+{
+    if (loading_)
+    {
+        if (!wait) return;
+        if (!reload_)
+        {
+            loading_->waitForFinished();
+            finish_load();
+            return;
+        }
+        loading_->deleteLater();
+        loading_ = nullptr;
+        reload_ = false;
+    }
+    pending_tags_.clear();
+    const auto file = QSqlDatabase::database().databaseName();
+    if (!reviewing_ && !file.isEmpty() && file != ":memory:" && library_catalog::large())
+    {
+        auto* watcher = new QFutureWatcher<std::shared_ptr<library_catalog>>(this);
+        loading_ = watcher;
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]
+        {
+            if (loading_ == watcher) finish_load();
+        });
+        watcher->setFuture(QtConcurrent::run(&loads_, [file, mode = grouping_, index = model_->snapshot()]
+        {
+            return library_catalog::read(file, mode, index);
+        }));
+        update_empty_hint();
+        if (wait)
+        {
+            watcher->waitForFinished();
+            finish_load();
+        }
+        return;
+    }
     bool readable = false;
     auto entries = manager_->get_library_songs(&readable);
     if (reviewing_) entries = manager_->analysis()->review_rows(entries);
@@ -195,12 +263,15 @@ void music_library_view::update_rows(const std::function<void()>& change)
     const int scroll = verticalScrollBar()->value();
     change();
 
-    if (grouping_ != grouping::none)
+    update_row_layout();
+    if (model_->mode() != grouping::none)
     {
-        for (int i = 0; i < model_->rowCount(); ++i)
+        const QSignalBlocker blocker(this);
+        expandAll();
+        for (int i = 0; !collapsed_groups_.isEmpty() && i < model_->rowCount(); ++i)
         {
             const auto group = model_->index(i, 0);
-            setExpanded(group, !collapsed_groups_.contains(group.data(Qt::UserRole).toString()));
+            if (collapsed_groups_.contains(group.data(Qt::UserRole).toString())) collapse(group);
         }
     }
     QItemSelection selection;
@@ -238,13 +309,19 @@ void music_library_view::set_filter(const QString& keyword)
 void music_library_view::update_empty_hint()
 {
     if (model_->rowCount() > 0) empty_hint_->hide();
-    else if (!model_->paths().isEmpty()) empty_hint_->show_no_match(filter_);
+    else if (loading_) empty_hint_->show_message("正在加载音乐库…");
+    else if (!model_->empty()) empty_hint_->show_no_match(filter_);
     else if (read_failed_) empty_hint_->show_message("音乐库读取失败，原有数据没有改动");
     else empty_hint_->show_import("音乐库还是空的，添加音乐后会显示在这里");
 }
 
 void music_library_view::focus_first_match()
 {
+    if (loading_)
+    {
+        focus_pending_ = true;
+        return;
+    }
     auto item = model_->index(0, 0);
     if (!item.isValid()) return;
     if (model_->hasChildren(item))
@@ -390,7 +467,6 @@ void music_library_view::set_review(bool on)
     if (on) saved_grouping_ = grouping_;
     reviewing_ = on;
     grouping_ = on ? grouping::album : saved_grouping_;
-    update_row_layout();
     refresh_when_visible();
 }
 

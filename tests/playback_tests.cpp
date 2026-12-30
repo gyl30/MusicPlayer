@@ -1141,6 +1141,45 @@ private slots:
         QVERIFY(!view->isVisible());
     }
 
+    void large_library()
+    {
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        QSqlQuery q;
+        QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
+                       "INSERT INTO Songs(song_id,file_path,file_name,title,artist,album,duration_ms) "
+                       "SELECT i,'/test/'||i,i||'.wav','音乐 '||i,'歌手','专辑 '||(i%3),36000000 FROM ids"));
+        music_library_view view(&manager);
+        auto* model = static_cast<music_library_model*>(view.model());
+        view.show();
+        QVERIFY(model->empty());
+        view.set_grouping(music_library_view::grouping::artist);
+        view.set_grouping(music_library_view::grouping::album);
+        QVERIFY(q.exec("DELETE FROM Songs WHERE song_id=1"));
+        emit manager.library_changed();
+        view.set_filter("4100.wav");
+        view.focus_first_match();
+        QTRY_COMPARE(view.currentIndex().data().toString(), QString("音乐 4100"));
+        QCOMPARE(view.currentIndex().data(kAlbumRole).toString(), QString("专辑 2"));
+        QCOMPARE(view.currentIndex().parent().data(Qt::UserRole).toString(), QString("专辑 2"));
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(!view.contains_path("/test/1"));
+        view.set_filter({});
+        QCOMPARE(model->rowCount(), 3);
+        QCOMPARE(view.song_paths().size(), 4099);
+        view.collapse(model->find_song("/test/3").parent());
+        emit manager.library_changed();
+        emit manager.songs_scanned({{"/test/4100", {1000, "新标题", "新人", "新专辑"}}});
+        QTRY_COMPARE(view.currentIndex().data().toString(), QString("新标题"));
+        QCOMPARE(view.currentIndex().parent().data(Qt::UserRole).toString(), QString("新专辑"));
+        QVERIFY(!view.isExpanded(model->find_song("/test/3").parent()));
+        view.set_grouping(music_library_view::grouping::none);
+        QCOMPARE(view.song_paths().size(), 4099);
+        QCOMPARE(model->rowCount(), 4099);
+        QVERIFY(!view.currentIndex().parent().isValid());
+        emit manager.library_changed();
+    }
+
     void library_grouping()
     {
         const QString a1 = temp_.filePath("group-a1.mp3");

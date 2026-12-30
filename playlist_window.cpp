@@ -1121,19 +1121,18 @@ void playlist_window::restore_playback_state()
     if (song_item == nullptr)
     {
         bool readable = false;
-        const QList<LibrarySong> songs = playlist_manager_->get_library_songs(&readable);
+        const auto duration = playlist_catalog::duration_ms(file_path, readable);
         if (!readable && load_error_.isEmpty())
         {
             load_error_ = "音乐库读取失败，没有恢复上次播放的歌曲。\n原有数据没有改动，请重新启动程序后再试。";
         }
-        const auto entry = std::find_if(songs.cbegin(), songs.cend(), [&](const LibrarySong& song) { return song.song.file_path == file_path; });
-        if (entry == songs.cend())
+        if (!duration)
         {
             LOG_INFO("上次播放的歌曲已不在音乐库中 不恢复 file {}", file_path.toStdString());
             return;
         }
         queue_.select_library(file_path, playback_queue::start::restore);
-        if (duration_ms <= 0) duration_ms = qMax<qint64>(0, entry->song.duration_ms);
+        if (duration_ms <= 0) duration_ms = *duration;
     }
     else
     {

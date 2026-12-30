@@ -38,6 +38,8 @@ class track_store
     std::shared_ptr<const track_search> snapshot() const;
     std::shared_ptr<const track_search> search();
     const Song* lookup(const QList<track_id>& order, int row, const QList<int>& hits);
+    void clear_metadata() { songs_.clear(); }
+    void cache_song(track_id id, const Song& song) { songs_.insert(id, new Song(song)); }
     void update(track_id id, const Song& song);
     QStringView text(track_id id, const track_search* index) const;
 

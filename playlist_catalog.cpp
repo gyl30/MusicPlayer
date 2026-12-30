@@ -68,6 +68,18 @@ std::optional<qint64> song_id(const QString& path)
     return query.value(0).toLongLong();
 }
 
+std::optional<qint64> duration_ms(const QString& path, bool& readable)
+{
+    QSqlQuery query;
+    query.prepare("SELECT duration_ms FROM Songs WHERE file_path=?");
+    query.addBindValue(path);
+    readable = query.exec();
+    if (!readable) return {};
+    if (query.next()) return qMax<qint64>(0, query.value(0).toLongLong());
+    readable = !query.lastError().isValid();
+    return {};
+}
+
 std::optional<QStringList> playlists_for(track_id id)
 {
     QSqlQuery query;
