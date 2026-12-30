@@ -242,6 +242,26 @@ static void upgrade_song_tags(QSqlDatabase& db)
     LOG_INFO("标签升级完成 待重新扫描 {} 首", affected);
 }
 
+static bool setup_search_generation(QSqlDatabase db)
+{
+    QSqlQuery query(db);
+    if (query.exec("SELECT token FROM SearchGeneration WHERE id=1 AND "
+                   "(SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='Songs' AND "
+                   "name IN ('SearchInsert','SearchDelete','SearchUpdate'))=3") && query.next()) return true;
+    query.finish();
+    write_transaction transaction(db, __func__);
+    if (!transaction.active()) return false;
+    if (!query.exec("CREATE TABLE IF NOT EXISTS SearchGeneration (id INTEGER PRIMARY KEY, token BLOB NOT NULL)") ||
+        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchInsert AFTER INSERT ON Songs "
+                    "BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
+        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchDelete AFTER DELETE ON Songs "
+                    "BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
+        !query.exec("CREATE TRIGGER IF NOT EXISTS SearchUpdate AFTER UPDATE OF song_id,file_path,file_name,title,artist,album "
+                    "ON Songs BEGIN UPDATE SearchGeneration SET token=randomblob(16); END") ||
+        !query.exec("INSERT OR REPLACE INTO SearchGeneration VALUES(1,randomblob(16))")) return false;
+    return transaction.commit();
+}
+
 bool database_manager::initialize()
 {
     if (!open_database())
@@ -264,6 +284,7 @@ bool database_manager::initialize()
         LOG_WARN("创建歌单顺序索引失败 {}", index.lastError().text().toStdString());
     // 升级失败只影响标签显示，不阻止使用音乐库，下次启动时重试。
     upgrade_song_tags(db_);
+    if (!setup_search_generation(db_)) LOG_WARN("无法初始化搜索缓存，按需读取曲目");
     return true;
 }
 

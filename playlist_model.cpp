@@ -377,6 +377,7 @@ void playlist_model::remove(playlist_row* list)
 {
     const int pos = list->source_;
     beginRemoveRows({}, pos, pos);
+    if (list->indexed()) lazy_durations_.clear();
     release(*groups_[pos]);
     groups_.erase(groups_.begin() + pos);
     for (int i = pos; i < rowCount(); ++i) group(i)->source_ = i;
@@ -396,6 +397,7 @@ bool playlist_model::patch(playlist_group& group, const playlist_delta& delta)
         songs.append(std::move(*song));
     }
     const auto root = index_of(&group.header);
+    if (!delta.removed.isEmpty()) lazy_durations_.clear();
     for (const auto id : delta.removed)
     {
         const int pos = static_cast<int>(group.ids.indexOf(id));
@@ -601,6 +603,7 @@ void playlist_model::update_tags(const QMap<QString, scanned_song>& results)
     for (auto it = results.cbegin(); it != results.cend(); ++it)
     {
         std::optional<track_id> id;
+        bool cached = false;
         const Song song{it.key(), QFileInfo(it.key()).fileName(), it->duration_ms, it->title, it->artist, it->album};
         for (const auto& list : groups_)
         {
@@ -609,10 +612,14 @@ void playlist_model::update_tags(const QMap<QString, scanned_song>& results)
             {
                 id = playlist_catalog::song_id(it.key());
                 if (!id) break;
-                store_->update(*id, song);
             }
             const auto pos = list->ids.indexOf(*id);
             if (pos < 0) continue;
+            if (!cached)
+            {
+                store_->update(*id, song);
+                cached = true;
+            }
             affected[list.get()].append(static_cast<int>(pos));
             updated.append(list->rows[pos].get());
         }
@@ -629,6 +636,7 @@ void playlist_model::update_tags(const QMap<QString, scanned_song>& results)
         }
     }
     if (updated.isEmpty()) return;
+    lazy_durations_.clear();
     for (const auto* row : updated) changed(row);
     if (!keyword_.isEmpty()) project(keyword_, &affected);
     update_width();

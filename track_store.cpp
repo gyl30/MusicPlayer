@@ -15,15 +15,7 @@ namespace
 QByteArray generation(QSqlDatabase db)
 {
     QSqlQuery q(db);
-    if (!q.exec("CREATE TABLE IF NOT EXISTS SearchGeneration (id INTEGER PRIMARY KEY, token BLOB NOT NULL)") ||
-        !q.exec("CREATE TRIGGER IF NOT EXISTS SearchInsert AFTER INSERT ON Songs BEGIN DELETE FROM SearchGeneration; END") ||
-        !q.exec("CREATE TRIGGER IF NOT EXISTS SearchDelete AFTER DELETE ON Songs BEGIN DELETE FROM SearchGeneration; END") ||
-        !q.exec("CREATE TRIGGER IF NOT EXISTS SearchUpdate AFTER UPDATE OF song_id,file_path,file_name,title,artist,album "
-                "ON Songs BEGIN DELETE FROM SearchGeneration; END")) return {};
-    if (!q.exec("SELECT token FROM SearchGeneration WHERE id=1")) return {};
-    if (q.next()) return q.value(0).toByteArray();
-    if (!q.exec("INSERT OR IGNORE INTO SearchGeneration VALUES(1,randomblob(16))") ||
-        !q.exec("SELECT token FROM SearchGeneration WHERE id=1") || !q.next()) return {};
+    if (!q.exec("SELECT token FROM SearchGeneration WHERE id=1") || !q.next()) return {};
     return q.value(0).toByteArray();
 }
 
@@ -117,7 +109,16 @@ QStringView track_search::text(track_id id) const
     return QStringView(text_).sliced(offsets_.at(pos), offsets_.at(pos + 1) - offsets_.at(pos));
 }
 
-track_store::track_store() { pool_.setMaxThreadCount(1); }
+track_store::track_store()
+{
+    pool_.setMaxThreadCount(1);
+    compact_.setSingleShot(true);
+    QObject::connect(&compact_, &QTimer::timeout, &compact_, [this]
+    {
+        invalidate();
+        prepare();
+    });
+}
 
 void track_store::prepare()
 {
@@ -127,6 +128,7 @@ void track_store::prepare()
         const auto name = QUuid::createUuid().toString();
         auto db = QSqlDatabase::addDatabase("QSQLITE", name);
         db.setDatabaseName(file);
+        db.setConnectOptions("QSQLITE_OPEN_READONLY");
         auto index = db.open() ? track_search::read(db, writer) : nullptr;
         db = {};
         QSqlDatabase::removeDatabase(name);
@@ -136,6 +138,7 @@ void track_store::prepare()
 
 void track_store::invalidate()
 {
+    compact_.stop();
     pool_.clear();
     pending_ = {};
     songs_.clear();
@@ -176,6 +179,7 @@ QStringView track_store::text(track_id id, const track_search* index) const
 void track_store::update(track_id id, const Song& song)
 {
     edits_.insert(id, song_search_text(song));
+    if (edits_.size() >= songs_.maxCost()) compact_.start(1000);
     songs_.insert(id, new Song(song));
 }
 

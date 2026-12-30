@@ -4,6 +4,7 @@
 #include <QCache>
 #include <QFutureWatcher>
 #include <QThreadPool>
+#include <QTimer>
 #include <memory>
 #include <optional>
 #include "playlist_data.h"
@@ -30,6 +31,7 @@ class track_store
 {
    public:
     track_store();
+    ~track_store() { pool_.waitForDone(); }
     void prepare();
     void invalidate();
     bool ready(QFutureWatcher<void>& watcher) const;
@@ -41,6 +43,7 @@ class track_store
 
    private:
     QThreadPool pool_;
+    QTimer compact_;
     QFuture<std::shared_ptr<const track_search>> pending_;
     QCache<track_id, Song> songs_{512};
     QHash<track_id, QString> edits_;
