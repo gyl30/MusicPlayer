@@ -6,6 +6,8 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QScrollBar>
+#include <QThread>
+#include <QSharedPointer>
 #include <algorithm>
 
 #include "confirm_dialog.h"
@@ -98,6 +100,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
         if (review && isVisible()) set_review(!analysis->groups().isEmpty());
         if (isVisible()) QToolTip::showText(mapToGlobal(rect().center()), message, this);
     });
+    grouping_saves_.setMaxThreadCount(1);
     const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
     update_row_layout();
@@ -111,7 +114,16 @@ void music_library_view::set_grouping(grouping mode)
     }
     grouping_ = mode;
     collapsed_groups_.clear();
-    QSettings("MusicPlayer", "MusicPlayer").setValue(kGroupingSettingKey, mode == grouping::artist ? "artist" : mode == grouping::album ? "album" : "none");
+    auto settings = QSharedPointer<QSettings>::create("MusicPlayer", "MusicPlayer");
+    const auto value = mode == grouping::artist ? "artist" : mode == grouping::album ? "album" : "none";
+    settings->setValue(kGroupingSettingKey, value);
+    // 其他视图立即可读，磁盘同步交给后台线程。
+    settings->moveToThread(nullptr);
+    grouping_saves_.start([settings = std::move(settings)]
+    {
+        settings->moveToThread(QThread::currentThread());
+        settings->sync();
+    });
     update_row_layout();
     if (dirty_) refresh();
     else update_rows([&] { model_->regroup(mode); });

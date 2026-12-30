@@ -5,6 +5,7 @@
 #include <QSet>
 #include <functional>
 #include <QTreeView>
+#include <QThreadPool>
 #include "music_library_model.h"
 
 class QMenu;
@@ -65,6 +66,7 @@ class music_library_view : public QTreeView
     song_delegate* delegate_ = nullptr;
     list_empty_hint* empty_hint_ = nullptr;
     music_library_model* model_ = nullptr;
+    QThreadPool grouping_saves_;
     grouping grouping_ = grouping::none;
     grouping saved_grouping_ = grouping::none;
     bool reviewing_ = false;
