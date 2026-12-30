@@ -11,6 +11,7 @@
 #include "confirm_dialog.h"
 #include "list_empty_hint.h"
 #include "music_library_view.h"
+#include "filtered_selection_model.h"
 #include "playlist_manager.h"
 #include "analysis/library_analysis.h"
 #include <QToolTip>
@@ -24,7 +25,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     model_ = new music_library_model(this);
     setModel(model_);
     setSelectionBehavior(SelectRows);
-    connect(selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { filtered_selection_.clear(); });
+    filtered_selection_model::install(this, [this] { filtered_selection_.clear(); });
     connect(selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { filtered_current_.clear(); });
     delegate_ = new song_delegate(song_delegate::rows::all_songs, this);
     setItemDelegate(delegate_);

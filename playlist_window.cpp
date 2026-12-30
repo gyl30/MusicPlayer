@@ -1384,7 +1384,10 @@ void playlist_window::on_playlist_removed(qint64 playlist_id)
 
 void playlist_window::on_playlist_renamed(qint64 playlist_id, const QString& name)
 {
-    if (auto* item = find_item_by_id(song_tree_widget_, playlist_id)) item->rename(name);
+    auto* item = find_item_by_id(song_tree_widget_, playlist_id);
+    if (!item) return;
+    item->rename(name);
+    if (item->unreadable()) on_songs_changed(playlist_id);
 }
 
 void playlist_window::on_paths_changed(const QMap<QString, QString>& renamed, const QStringList& removed)

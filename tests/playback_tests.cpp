@@ -1628,6 +1628,17 @@ private slots:
             QCOMPARE(selected(), paths);
         }
         view->set_grouping(music_library_view::grouping::none);
+        view->setCurrentIndex(view->model()->index(0, 0));
+        view->set_filter("keep-3");
+        QCOMPARE(view->model()->rowCount(), 1);
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier,
+                          view->visualRect(view->model()->index(0, 0)).center());
+        view->set_filter({});
+        QCOMPARE(selected(), QStringList({paths[0], paths[3]}));
+        view->set_filter("keep-5");
+        view->clearSelection();
+        view->set_filter({});
+        QVERIFY(selected().isEmpty());
     }
 
     void library_song_paths()
@@ -5981,6 +5992,10 @@ private slots:
             };
             QVERIFY(hint_shown());
             run("ALTER TABLE Songs RENAME COLUMN broken_title TO title");
+            const auto id = source->get_all_playlists().first().id;
+            QVERIFY(source->rename_playlist(id, "重试"));
+            QCOMPARE(tree->topLevelItem(0)->text(0), QString("重试 [3]"));
+            QVERIFY(source->rename_playlist(id, "默认列表"));
             emit source->library_changed();
             QCOMPARE(library->song_paths().size(), 3);
             // 刷新时读取失败，保留已经显示的歌曲。
@@ -6345,6 +6360,21 @@ private slots:
 
     void metadata_update_failure()
     {
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const auto original = qgetenv("XDG_DATA_HOME");
+            qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+            DEFER(qputenv("XDG_DATA_HOME", original));
+            database_manager db;
+            QVERIFY(db.initialize());
+            QVERIFY(db.add_songs_to_library({tone_}));
+            QVERIFY(QSqlQuery().exec("UPDATE Songs SET title = NULL, duration_ms = 7000"));
+            QMap<QString, scanned_song> updated;
+            QVERIFY(db.update_scan_results({{tone_, {2000, "补扫", {}, {}}}}, updated));
+            QCOMPARE(updated.value(tone_).duration_ms, 7000);
+            QCOMPARE(updated.value(tone_).duration_ms, db.get_library_songs().first().song.duration_ms);
+        }
         playlist_manager manager;
         manager.initialize_and_load();
         const qint64 id = manager.get_all_playlists().first().id;

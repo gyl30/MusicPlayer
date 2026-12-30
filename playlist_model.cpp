@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "playlist_model.h"
+#include "filtered_selection_model.h"
 #include "song_delegate.h"
 #include "song_text.h"
 
@@ -101,6 +102,7 @@ QVariant playlist_row::data(int column, int role) const
 }
 
 QString playlist_row::playlist_name() const { return group_->name; }
+bool playlist_row::unreadable() const { return group_->unreadable; }
 
 void playlist_row::rename(const QString& name)
 {
@@ -134,18 +136,6 @@ void playlist_row::setSelected(bool selected)
     view()->selectionModel()->select(view()->playlists()->index_of(this), command | QItemSelectionModel::Rows);
 }
 
-class playlist_selection final : public QItemSelectionModel
-{
-   public:
-    explicit playlist_selection(playlist_model* model) : QItemSelectionModel(model, model) {}
-
-    void select(const QItemSelection& selection, SelectionFlags command) override
-    {
-        if (command.testFlag(Clear)) static_cast<playlist_model*>(model())->clear_hidden_selection();
-        QItemSelectionModel::select(selection, command);
-    }
-};
-
 void playlist_model::clear_hidden_selection()
 {
     if (keyword_.isEmpty()) return;
@@ -160,9 +150,7 @@ void playlist_view::clearSelection()
 playlist_view::playlist_view() : model_(new playlist_model(this))
 {
     setModel(model_);
-    auto* previous = selectionModel();
-    setSelectionModel(new playlist_selection(model_));
-    delete previous;
+    filtered_selection_model::install(this, [this] { model_->clear_hidden_selection(); });
     setSelectionBehavior(SelectRows);
 }
 

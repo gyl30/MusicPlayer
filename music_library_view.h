@@ -21,6 +21,7 @@ class music_library_view : public QTreeView
     explicit music_library_view(playlist_manager* manager, QWidget* parent = nullptr);
 
     void set_filter(const QString& keyword);
+    void clearSelection() { selectionModel()->select(QItemSelection{}, QItemSelectionModel::Clear); }
     // 选中并聚焦第一首未被过滤的歌曲，分组时会展开它所在的分组。
     void focus_first_match();
 

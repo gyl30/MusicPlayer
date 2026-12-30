@@ -28,6 +28,7 @@ class playlist_row
     QString playlist_name() const;
     void rename(const QString& name);
     void mark_unreadable();
+    bool unreadable() const;
 
     bool isHidden() const;
     bool isExpanded() const;

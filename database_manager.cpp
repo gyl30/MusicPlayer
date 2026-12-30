@@ -779,6 +779,8 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
     QMap<QString, scanned_song> pending;
+    QSqlQuery duration(db_);
+    if (!duration.prepare("SELECT duration_ms FROM Songs WHERE file_path = ?")) return false;
     QSqlQuery query(db_);
     // 已从音乐库删除或已完成扫描的记录，不再接受排队中的旧结果。
     query.prepare("UPDATE Songs SET duration_ms = COALESCE(duration_ms, :duration), "
@@ -804,7 +806,16 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
         }
         if (query.numRowsAffected() > 0)
         {
-            pending.insert(it.key(), it.value());
+            duration.bindValue(0, it.key());
+            if (!duration.exec() || !duration.next())
+            {
+                LOG_ERROR("读取已保存的时长失败 {}", duration.lastError().text().toStdString());
+                return false;
+            }
+            auto saved = it.value();
+            saved.duration_ms = duration.value(0).toLongLong();
+            duration.finish();
+            pending.insert(it.key(), saved);
         }
     }
     if (!transaction.commit()) return false;
