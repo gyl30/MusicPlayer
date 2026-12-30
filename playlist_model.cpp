@@ -40,6 +40,11 @@ struct playlist_group
     }
 
     int count() const { return static_cast<int>(rows.size()); }
+    QStringView search_text(int row, const playlist_catalog::search_index& index) const
+    {
+        const auto* track = rows[row].track_;
+        return track ? QStringView(track->search) : index.at(row);
+    }
     int visible_count() const { return filtered ? static_cast<int>(hits.size()) : count(); }
     int visible_row(int source) const
     {
@@ -316,7 +321,8 @@ playlist_track* playlist_model::materialize(playlist_row& row)
 void playlist_model::load(playlist_group& group, const QList<Song>& songs, QList<qint64> ids)
 {
     group.ids = std::move(ids);
-    if (!group.ids.isEmpty()) group.search = playlist_catalog::prepare_search(group.id, group.ids, &searches_);
+    if (!group.ids.isEmpty() && group.search.resultCount() == 0)
+        group.search = playlist_catalog::prepare_search(group.id, group.ids, &searches_);
     if (tracks_.empty() && !songs.isEmpty()) tracks_.reserve(songs.size());
     group.rows.resize(group.ids.isEmpty() ? songs.size() : group.ids.size());
     for (int i = 0; i < group.count(); ++i)
@@ -380,13 +386,44 @@ void playlist_model::remove(playlist_row* list)
     update_width();
 }
 
-void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids)
+// 追加和删除都保持原顺序。复用未改的文本，避免刚删完又追加时被全表读锁阻塞。
+static playlist_catalog::search_index edit_search(const playlist_group& group, const QList<qint64>& ids)
+{
+    if (ids.isEmpty() || !group.search.isFinished() || ids.size() > group.count() + 64) return {};
+    const auto original = group.search.result();
+    if (original.offsets.isEmpty()) return {};
+    playlist_catalog::search_index result;
+    result.offsets.reserve(ids.size() + 1);
+    result.text.reserve(original.text.size());
+    int old = 0;
+    for (qint64 id : ids)
+    {
+        result.offsets.append(result.text.size());
+        while (old < group.count() && group.ids.at(old) != id) ++old;
+        if (old < group.count())
+        {
+            result.text.append(group.search_text(old, original));
+            ++old;
+        }
+        else
+        {
+            const auto song = playlist_catalog::read(id);
+            if (!song) return {};
+            result.text.append(song_search_text(*song));
+        }
+    }
+    result.offsets.append(result.text.size());
+    return result;
+}
+
+void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids, bool reuse_search)
 {
     const auto size = ids.isEmpty() ? playlist.songs.size() : ids.size();
     auto& group = *list->group_;
     const QModelIndex root = index_of(list);
     const int count = group.visible_count();
     const bool expanded = list->isExpanded();
+    auto index = reuse_search ? edit_search(group, ids) : playlist_catalog::search_index{};
     if (count) beginRemoveRows(root, 0, count - 1);
     release(group);
     if (count) endRemoveRows();
@@ -395,6 +432,7 @@ void playlist_model::replace(playlist_row* list, const Playlist& playlist, QList
         const bool waiting = !keyword_.isEmpty() && !ids.isEmpty();
         if (!waiting) beginInsertRows(root, 0, static_cast<int>(size) - 1);
         group.filtered = group.awaiting_filter = waiting;
+        if (!index.offsets.isEmpty()) group.search = QtFuture::makeReadyFuture(std::move(index));
         load(group, playlist.songs, std::move(ids));
         if (!waiting) endInsertRows();
     }
@@ -429,7 +467,7 @@ void playlist_model::project(const QString& keyword, const QHash<playlist_group*
     const auto matches = [&](playlist_row& row)
     {
         if (row.group_->search_failed) return false;
-        const auto text = row.track_ ? QStringView(row.track_->search) : cached.at(row.source_);
+        const auto text = row.group_->search_text(row.source_, cached);
         return keyword.size() == 1 ? text.contains(keyword.front(), Qt::CaseInsensitive) : matcher.indexIn(text) >= 0;
     };
 

@@ -72,7 +72,7 @@ class playlist_model final : public QAbstractItemModel
     playlist_row* append(qint64 id, const QString& name, const QList<Song>& songs);
     playlist_row* append(playlist_catalog::snapshot snapshot);
     void remove(playlist_row* list);
-    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {});
+    void replace(playlist_row* list, const Playlist& playlist, QList<qint64> ids = {}, bool reuse_search = false);
     bool prepare_filter(QFutureWatcher<void>& pending) const;
     void filter(const QString& keyword);
     const QString& keyword() const { return keyword_; }
