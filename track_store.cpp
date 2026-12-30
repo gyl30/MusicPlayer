@@ -142,6 +142,8 @@ std::shared_ptr<const track_search> track_search::read(QSqlDatabase db, QThreadP
             if (!query.exec()) return {};
             while (query.next()) part.append(query.value(0).toLongLong(), normalize_display_text(query.value(1).toString()));
             if (query.lastError().isValid()) return {};
+            part.text.squeeze();
+            part.offsets.squeeze();
             if (part.bytes() <= budget) dirty.append({file, part});
         }
         budget -= part.bytes();
