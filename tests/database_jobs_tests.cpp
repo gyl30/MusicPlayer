@@ -133,6 +133,34 @@ private slots:
         QVERIFY(!query.next());
     }
 
+    void partial_folder_availability()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto a = dir.filePath("first.bin");
+        const auto b = dir.filePath("second.bin");
+        const auto other = dir.filePath("offline/song.wav");
+        QVERIFY(QFile(a).open(QIODevice::WriteOnly));
+        database_manager db;
+        QVERIFY(db.initialize());
+        QVERIFY(db.add_songs_to_library({a, b, other}));
+        QList<qsizetype> unavailable;
+        folder_sync sync(&db, this);
+        connect(&sync, &folder_sync::synchronized, this, [&](const auto& changes)
+        {
+            unavailable.append(changes.unavailable_count);
+        });
+        sync.request(true);
+        QTRY_COMPARE(unavailable, QList<qsizetype>{2});
+        QVERIFY(QFile::rename(a, b));
+        sync.added({b});
+        QTRY_COMPARE(unavailable, QList<qsizetype>({2, 2}));
+        QVERIFY(QFile(a).open(QIODevice::WriteOnly));
+        sync.added({a});
+        QTRY_COMPARE(unavailable, QList<qsizetype>({2, 2, 1}));
+        QCOMPARE(db.get_library_songs().size(), 3);
+    }
+
     void stale_folder_removal()
     {
         QTemporaryDir dir;

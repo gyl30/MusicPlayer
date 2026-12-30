@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <algorithm>
 #include <utility>
 #include <unordered_set>
 #include <filesystem>
@@ -79,7 +80,8 @@ bool folder_changes::confirmed_missing(const QString& path) const
 }
 
 static folder_changes compare_folders(const folder_snapshot& previous, const QHash<QString, qint64>& songs,
-                                      const QSet<QString>& roots, const QSet<QString>& dirty, QSet<QString>& visited)
+                                      const QSet<QString>& roots, const QSet<QString>& dirty, QSet<QString>& visited,
+                                      offline_tracks& offline)
 {
     folder_changes result;
     result.folders = previous;
@@ -153,8 +155,11 @@ static folder_changes compare_folders(const folder_snapshot& previous, const QHa
         }
     }
     for (auto it = unavailable.cbegin(); it != unavailable.cend(); ++it)
-        if (!QFileInfo(it.key()).isFile()) result.unavailable.append(it.key());
-    result.unavailable.sort();
+    {
+        const QFileInfo file(it.key());
+        if (!file.isFile()) offline[file.absolutePath()].append(it.value());
+    }
+    for (auto& ids : offline) std::sort(ids.begin(), ids.end());
     for (auto it = lost.cbegin(); it != lost.cend(); ++it)
     {
         if (!it.key().startsWith(':') && it->size() == 1 && found.value(it.key()).size() == 1)
@@ -258,13 +263,13 @@ void folder_sync::scan()
         result.manual = request.manual;
         if (!database_manager::folder_inputs(file, paths, result.before, dirs)) return {};
         const auto previous = result.before == encoded ? cached : decode(result.before);
-        result.changes = compare_folders(previous, paths, roots, dirs, result.visited);
+        result.changes = compare_folders(previous, paths, roots, dirs, result.visited, result.unavailable);
         if (!dirs.isEmpty())
         {
-            for (const auto& path : offline)
-                if (!dirs.contains(QFileInfo(path).absolutePath())) result.changes.unavailable.append(path);
-            result.changes.unavailable.sort();
+            for (auto it = offline.cbegin(); it != offline.cend(); ++it)
+                if (!dirs.contains(it.key())) result.unavailable.insert(it.key(), it.value());
         }
+        for (const auto& ids : std::as_const(result.unavailable)) result.changes.unavailable_count += ids.size();
         result.after = result.changes.folders == previous ? result.before : encode(result.changes.folders);
         return result;
     }));
@@ -279,7 +284,7 @@ void folder_sync::finish()
         return;
     }
     busy_ = false;
-    const auto result = worker_.result();
+    const auto result = worker_.future().takeResult();
     // 移动文件时，源目录与目标目录的事件可能分两批到达。合并后再匹配。
     if (result && (!result->changes.removed.isEmpty() || !result->changes.added.isEmpty()) && !pending_.directories.isEmpty())
     {
@@ -314,9 +319,9 @@ void folder_sync::finish()
         for (const auto& dir : std::as_const(add))
             if (!failed.contains(dir)) pending_.directories.insert(dir);
     }
-    if (result->manual || changes.changed() || unavailable_ != changes.unavailable)
+    if (result->manual || changes.changed() || unavailable_ != result->unavailable)
     {
-        unavailable_ = changes.unavailable;
+        unavailable_ = result->unavailable;
         emit synchronized(changes, result->manual, created);
     }
     if (!pending_.empty() && !delay_.isActive()) delay_.start(0);

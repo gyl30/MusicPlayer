@@ -74,7 +74,7 @@ playlist_manager::playlist_manager(QObject* parent)
         {
             auto message = QString("已刷新音乐库，新增 %1 首，移除 %2 首，重命名 %3 首")
                                .arg(changes.added.size()).arg(changes.removed.size()).arg(changes.renamed.size());
-            if (!changes.unavailable.isEmpty()) message += QString("，另有 %1 首暂不可用").arg(changes.unavailable.size());
+            if (changes.unavailable_count > 0) message += QString("，另有 %1 首暂不可用").arg(changes.unavailable_count);
             emit refresh_finished(message);
         }
     });

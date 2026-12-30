@@ -23,6 +23,7 @@ struct folder_state
     }
 };
 using folder_snapshot = QMap<QString, folder_state>;
+using offline_tracks = QMap<QString, QList<qint64>>;
 
 struct folder_changes
 {
@@ -32,7 +33,7 @@ struct folder_changes
     QStringList added;
     QStringList removed;
     QStringList modified;
-    QStringList unavailable;
+    qsizetype unavailable_count = 0;
     bool confirmed_missing(const QString& path) const;
     bool changed() const { return !renamed.isEmpty() || !removed.isEmpty() || !added.isEmpty() || !modified.isEmpty(); }
 };
@@ -70,6 +71,7 @@ private:
     struct scan_result
     {
         folder_changes changes;
+        offline_tracks unavailable;
         QSet<QString> visited;
         bool manual = false;
         QByteArray before;
@@ -79,7 +81,7 @@ private:
     QTimer delay_;
     QTimer fallback_;
     QSet<QString> roots_;
-    QStringList unavailable_;
+    offline_tracks unavailable_;
     bool busy_ = false;
     folder_snapshot snapshot_;
     QByteArray encoded_;
