@@ -43,6 +43,12 @@ class music_library_model final : public QAbstractItemModel
 
     std::shared_ptr<track_store> store_;
     library_catalog catalog_;
+    struct location
+    {
+        int parent = -1;
+        int row = -1;
+    };
+    QList<location> locations_;
     QList<int> visible_groups_;
     QString playing_path_;
     QString filter_;

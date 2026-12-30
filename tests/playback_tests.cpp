@@ -1173,6 +1173,18 @@ private slots:
         QTRY_COMPARE(view.currentIndex().data().toString(), QString("新标题"));
         QCOMPARE(view.currentIndex().parent().data(Qt::UserRole).toString(), QString("新专辑"));
         QVERIFY(!view.isExpanded(model->find_song("/test/3").parent()));
+        const QPersistentModelIndex unchanged(view.currentIndex());
+        emit manager.songs_scanned({{"/test/4100", {3000, "新标题", "新人", "新专辑"}}});
+        view.song_paths();
+        QCOMPARE(unchanged, view.currentIndex());
+        view.set_filter("第二批");
+        emit manager.songs_scanned({{"/test/4100", {1000, "第一批", "新人", "新专辑"}}});
+        emit manager.songs_scanned({{"/test/4100", {1000, "第二批", "新人", "专辑 2"}}});
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(view.currentIndex().data().toString(), QString("第二批"));
+        QCOMPARE(view.currentIndex().parent().data(Qt::UserRole).toString(), QString("专辑 2"));
+        view.set_filter({});
+        QCOMPARE(model->rowCount(), 3);
         view.set_grouping(music_library_view::grouping::none);
         QCOMPARE(view.song_paths().size(), 4099);
         QCOMPARE(model->rowCount(), 4099);

@@ -10,7 +10,7 @@
 #include <QSqlQuery>
 #include <QUuid>
 #include <algorithm>
-#include <numeric>
+
 
 library_catalog::library_catalog(library_grouping mode, std::shared_ptr<const track_search> index)
     : mode(mode), index(std::move(index)) {}
@@ -66,9 +66,18 @@ void library_catalog::assign(int pos, const Song& song)
 {
     auto& item = rows[pos];
     item.path = song.file_path;
-    item.file_name = song.file_name;
-    item.title = song_display_title(song);
-    item.artist = song_display_artist(song);
+    item.key = {song_display_title(song), song_display_artist(song), song.file_name};
+    if (item.duration_ms != song.duration_ms)
+    {
+        auto label = [](qint64 seconds) { return format_duration_ms(qMax<qint64>(1, seconds * 1000)); };
+        if (item.duration_ms > 0 && --seconds_[item.duration_ms / 1000] == 0)
+        {
+            seconds_.remove(item.duration_ms / 1000);
+            durations.remove(label(item.duration_ms / 1000));
+        }
+        if (song.duration_ms > 0 && ++seconds_[song.duration_ms / 1000] == 1)
+            durations.insert(label(song.duration_ms / 1000));
+    }
     item.duration_ms = song.duration_ms;
     item.available.reset();
     item.section.clear();
@@ -89,11 +98,9 @@ void library_catalog::organize()
     paths_.clear();
     groups.clear();
     QHash<QString, int> sections;
-    QSet<qint64> seconds;
     for (int pos = 0; pos < rows.size(); ++pos)
     {
         const auto& item = rows.at(pos);
-        if (item.duration_ms > 0) seconds.insert(item.duration_ms / 1000);
         auto it = sections.constFind(item.section);
         if (it == sections.cend())
         {
@@ -102,27 +109,70 @@ void library_catalog::organize()
         }
         groups[*it].members.append(pos);
     }
-    durations = {QStringLiteral("失效")};
-    for (const auto sec : std::as_const(seconds)) durations.insert(format_duration_ms(qMax<qint64>(1, sec * 1000)));
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
+    sort_groups(collator);
+    const auto before = [&](int a, int b) { return less(a, b, collator); };
+    for (auto& bucket : groups)
+        if (!std::is_sorted(bucket.members.cbegin(), bucket.members.cend(), before))
+            std::sort(bucket.members.begin(), bucket.members.end(), before);
+}
+
+bool library_catalog::less(int left, int right, const QCollator& collator) const
+{
+    if (const int result = rows.at(left).key.compare(rows.at(right).key, collator)) return result < 0;
+    return left < right;
+}
+
+void library_catalog::sort_groups(const QCollator& collator)
+{
     const auto unknown = mode == library_grouping::artist ? QStringLiteral("未知歌手") : QStringLiteral("未知专辑");
     std::sort(groups.begin(), groups.end(), [&](const group& a, const group& b)
     {
         if ((a.name == unknown) != (b.name == unknown)) return b.name == unknown;
-        return collator.compare(a.name, b.name) < 0;
+        if (const int result = collator.compare(a.name, b.name)) return result < 0;
+        return a.name < b.name;
     });
+}
+
+void library_catalog::reorder(const QBitArray& changed, QHash<QString, QList<int>> additions)
+{
+    paths_.clear();
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    const auto before = [&](int a, int b) { return less(a, b, collator); };
     for (auto& bucket : groups)
-        std::sort(bucket.members.begin(), bucket.members.end(), [&](int left, int right)
+    {
+        if (!additions.contains(bucket.name)) continue;
+        auto moved = additions.take(bucket.name);
+        auto& members = bucket.members;
+        bucket.hits.clear();
+        members.removeIf([&](int pos) { return changed.testBit(pos); });
+        if (moved.isEmpty()) continue;
+        std::sort(moved.begin(), moved.end(), before);
+        // 已有成员仍有序。小批更新按区间复制，避免逐首重新比较整个歌单。
+        QList<int> merged(members.size() + moved.size());
+        auto out = merged.begin();
+        auto first = members.cbegin();
+        for (int pos : std::as_const(moved))
         {
-            const auto& a = rows.at(left);
-            const auto& b = rows.at(right);
-            if (const int result = collator.compare(a.title, b.title)) return result < 0;
-            if (const int result = collator.compare(a.artist, b.artist)) return result < 0;
-            if (const int result = collator.compare(a.file_name, b.file_name)) return result < 0;
-            return left < right;
-        });
+            const auto end = std::lower_bound(first, members.cend(), pos, before);
+            out = std::copy(first, end, out);
+            *out++ = pos;
+            first = end;
+        }
+        std::copy(first, members.cend(), out);
+        members = std::move(merged);
+    }
+    groups.removeIf([](const group& bucket) { return bucket.members.isEmpty(); });
+    for (auto it = additions.begin(); it != additions.end(); ++it)
+    {
+        std::sort(it->begin(), it->end(), before);
+        groups.append({it.key(), std::move(it.value()), {}});
+    }
+    if (!additions.isEmpty()) sort_groups(collator);
 }
 
 const QStringList& library_catalog::paths() const

@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QScrollBar>
+#include <QTimer>
 #include <QThread>
 #include <QtConcurrentRun>
 #include <QSqlDatabase>
@@ -86,8 +87,11 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
     connect(manager_, &playlist_manager::songs_scanned, this, [this](const QMap<QString, scanned_song>& tags)
     {
         if (reviewing_ || (!loading_ && (dirty_ || !isVisible()))) return refresh_when_visible();
+        const bool first = pending_tags_.isEmpty();
         pending_tags_.insert(tags);
-        if (!loading_) apply_tags();
+        if (loading_ || !first) return;
+        if (model_->lazy()) QTimer::singleShot(0, this, &music_library_view::apply_tags);
+        else apply_tags();
     });
 
     auto* analysis = manager_->analysis();
@@ -140,6 +144,7 @@ void music_library_view::update_row_layout()
 QStringList music_library_view::song_paths()
 {
     if (dirty_) refresh(true);
+    apply_tags();
     return model_->paths();
 }
 
@@ -177,7 +182,7 @@ void music_library_view::refresh_when_visible()
 
 void music_library_view::apply_tags()
 {
-    if (pending_tags_.isEmpty()) return;
+    if (loading_ || pending_tags_.isEmpty()) return;
     const auto tags = std::exchange(pending_tags_, {});
     update_rows([&] { model_->update_tags(tags); });
     setColumnWidth(1, duration_column_width(this, model_->durations()));

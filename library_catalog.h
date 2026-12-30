@@ -5,7 +5,8 @@
 #include <QSet>
 #include <memory>
 #include <optional>
-#include "playlist_data.h"
+#include "song_text.h"
+#include <QBitArray>
 
 class track_search;
 
@@ -16,15 +17,11 @@ struct library_catalog
     struct entry
     {
         QString path;
-        QString title;
-        QString artist;
-        QString file_name;
+        song_sort_key key;
         QString section;
         QString search;
         qint64 duration_ms = 0;
         mutable std::optional<bool> available;
-        int parent = -1;
-        int row = -1;
     };
     struct group
     {
@@ -39,6 +36,7 @@ struct library_catalog
     void append(track_id id, const Song& song);
     void assign(int pos, const Song& song);
     void organize();
+    void reorder(const QBitArray& changed, QHash<QString, QList<int>> additions);
     QStringView search_text(int pos) const;
     const QStringList& paths() const;
 
@@ -48,11 +46,14 @@ struct library_catalog
     QList<entry> rows;
     QHash<QString, int> positions;
     QList<group> groups;
-    QSet<QString> durations;
+    QSet<QString> durations{QStringLiteral("失效")};
     QList<Song> eager;
     bool review = false;
 
    private:
+    void sort_groups(const QCollator& collator);
+    bool less(int left, int right, const QCollator& collator) const;
+    QHash<qint64, int> seconds_;
     mutable QStringList paths_;
 };
 #endif

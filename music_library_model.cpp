@@ -73,9 +73,9 @@ QVariant music_library_model::data(const QModelIndex& idx, int role) const
     switch (role)
     {
         case Qt::UserRole: return meta.path;
-        case Qt::DisplayRole: return meta.title;
+        case Qt::DisplayRole: return meta.key.title;
         case kPlayingRole: return meta.path == playing_path_;
-        case kArtistRole: return meta.artist;
+        case kArtistRole: return meta.key.artist;
         case kSearchTextRole: return catalog_.search_text(source).toString();
         case kAlbumRole:
         case Qt::ToolTipRole:
@@ -98,7 +98,7 @@ QModelIndex music_library_model::find_song(const QString& path) const
 {
     const auto pos = catalog_.positions.value(path, -1);
     if (pos < 0) return {};
-    const auto& meta = catalog_.rows.at(pos);
+    const auto& meta = locations_.at(pos);
     return index(meta.row, 0, index(meta.parent, 0));
 }
 
@@ -147,7 +147,7 @@ bool music_library_model::update_memberships(const playlist_delta& delta)
         const auto& ids = catalog_.ids;
         const auto it = std::lower_bound(ids.cbegin(), ids.cend(), id);
         if (it == ids.cend() || *it != id) return false;
-        const auto& item = catalog_.rows.at(it - ids.cbegin());
+        const auto& item = locations_.at(it - ids.cbegin());
         const auto cell = index(item.row, 0, index(item.parent, 0));
         if (cell.isValid()) emit dataChanged(cell, cell, {Qt::ToolTipRole});
     }
@@ -156,17 +156,43 @@ bool music_library_model::update_memberships(const playlist_delta& delta)
 
 void music_library_model::update_tags(const QMap<QString, scanned_song>& tags)
 {
-    beginResetModel();
+    QBitArray changed(catalog_.rows.size());
+    QHash<QString, QList<int>> additions;
+    QList<int> updated;
+    bool refilter = false;
+    const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
     for (auto it = tags.cbegin(); it != tags.cend(); ++it)
     {
         const int pos = catalog_.positions.value(it.key(), -1);
         if (pos < 0) continue;
-        const Song song{it.key(), catalog_.rows.at(pos).file_name, it->duration_ms, it->title, it->artist, it->album};
+        const auto& item = catalog_.rows.at(pos);
+        const auto old = item.key;
+        const auto section = item.section;
+        const Song song{it.key(), old.file_name, it->duration_ms, it->title, it->artist, it->album};
         catalog_.assign(pos, song);
         if (!catalog_.eager.isEmpty()) catalog_.eager[pos] = song;
         else store_->cache_song(catalog_.ids.at(pos), song);
+        updated.append(pos);
+        if (old.title != item.key.title || old.artist != item.key.artist || section != item.section)
+        {
+            changed.setBit(pos);
+            additions[section];
+            additions[item.section].append(pos);
+        }
+        if (!filter_.isEmpty() && (locations_.at(pos).row >= 0) != (matcher.indexIn(catalog_.search_text(pos)) >= 0))
+            refilter = true;
     }
-    catalog_.organize();
+    if (additions.isEmpty() && !refilter)
+    {
+        for (int pos : std::as_const(updated))
+        {
+            const auto cell = find_song(catalog_.rows.at(pos).path);
+            if (cell.isValid()) emit dataChanged(cell, cell.siblingAtColumn(1));
+        }
+        return;
+    }
+    beginResetModel();
+    if (!additions.isEmpty()) catalog_.reorder(changed, std::move(additions));
     project();
     endResetModel();
 }
@@ -194,6 +220,8 @@ void music_library_model::filter(const QString& keyword)
 void music_library_model::project()
 {
     const QStringMatcher matcher(filter_, Qt::CaseInsensitive);
+    locations_.resize(catalog_.rows.size());
+    auto* locations = locations_.data();
     visible_groups_.clear();
     for (int i = 0; i < catalog_.groups.size(); ++i)
     {
@@ -204,8 +232,7 @@ void music_library_model::project()
         {
             for (auto id : std::as_const(group.members))
             {
-                auto& meta = catalog_.rows[id];
-                meta.row = -1;
+                locations[id] = {};
                 if (matcher.indexIn(catalog_.search_text(id)) >= 0) group.hits.append(id);
             }
             if (catalog_.review && !group.hits.isEmpty()) group.hits = group.members;
@@ -215,9 +242,6 @@ void music_library_model::project()
         visible_groups_.append(i);
         int row = 0;
         for (auto id : std::as_const(group.hits))
-        {
-            catalog_.rows[id].parent = parent;
-            catalog_.rows[id].row = row++;
-        }
+            locations[id] = {parent, row++};
     }
 }

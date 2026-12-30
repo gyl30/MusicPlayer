@@ -1,7 +1,7 @@
 #ifndef SONG_TEXT_H
 #define SONG_TEXT_H
 
-#include <QBitArray>
+#include <QCollator>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -34,6 +34,13 @@ QString song_search_text(const Song& song);
 QStringList song_tooltip_lines(const Song& song);
 // 按显示的歌名、歌手、文件名自然排序（不分大小写），返回排序后各位置对应的原下标。
 QList<qsizetype> sorted_song_order(const QList<Song>& songs);
-void update_song_order(const QList<Song>& songs, QList<qsizetype>& order, const QBitArray& changed);
 
+struct song_sort_key
+{
+    QString title;
+    QString artist;
+    QString file_name;
+
+    int compare(const song_sort_key& other, const QCollator& collator) const;
+};
 #endif
