@@ -84,7 +84,7 @@ void song_delegate::paint(QPainter* painter, const QStyleOptionViewItem& option,
     // 整行画成一个圆角色块，每一列只画落在自己范围内的部分；首列连同左侧缩进区一起绘制。
     QRect row = option.rect;
     if (first_column) row.setLeft(0);
-    const auto* view = qobject_cast<const QTreeWidget*>(option.widget);
+    const auto* view = qobject_cast<const QTreeView*>(option.widget);
     const int row_width = view != nullptr ? view->viewport()->width() : row.right() + 1;
     // 不用 setAllColumnsShowFocus：Fusion 会在整行上叠加自己的渐变和边框。
     const bool current = view != nullptr && view->hasFocus() && view->currentIndex().siblingAtColumn(index.column()) == index;
@@ -175,7 +175,7 @@ void song_delegate::paint_song_details(QPainter* painter, const QModelIndex& ind
 }
 
 // 显示这些时长文本所需的列宽。
-static int duration_column_width(const QTreeWidget* tree, const QSet<QString>& durations)
+int duration_column_width(const QTreeView* tree, const QSet<QString>& durations)
 {
     QFont duration_font = tree->font();
     duration_font.setPointSize(11);
@@ -197,21 +197,6 @@ void update_duration_column_width(QTreeWidget* tree)
         durations.insert((*it)->text(1));
     }
     tree->setColumnWidth(1, duration_column_width(tree, durations));
-}
-
-void update_duration_column_width(QTreeWidget* tree, const QSet<QString>& removed, const QSet<QString>& added)
-{
-    const int current = tree->columnWidth(1);
-    const int required = duration_column_width(tree, added);
-    if (required >= current)
-    {
-        tree->setColumnWidth(1, required);
-    }
-    else if (duration_column_width(tree, removed) >= current)
-    {
-        // 原来最长的时长可能已经没有了，只能重新找出最长的。
-        update_duration_column_width(tree);
-    }
 }
 
 void set_song_item_text(QTreeWidgetItem* item, const Song& song)

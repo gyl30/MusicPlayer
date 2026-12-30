@@ -59,8 +59,7 @@ constexpr int kSongColumnsWidth = 800;
 
 // 按所有歌曲中最长的时长文本设置时长列宽。
 void update_duration_column_width(QTreeWidget* tree);
-// 只有部分歌曲的时长改变时使用，removed 和 added 为改变前后的时长文本；通常不必遍历所有歌曲。
-void update_duration_column_width(QTreeWidget* tree, const QSet<QString>& removed, const QSet<QString>& added);
+int duration_column_width(const QTreeView* tree, const QSet<QString>& labels);
 // 填写歌曲节点首列的歌名、歌手、专辑和搜索文本。
 void set_song_item_text(QTreeWidgetItem* item, const Song& song);
 // 歌曲节点是否匹配搜索关键字，空关键字匹配所有歌曲。

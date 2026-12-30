@@ -162,8 +162,7 @@ set(MUSICPLAYER_SOURCES
     analysis/measurement.cpp
     tag_text.cpp
     themed_icon.cpp
-    playlist_filter.cpp
-    playlist_song_item.cpp
+    playlist_model.cpp
     playlist_window.cpp
     player_window.cpp
     scrolling_text_label.cpp

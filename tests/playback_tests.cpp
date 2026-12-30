@@ -5,6 +5,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include "playlist_model.h"
+#include <QAbstractItemModelTester>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QSqlRecord>
@@ -116,7 +118,7 @@ private:
     }
 
     // 列表背景透明，从窗口上截取才包含实际底色。
-    static QImage viewport_image(const QTreeWidget* tree)
+    static QImage viewport_image(const QTreeView* tree)
     {
         const QWidget* viewport = tree->viewport();
         return tree->window()->grab(QRect(viewport->mapTo(tree->window(), QPoint()), viewport->size())).toImage();
@@ -361,7 +363,7 @@ private:
     }
 
     // 在歌曲上打开右键菜单，菜单打开期间先执行 while_open，再选择菜单项（target 为子菜单中的歌单）。
-    static void choose_song_menu_action(playlist_window& window, QTreeWidgetItem* item, const QString& text, const QString& target = {},
+    static void choose_song_menu_action(playlist_window& window, playlist_row* item, const QString& text, const QString& target = {},
                                         const std::function<void()>& while_open = {})
     {
         window.show();
@@ -389,17 +391,24 @@ private:
         });
         interact.start(10);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_song_tree_context_menu_requested",
-                                          Q_ARG(QPoint, item->treeWidget()->visualItemRect(item).center())));
+                                          Q_ARG(QPoint, item->view()->visualItemRect(item).center())));
         QVERIFY(chosen);
     }
 
-    static QStringList playing_paths(QTreeWidget* view)
+    static QStringList playing_paths(QTreeView* view)
     {
         QStringList paths;
-        for (QTreeWidgetItemIterator it(view); *it != nullptr; ++it)
+        auto* model = view->model();
+        const auto visit = [&](auto&& self, const QModelIndex& parent) -> void
         {
-            if ((*it)->data(0, kPlayingRole).toBool()) paths.append((*it)->data(0, Qt::UserRole).toString());
-        }
+            for (int i = 0; i < model->rowCount(parent); ++i)
+            {
+                const auto index = model->index(i, 0, parent);
+                if (index.data(kPlayingRole).toBool()) paths.append(index.data(Qt::UserRole).toString());
+                self(self, index);
+            }
+        };
+        visit(visit, {});
         return paths;
     }
 
@@ -840,7 +849,7 @@ private slots:
             QTest::keyClick(&window, Qt::Key_F5);
             QTRY_COMPARE(refreshed.size(), 1);
             QCOMPARE(manager->get_library_songs().size(), 1);
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             auto* branch = tree->topLevelItem(0);
             tree->setCurrentItem(branch->child(0));
             QVERIFY(branch->child(0)->isSelected());
@@ -964,7 +973,7 @@ private slots:
         QVERIFY(manager->add_songs_to_playlist(first, {tone_, missing}));
         QVERIFY(manager->add_songs_to_library({extra}));
 
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* view = window.findChild<music_library_view*>("musicLibraryView");
         QVERIFY(view != nullptr);
         QVERIFY(!view->isVisible());
@@ -1161,7 +1170,7 @@ private slots:
         const qint64 id = manager->get_all_playlists().first().id;
         QVERIFY(manager->add_songs_to_playlist(id, paths));
         QTRY_COMPARE_WITH_TIMEOUT(unscanned_songs(), 0, 3000);
-        QTreeWidgetItem* group = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        playlist_row* group = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
         const auto shown = [group]
         {
             QStringList result;
@@ -1182,15 +1191,15 @@ private slots:
         const QStringList paths = tagged_songs(songs);
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, paths));
-        QTreeWidgetItem* group = tree->topLevelItem(0);
-        QTreeWidgetItem* item = group->child(30);
+        playlist_row* group = tree->topLevelItem(0);
+        playlist_row* item = group->child(30);
         QCOMPARE(item->text(0), QString("place-30"));
         group->setExpanded(true);
         tree->setCurrentItem(item);
-        item->setData(0, kPlayingRole, true);
+        item->set_playing(true);
         tree->scrollToItem(item, QAbstractItemView::PositionAtCenter);
         const int scroll = tree->verticalScrollBar()->value();
         QVERIFY(scroll > 0);
@@ -1200,16 +1209,16 @@ private slots:
         QCOMPARE(group->child(30), item);
         QCOMPARE(item->data(0, kArtistRole).toString(), QString("周杰伦"));
         QVERIFY(item->text(1) != "--:--");
-        for (const QString& part : {paths[30], QString("歌名30"), QString("周杰伦")}) QVERIFY(item->toolTip(0).contains(part));
+        for (const QString& part : {paths[30], QString("歌名30"), QString("周杰伦")}) QVERIFY(item->data(0, Qt::ToolTipRole).toString().contains(part));
         QVERIFY(group->isExpanded());
-        QCOMPARE(tree->selectedItems(), QList<QTreeWidgetItem*>{item});
+        QCOMPARE(tree->selectedItems(), QList<playlist_row*>{item});
         QCOMPARE(tree->currentItem(), item);
         QVERIFY(item->data(0, kPlayingRole).toBool());
         QCOMPARE(tree->verticalScrollBar()->value(), scroll);
 
         // 重新启动后直接从数据库显示。
         playlist_window restored;
-        QCOMPARE(restored.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(30)->text(0), QString("歌名30"));
+        QCOMPARE(restored.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->child(30)->text(0), QString("歌名30"));
     }
 
     // 搜索期间扫描出的标签立即参与过滤，手动折叠的歌单不会被重新展开。
@@ -1218,15 +1227,15 @@ private slots:
         const QStringList paths = tagged_songs({{"during-1.mp3", "夜曲", "周杰伦"}, {"during-2.mp3", "红豆", "王菲"}});
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->create_new_playlist("其他"));
         const auto lists = manager->get_all_playlists();
         auto* search = window.findChild<QLineEdit*>("songSearchEdit");
         search->setText("周杰伦");
         QVERIFY(manager->add_songs_to_playlist(lists[0].id, paths));
-        QTreeWidgetItem* first = tree->topLevelItem(0);
-        QTreeWidgetItem* other = tree->topLevelItem(1);
+        playlist_row* first = tree->topLevelItem(0);
+        playlist_row* other = tree->topLevelItem(1);
         QVERIFY(first->isHidden());
         QTRY_VERIFY_WITH_TIMEOUT(!first->isHidden(), 3000);
         QVERIFY(first->isExpanded());
@@ -1258,7 +1267,9 @@ private slots:
                                                 {"step-3.mp3", "红豆", "王菲"}, {"step-4.mp3", "Jaywalk", "Élan"}});
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+        QAbstractItemModelTester tester(tree->model(), QAbstractItemModelTester::FailureReportingMode::QtTest);
+        QCOMPARE(tree->topLevelItemCount(), 1);
         auto* search = window.findChild<QLineEdit*>("songSearchEdit");
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->create_new_playlist("其他"));
@@ -1266,9 +1277,9 @@ private slots:
         const auto lists = manager->get_all_playlists();
         QVERIFY(manager->add_songs_to_playlist(lists[0].id, paths.first(3)));
         QVERIFY(manager->add_songs_to_playlist(lists[1].id, paths.last(2)));
-        QTreeWidgetItem* first = tree->topLevelItem(0);
-        QTreeWidgetItem* other = tree->topLevelItem(1);
-        QTreeWidgetItem* empty = tree->topLevelItem(2);
+        playlist_row* first = tree->topLevelItem(0);
+        playlist_row* other = tree->topLevelItem(1);
+        playlist_row* empty = tree->topLevelItem(2);
         QTRY_VERIFY_WITH_TIMEOUT(first->child(2)->text(0) == "红豆" && other->child(1)->text(0) == "Jaywalk", 5000);
         first->setExpanded(false);
         other->setExpanded(true);
@@ -1287,7 +1298,7 @@ private slots:
                 for (int j = 0; j < playlist->childCount(); ++j)
                 {
                     const bool match = playlist->child(j)->data(0, kSearchTextRole).toString().contains(keyword, Qt::CaseInsensitive);
-                    if (tree->isRowHidden(j, tree->indexFromItem(playlist)) == match) return -1;
+                    if (playlist->child(j)->isHidden() == match) return -1;
                     visible += match;
                 }
                 if (playlist->isHidden() != (!keyword.isEmpty() && visible == 0)) return -1;
@@ -1334,7 +1345,7 @@ private slots:
         // 标签改变后立即按新标签过滤，之后仍可继续输入和退格；手动折叠的歌单保持折叠，选中的歌曲不变。
         QVERIFY(first->isExpanded());
         QVERIFY(other->isHidden());
-        QTreeWidgetItem* selected = first->child(1);
+        playlist_row* selected = first->child(1);
         tree->setCurrentItem(selected);
         first->setExpanded(false);
         const int duration_width = tree->columnWidth(1);
@@ -1371,8 +1382,8 @@ private slots:
 
         // 刷新标签时会发出信号，监听者此时清空搜索也能正确恢复。
         search->setText("夜空");
-        connect(tree, &QTreeWidget::itemChanged, search, &QLineEdit::clear);
-        scan(paths[1], 1000, "晴天");
+        connect(tree->model(), &QAbstractItemModel::dataChanged, search, &QLineEdit::clear);
+        scan(paths[2], 1000, "晴天");
         QVERIFY(search->text().isEmpty());
         QCOMPARE(shown(), 6);
         QVERIFY(!first->isExpanded());
@@ -1388,13 +1399,15 @@ private slots:
             save_theme(theme);
             playlist_window window;
             window.show();
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
-            auto* item = new QTreeWidgetItem(tree->topLevelItem(0));
-            tree->topLevelItem(0)->setExpanded(true);
-            const QModelIndex index = tree->model()->index(0, 0, tree->model()->index(0, 0));
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+            bool mark_playing = false;
             const auto row = [&](const Song& song, QStyle::State state, int width)
             {
-                set_song_item_text(item, song);
+                auto* list = tree->topLevelItem(0);
+                tree->playlists()->replace(list, {1, "歌单", {song}});
+                list->setExpanded(true);
+                list->child(0)->set_playing(mark_playing);
+                const auto index = tree->playlists()->index_of(list->child(0));
                 QStyleOptionViewItem option;
                 option.initFrom(tree);
                 option.widget = tree;
@@ -1425,7 +1438,7 @@ private slots:
             };
             for (const bool playing : {false, true})
             {
-                item->setData(0, kPlayingRole, playing);
+                mark_playing = playing;
                 for (const auto state : {QStyle::State_Enabled, QStyle::State_Selected, QStyle::State_MouseOver})
                 {
                     const int split = artist_left(state, 400);
@@ -1436,7 +1449,7 @@ private slots:
                     QVERIFY(text_contrast(image.copy(split, 5, 390 - split, 30), background) >= 4.5);
                 }
             }
-            item->setData(0, kPlayingRole, false);
+            mark_playing = false;
 
             // 放不下歌手时整行与没有歌手的歌曲相同，歌名保持完整或被省略。
             const int split = artist_left(QStyle::State_Enabled, 400);
@@ -1455,15 +1468,16 @@ private slots:
     {
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* group = tree->topLevelItem(0);
-        auto* song = new QTreeWidgetItem(group, {"歌曲1", "1:11"});
-        auto* latin = new QTreeWidgetItem(group, {"Song1", "1:11"});
-        group->setText(0, "歌单1");
+        tree->playlists()->replace(group, {1, "歌单1", {{"/a", "a", 71000, "歌曲1", {}, {}}, {"/b", "b", 71000, "Song1", {}, {}}}});
+        auto* song = group->child(0);
+        auto* latin = group->child(1);
+        group->set_title("歌单1");
         group->setExpanded(true);
         const QImage image = viewport_image(tree);
         // 行内 [left, right) 中最后一个字符的底部相对行顶的位置。
-        const auto digit_bottom = [&](QTreeWidgetItem* item, int left, int right)
+        const auto digit_bottom = [&](playlist_row* item, int left, int right)
         {
             const QRect row = tree->visualItemRect(item);
             const QColor background = image.pixelColor(right - 1, row.top() + 3);
@@ -1773,7 +1787,7 @@ private slots:
         QCOMPARE(kept.songs.first().file_path, tone_);
         QCOMPARE(manager->get_playlist_by_id(second).songs.size(), 0);
         QVERIFY(QFileInfo::exists(tone_));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QCOMPARE(tree->topLevelItem(0)->childCount(), 1);
         QCOMPARE(tree->topLevelItem(1)->childCount(), 0);
     }
@@ -1793,7 +1807,7 @@ private slots:
         }
         QVERIFY(manager->add_songs_to_playlist(source_id, paths));
         QVERIFY(manager->add_songs_to_playlist(target_id, {paths[2]}));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* source = tree->topLevelItem(0);
 
         window.show();
@@ -1859,7 +1873,7 @@ private slots:
         const qint64 other_id = manager->get_all_playlists().at(1).id;
         QVERIFY(manager->add_songs_to_playlist(first_id, {temp_.filePath("alpha.wav"), temp_.filePath("beta.wav")}));
         QVERIFY(manager->add_songs_to_playlist(other_id, {temp_.filePath("Alphabet.wav")}));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* first = tree->topLevelItem(0);
         auto* other = tree->topLevelItem(1);
         auto* empty = tree->topLevelItem(2);
@@ -1928,7 +1942,7 @@ private slots:
             paths.append(temp_.filePath(QString("drag-%1.wav").arg(i)));
         }
         QVERIFY(manager->add_songs_to_playlist(source_id, paths));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* source = tree->topLevelItem(0);
         source->setExpanded(true);
         QTest::qWait(50);
@@ -1984,7 +1998,7 @@ private slots:
         QFile note(root.filePath("drop/readme.txt"));
         QVERIFY(note.open(QFile::WriteOnly));
         note.close();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const QPoint target_row = tree->visualItemRect(tree->topLevelItem(1)).center();
         const QList<QUrl> urls{QUrl::fromLocalFile(root.filePath("drop")), QUrl::fromLocalFile(single)};
         QVERIFY(QMetaObject::invokeMethod(&window, "handle_file_drop", Q_ARG(QList<QUrl>, urls), Q_ARG(QPoint, target_row)));
@@ -2006,17 +2020,17 @@ private slots:
         const auto lists = manager->get_all_playlists();
         QVERIFY(manager->add_songs_to_playlist(lists.first().id, {tone_}));
         QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 0, 3000);
-        window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(0)->setSelected(true);
+        window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->child(0)->setSelected(true);
         const auto before = database_snapshot();
         QSqlQuery query;
         QVERIFY(query.exec("CREATE TRIGGER reject_move BEFORE INSERT ON PlaylistSongs "
                            "BEGIN SELECT RAISE(ABORT, 'injected move failure'); END"));
         QTimer close_warning;
         accept_question_boxes(close_warning, &window);
-        choose_song_menu_action(window, window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(0), "移动到歌单", "目标");
+        choose_song_menu_action(window, window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->child(0), "移动到歌单", "目标");
         close_warning.stop();
         QCOMPARE(database_snapshot(), before);
-        QCOMPARE(window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->childCount(), 1);
+        QCOMPARE(window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->childCount(), 1);
     }
 
     void system_theme_restore()
@@ -2139,7 +2153,7 @@ private slots:
         const QColor caption = classic.pixelColor(window.width() / 2, 18);
         QVERIFY2(caption.blue() > 180 && caption.red() < 40, qPrintable(caption.name()));
         QCOMPARE(classic.pixelColor(window.width() / 2, window.height() - 6), QColor("#ECE9D8"));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QCOMPARE(classic.pixelColor(tree->mapTo(&window, QPoint(tree->width() / 2, tree->height() - 10))), QColor(Qt::white));
         QCOMPARE(saved_theme(), app_theme::xp);
         // 启动时直接使用该主题，与切换过来的画面相同。
@@ -2331,18 +2345,18 @@ private slots:
             playlist_window window;
             window.show();
             window.resize(540, 740);
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             auto* group = tree->topLevelItem(0);
             group->setExpanded(true);
             window.activateWindow();
             tree->setFocus();
             QTRY_VERIFY(tree->hasFocus());
             QCOMPARE(group->childCount(), 3);
-            const QList<QTreeWidgetItem*> songs{group->child(0), group->child(1), group->child(2)};
-            songs[1]->setData(0, kPlayingRole, true);
+            const QList<playlist_row*> songs{group->child(0), group->child(1), group->child(2)};
+            songs[1]->set_playing(true);
 
             // 圆角色块内避开文字的上下两条像素；颜色不一致时返回无效颜色。
-            const auto background = [tree](QTreeWidgetItem* item)
+            const auto background = [tree](playlist_row* item)
             {
                 const QImage image = viewport_image(tree);
                 const QRect row = tree->visualItemRect(item);
@@ -2423,7 +2437,7 @@ private slots:
         auto* lyrics_button = window.findChild<QPushButton*>("lyricsButton");
         lyrics_button->click();
         window.resize(540, 740);
-        QTRY_COMPARE(panel->size(), window.findChild<QTreeWidget*>("songTreeWidget")->size());
+        QTRY_COMPARE(panel->size(), window.findChild<playlist_view*>("songTreeWidget")->size());
         const QPoint edge = panel->mapTo(&window, QPoint());
         const QImage covered = window.grab().toImage();
         QVERIFY(!close_to(covered.pixelColor(edge), frame->base_color()));
@@ -2450,7 +2464,7 @@ private slots:
     {
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* group = tree->topLevelItem(0);
         const auto arrow = [tree, group]
         {
@@ -2458,7 +2472,7 @@ private slots:
             return viewport_image(tree).copy(0, row.top(), kGroupArrowWidth, row.height());
         };
         const QImage empty = arrow();
-        new QTreeWidgetItem(group, {"歌曲", "1:00"});
+        tree->playlists()->replace(group, {1, "歌单", {{"/a", "a", 60000, "歌曲", {}, {}}}});
         group->setExpanded(false);
         const QImage collapsed = arrow();
         group->setExpanded(true);
@@ -2570,7 +2584,7 @@ private slots:
             for (const char* name : {"playPauseButton", "volumeButton", "libraryTabButton", "playlistTabButton"})
             {
                 auto* button = window.findChild<QPushButton*>(name);
-                window.findChild<QTreeWidget*>("songTreeWidget")->setFocus();
+                window.findChild<playlist_view*>("songTreeWidget")->setFocus();
                 QTRY_VERIFY(!button->hasFocus());
                 const QImage before = button->grab().toImage();
                 const QRect geometry = button->geometry();
@@ -2642,7 +2656,7 @@ private slots:
         auto* lyrics_button = window.findChild<QPushButton*>("lyricsButton");
         QVERIFY(lyrics_button != nullptr);
         QVERIFY(!lyrics->isVisible());
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QVERIFY(tree != nullptr);
         const QRect original_list(tree->mapTo(&window, QPoint()), tree->size());
         QVERIFY(!lyrics_button->isCheckable());
@@ -2695,7 +2709,7 @@ private slots:
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         auto* controller = window.findChild<playback_controller*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QSignalSpy started(controller, &playback_controller::playback_started);
         QSignalSpy paused(controller, &playback_controller::playback_paused);
         QSignalSpy seek(controller, &playback_controller::seek_completed);
@@ -2790,7 +2804,7 @@ private slots:
         QCOMPARE(duration->text(), QString("1:02:03"));
         player->update_progress(249000, 3723000);
         QCOMPARE(window.findChild<QLabel*>("timeLabel")->text(), QString("4:09"));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QTest::qWait(50);
         QVERIFY(tree->columnWidth(0) > tree->columnWidth(1) * 2);
         auto* controller = window.findChild<playback_controller*>();
@@ -2812,7 +2826,7 @@ private slots:
         auto* progress_slider = window.findChild<QSlider*>("progressSlider");
         QTRY_VERIFY_WITH_TIMEOUT(progress_slider->value() >= 2900, 1000);
         QCOMPARE(window.findChild<lyrics_widget*>()->accessibleDescription(), QString("第二行"));
-        QVERIFY(window.findChild<QTreeWidget*>("songTreeWidget")->isVisible());
+        QVERIFY(window.findChild<playlist_view*>("songTreeWidget")->isVisible());
         QVERIFY(QMetaObject::invokeMethod(window.findChild<lyrics_widget*>(), "line_clicked", Q_ARG(qint64, 6000)));
         QTRY_COMPARE_WITH_TIMEOUT(seek.count(), 2, 1000);
         QVERIFY(seek.last().first().toLongLong() >= 6000);
@@ -2837,7 +2851,7 @@ private slots:
         playlist_window window;
         prepare(window);
         auto* lyrics = window.findChild<lyrics_widget*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const auto rect_of = [&window](QWidget* widget) { return QRect(widget->mapTo(&window, QPoint()), widget->size()); };
         struct expectation
         {
@@ -3206,10 +3220,10 @@ private slots:
         const auto play_icon = [play] { return play->icon().pixmap(24, 24).toImage(); };
         const QImage idle_icon = play_icon();
         window.findChild<player_window*>()->set_playback_mode(playback_mode::Sequential);
-        auto* song = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0)->child(0);
+        auto* song = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0)->child(0);
         const auto play_song = [&]
         {
-            QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, song), Q_ARG(int, 0));
+            QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, song), Q_ARG(int, 0));
         };
 
         play_song();
@@ -3277,7 +3291,7 @@ private slots:
         }
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* manager = window.findChild<playlist_manager*>();
         const auto id = manager->get_all_playlists().first().id;
         const int children = tree->viewport()->findChildren<QWidget*>().count();
@@ -3564,7 +3578,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         auto* panel = window.findChild<QWidget*>("lyricsPanel");
         auto* button = window.findChild<QPushButton*>("lyricsButton");
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const auto rect_of = [&](QWidget* widget) { return QRect(widget->mapTo(&window, QPoint()), widget->size()); };
         const auto covers_list = [&]
         {
@@ -3621,7 +3635,7 @@ private slots:
             QVERIFY(QTest::qWaitForWindowExposed(&window));
             auto* panel = window.findChild<QWidget*>("lyricsPanel");
             auto* button = window.findChild<QPushButton*>("lyricsButton");
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             button->click();
             QTRY_VERIFY2(panel->mapTo(&window, QPoint()).x() >= tree->mapTo(&window, QPoint(tree->width(), 0)).x(),
                          qPrintable(QString("theme %1").arg(static_cast<int>(theme))));
@@ -3640,7 +3654,7 @@ private slots:
         QVERIFY(screen.width() < 700);
         auto* panel = window.findChild<QWidget*>("lyricsPanel");
         auto* button = window.findChild<QPushButton*>("lyricsButton");
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         for (const int left : {0, screen.width() - 200})
         {
             window.setGeometry(left, 0, 400, 450);
@@ -3685,7 +3699,7 @@ private slots:
     {
         playlist_window window;
         window.show();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* button = window.findChild<QPushButton*>("lyricsButton");
         const auto expected = [&] { return tree->visualItemRect(tree->topLevelItem(0)).height() == (tree->width() >= 460 ? 40 : 34); };
         for (const int width : {540, 400, 481, 482, 483, 700, 540})
@@ -3808,10 +3822,10 @@ private slots:
             const auto id = manager->get_all_playlists().first().id;
             QVERIFY(manager->add_songs_to_playlist(id, {tone_}));
             auto* controller = window.findChild<playback_controller*>();
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             QSignalSpy progress(controller, &playback_controller::progress_updated);
             QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
             QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
             controller->pause_resume();
             QSignalSpy seek(controller, &playback_controller::seek_finished);
@@ -3833,7 +3847,7 @@ private slots:
         QCOMPARE(restored.findChild<volume_meter*>()->value(), 100);
         QCOMPARE(restored.findChild<QPushButton*>("modeButton")->toolTip(), QString("随机播放"));
         QVERIFY(!restored.findChild<playback_controller*>()->is_media_loaded());
-        QCOMPARE(restored.findChild<QTreeWidget*>("songTreeWidget")->currentItem()->data(0, Qt::UserRole).toString(), tone_);
+        QCOMPARE(restored.findChild<playlist_view*>("songTreeWidget")->currentItem()->data(0, Qt::UserRole).toString(), tone_);
     }
 
     void restored_track_info()
@@ -3921,10 +3935,10 @@ private slots:
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tone_}));
         auto* controller = window.findChild<playback_controller*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QSignalSpy progress(controller, &playback_controller::progress_updated);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QSettings saved("MusicPlayer", "MusicPlayer");
         QCOMPARE(saved.value("playback/filePath").toString(), tone_);
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
@@ -4896,9 +4910,9 @@ private slots:
         auto* manager = window.findChild<playlist_manager*>();
         const qint64 id = manager->get_all_playlists().first().id;
         manager->add_songs_to_playlist(id, {tone_, short_tone});
-        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        auto* list = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(0)), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(0)), Q_ARG(int, 0)));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_previous_requested"));
         QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished"));
@@ -5722,7 +5736,7 @@ private slots:
             QVERIFY(warning->isVisible());
             QVERIFY(!warning->isModal());
             QVERIFY2(warning->text().contains("无法读取音乐库数据库"), qPrintable(warning->text()));
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             QCOMPARE(tree->topLevelItemCount(), 0);
             const QString hint = tree->findChild<QLabel*>("listEmptyHintText")->text();
             QVERIFY2(hint.contains("无法读取音乐库数据库"), qPrintable(hint));
@@ -5782,7 +5796,7 @@ private slots:
             playlist_window window;
             window.show();
             QTRY_VERIFY(window.findChild<QMessageBox*>("loadErrorWarning") != nullptr);
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             QCOMPARE(tree->topLevelItem(0)->text(0), QString("默认列表 [读取失败]"));
 
             // 音乐库页同样不能显示成“还是空的”；读取恢复后切回来就能看到歌曲。
@@ -5821,7 +5835,7 @@ private slots:
         QVERIFY(manager->add_songs_to_playlist(lists.first().id, {tone_, "/missing/a.mp3"}));
         QVERIFY(manager->add_songs_to_playlist(lists.last().id, {"/missing/b.mp3"}));
         QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 2, 3000);
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         tree->topLevelItem(0)->setExpanded(true);
         tree->topLevelItem(0)->child(0)->setSelected(true);
         const auto before = database_snapshot();
@@ -6022,7 +6036,7 @@ private slots:
                 [&](const QMap<QString, scanned_song>& values) { probes += static_cast<int>(values.size()); }, Qt::QueuedConnection);
         QVERIFY(manager->add_songs_to_playlist(id, paths));
         QVERIFY(pending_durations() > 0);
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QVERIFY(manager->add_songs_to_playlist(id, paths));
         auto* first = tree->topLevelItem(0)->child(0);
         QSignalSpy removed(tree->model(), &QAbstractItemModel::rowsRemoved);
@@ -6362,7 +6376,7 @@ private slots:
         }
         QVERIFY(manager->add_songs_to_playlist(id, paths));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QSignalSpy decode_errors(controller, &playback_controller::playback_error);
         QSignalSpy unavailable(controller, &playback_controller::file_unavailable);
         const auto failures = [&] { return decode_errors.count() + unavailable.count(); };
@@ -6379,7 +6393,7 @@ private slots:
         });
         close_dialog.start(10);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         if (successful_track)
         {
             QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty() && progress.last().first().toLongLong() > 0, 1800);
@@ -6404,10 +6418,10 @@ private slots:
         const QString other = temp_.filePath("skip-other.wav");
         QVERIFY(QFile::copy(tone_, other));
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {temp_.filePath("skip-missing.wav"), tone_, other}));
-        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        auto* list = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
         const auto play = [&](int index)
         {
-            return QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(index)), Q_ARG(int, 0));
+            return QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(index)), Q_ARG(int, 0));
         };
         QSignalSpy started(controller, &playback_controller::playback_started);
         QVERIFY(play(0));
@@ -6434,7 +6448,7 @@ private slots:
         QStringList paths;
         for (int i = 0; i < 5; ++i) paths.append(temp_.filePath(QString("single-dialog-%1.wav").arg(i)));
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, paths));
-        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
+        auto* list = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
         const auto dialogs = [&window]
         {
             int count = 0;
@@ -6449,7 +6463,7 @@ private slots:
         });
         for (int i = 0; i < 5; ++i)
         {
-            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(i)), Q_ARG(int, 0)));
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(i)), Q_ARG(int, 0)));
         }
         QCOMPARE(shown, 1);
         QTest::qWait(300);
@@ -6469,13 +6483,13 @@ private slots:
             paths.append(path);
         }
         QVERIFY(manager->add_songs_to_playlist(id, paths));
-        auto* list = window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(0);
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* list = window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(0);
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::Shuffle)));
         for (int selected : {0, 3, 1, 5})
         {
             auto* chosen = list->child(selected);
-            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, chosen), Q_ARG(int, 0)));
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, chosen), Q_ARG(int, 0)));
             QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
             QVERIFY(tree->currentItem() != chosen);
             QVERIFY(QMetaObject::invokeMethod(&window, "on_previous_requested"));
@@ -6492,14 +6506,14 @@ private slots:
         const QString second_path = temp_.filePath("second.wav");
         QVERIFY(QFile::copy(tone_, second_path));
         manager->add_songs_to_playlist(id, {tone_, second_path});
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* list = tree->topLevelItem(0);
         auto* first = list->child(0);
         auto* second = list->child(1);
         auto* controller = window.findChild<playback_controller*>();
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
         QSignalSpy transitions(controller, &playback_controller::playback_started);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, first), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, first), Q_ARG(int, 0)));
         QTRY_COMPARE_WITH_TIMEOUT(transitions.count(), 1, 3000);
         QCOMPARE(transitions.at(0).at(0).toString(), tone_);
         QCOMPARE(tree->currentItem(), first);
@@ -6550,10 +6564,10 @@ private slots:
             paths.append(path);
         }
         manager->add_songs_to_playlist(playlist.id, paths);
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* first = tree->topLevelItem(0)->child(0);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::Shuffle)));
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, first), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, first), Q_ARG(int, 0)));
         // 每轮“下一首、上一首”必须返回同一首；持续重洗会破坏历史。
         for (int i = 0; i < 6; ++i)
         {
@@ -6573,10 +6587,10 @@ private slots:
         QVERIFY(QFile::copy(tone_, second));
         QVERIFY(manager->add_songs_to_playlist(id, {tone_, second}));
         auto* controller = window.findChild<playback_controller*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::Shuffle)));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QSignalSpy started(controller, &playback_controller::playback_started);
         QString previous = tone_;
         // 两首歌时每一轮重洗都有一半概率把刚播的歌排在新一轮开头。
@@ -6675,7 +6689,7 @@ private slots:
         playlist_window window;
         window.show();
         auto* manager = window.findChild<playlist_manager*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* hint = tree->findChild<QWidget*>("listEmptyHint");
         QVERIFY(hint != nullptr);
         auto* text = hint->findChild<QLabel*>("listEmptyHintText");
@@ -6741,9 +6755,9 @@ private slots:
         const auto playlist = manager->get_all_playlists().first();
         manager->create_new_playlist("保留列表");
         manager->add_songs_to_playlist(playlist.id, {tone_});
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* song = tree->topLevelItem(0)->child(0);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, song), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, song), Q_ARG(int, 0)));
         auto* controller = window.findChild<playback_controller*>();
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 1000);
         manager->delete_playlist(playlist.id);
@@ -6774,10 +6788,10 @@ private slots:
             QVERIFY(QFile::copy(tone_, paths.last()));
         }
         QVERIFY(manager->add_songs_to_playlist(playlist.id, paths));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* song = tree->topLevelItem(0)->child(prefix);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, prefix ? playback_mode::Sequential : playback_mode::ListLoop)));
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, song), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, song), Q_ARG(int, 0)));
         auto* controller = window.findChild<playback_controller*>();
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 1000);
         QList<int> removed;
@@ -6808,7 +6822,7 @@ private slots:
         window.show();
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const auto count = [&] { return manager->get_playlist_by_id(id).songs.size(); };
         const auto press_delete = [&](bool expanded)
         {
@@ -6849,11 +6863,11 @@ private slots:
         QVERIFY(QFile::copy(tone_, target_song));
         QVERIFY(manager->add_songs_to_playlist(source_id, {tone_, kept}));
         QVERIFY(manager->add_songs_to_playlist(target_id, {target_song}));
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         auto* controller = window.findChild<playback_controller*>();
         QVERIFY(QMetaObject::invokeMethod(&window, "on_playback_mode_changed", Q_ARG(playback_mode, playback_mode::ListLoop)));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 1000);
 
         QMap<qint64, Playlist> desired{{source_id, manager->get_playlist_by_id(source_id)},
@@ -6872,22 +6886,18 @@ private slots:
 
     void refresh_nodes()
     {
-        class tracked_item : public QTreeWidgetItem
-        {
-        public:
-            tracked_item(QTreeWidgetItem* parent, int& count) : QTreeWidgetItem(parent), count_(count) {}
-            ~tracked_item() override { ++count_; }
-        private:
-            int& count_;
-        };
-        int destroyed = 0;
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
         const auto playlist = manager->get_all_playlists().first();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
-        new tracked_item(tree->topLevelItem(0), destroyed);
-        manager->add_songs_to_playlist(playlist.id, {tone_});
-        QCOMPARE(destroyed, 1);
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
+        QVERIFY(manager->add_songs_to_playlist(playlist.id, {tone_}));
+        const auto list = tree->model()->index(0, 0);
+        QPersistentModelIndex old(tree->model()->index(0, 0, list));
+        QVERIFY(old.isValid());
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_songs_changed", Q_ARG(qint64, playlist.id)));
+        QVERIFY(!old.isValid());
+        QCOMPARE(tree->model()->rowCount(list), 1);
+        QCOMPARE(tree->model()->index(0, 0, list).data(Qt::UserRole).toString(), tone_);
     }
 
     void playlist_name_retry_data()
@@ -6909,7 +6919,7 @@ private slots:
         playlist_window window;
         window.show();
         auto* manager = window.findChild<playlist_manager*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const QString old_name = manager->get_all_playlists().first().name;
         if (rename)
         {
@@ -6990,14 +7000,14 @@ private slots:
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
         auto* controller = window.findChild<playback_controller*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const auto id = manager->get_all_playlists().first().id;
         QVERIFY(manager->add_songs_to_playlist(id, {first, removed, tone_}));
         QSignalSpy started(controller, &playback_controller::playback_started);
         QSignalSpy progress(controller, &playback_controller::progress_updated);
         QSignalSpy errors(controller, &playback_controller::playback_error);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QTRY_VERIFY_WITH_TIMEOUT(progress.count() >= 3, 1500);
         QVERIFY(manager->remove_songs_from_playlist(id, {1}));
         QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 2000);
@@ -7020,11 +7030,11 @@ private slots:
         auto* manager = window.findChild<playlist_manager*>();
         auto* controller = window.findChild<playback_controller*>();
         auto* player = window.findChild<player_window*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const qint64 id = manager->get_all_playlists().first().id;
         QVERIFY(manager->add_songs_to_playlist(id, paths));
         QSignalSpy started(controller, &playback_controller::playback_started);
-        const auto selected = [](const QTreeWidgetItem* list)
+        const auto selected = [](const playlist_row* list)
         {
             QList<int> rows;
             for (int i = 0; i < list->childCount(); ++i)
@@ -7037,8 +7047,8 @@ private slots:
         {
             player->set_playback_mode(mode);
             auto* list = tree->topLevelItem(0);
-            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(0)), Q_ARG(int, 0)));
-            QCOMPARE(tree->selectedItems(), QList<QTreeWidgetItem*>{list->child(0)});
+            QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(0)), Q_ARG(int, 0)));
+            QCOMPARE(tree->selectedItems(), QList<playlist_row*>{list->child(0)});
             tree->clearSelection();
             tree->setCurrentItem(list->child(3));
             list->child(2)->setSelected(true);
@@ -7053,7 +7063,7 @@ private slots:
         player->set_playback_mode(playback_mode::ListLoop);
         QVERIFY(QFile::remove(paths[0]));
         auto* list = tree->topLevelItem(0);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, list->child(0)), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(0)), Q_ARG(int, 0)));
         tree->clearSelection();
         tree->setCurrentItem(list->child(3));
         list->child(2)->setSelected(true);
@@ -7084,14 +7094,14 @@ private slots:
         }
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         QVERIFY(manager->create_new_playlist("目标"));
         const qint64 source_id = manager->get_all_playlists().first().id;
         const qint64 target_id = manager->get_all_playlists().last().id;
         QVERIFY(manager->add_songs_to_playlist(source_id, paths));
         window.findChild<player_window*>()->set_playback_mode(playback_mode::ListLoop);
         auto* source = tree->topLevelItem(0);
-        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(QTreeWidgetItem*, source->child(0)), Q_ARG(int, 0)));
+        QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, source->child(0)), Q_ARG(int, 0)));
 
         // 菜单打开期间切歌（无论自动还是从托盘手动），操作对象仍是打开菜单时的歌曲。
         const auto finish = [&] { QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished")); };
@@ -7116,7 +7126,7 @@ private slots:
         {
             playlist_window window;
             auto* manager = window.findChild<playlist_manager*>();
-            auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+            auto* tree = window.findChild<playlist_view*>("songTreeWidget");
             QVERIFY(manager->create_new_playlist("90%2后 %1"));
             QCOMPARE(tree->topLevelItem(1)->text(0), QString("90%2后 %1 [0]"));
             QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().last().id, {song}));
@@ -7124,7 +7134,7 @@ private slots:
             QTRY_COMPARE_WITH_TIMEOUT(unscanned_songs(), 0, 3000);
         }
         playlist_window window;
-        QCOMPARE(window.findChild<QTreeWidget*>("songTreeWidget")->topLevelItem(1)->text(0), QString("90%2后 %1 [1]"));
+        QCOMPARE(window.findChild<playlist_view*>("songTreeWidget")->topLevelItem(1)->text(0), QString("90%2后 %1 [1]"));
         auto* library = window.findChild<music_library_view*>("musicLibraryView");
         library->set_grouping(music_library_view::grouping::artist);
         DEFER(library->set_grouping(music_library_view::grouping::none));
@@ -7160,7 +7170,7 @@ private slots:
             QVERIFY(!lyrics->has_lyrics());
             QCOMPARE(window.findChild<QPushButton*>("lyricsButton")->accessibleName(), QString("无歌词"));
             QCOMPARE(playing_paths(library), QStringList());
-            QCOMPARE(playing_paths(window.findChild<QTreeWidget*>("songTreeWidget")), QStringList());
+            QCOMPARE(playing_paths(window.findChild<playlist_view*>("songTreeWidget")), QStringList());
         }
         QVERIFY(QMetaObject::invokeMethod(&window, "on_stop_requested"));
     }
@@ -7234,12 +7244,12 @@ private slots:
         auto* manager = window.findChild<playlist_manager*>();
         auto* controller = window.findChild<playback_controller*>();
         auto* library = window.findChild<music_library_view*>("musicLibraryView");
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const qint64 id = manager->get_all_playlists().first().id;
         window.findChild<player_window*>()->set_playback_mode(mode);
         QVERIFY(manager->add_songs_to_playlist(id, {tone_}));
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
-                                          Q_ARG(QTreeWidgetItem*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
+                                          Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
         QTRY_VERIFY_WITH_TIMEOUT(controller->is_media_loaded(), 3000);
         QVERIFY(QMetaObject::invokeMethod(controller, "lyrics_updated", Q_ARG(QList<LyricLine>, QList<LyricLine>({{0, "歌词"}}))));
         QVERIFY(manager->remove_songs_from_playlist(id, {0}));
@@ -7261,7 +7271,7 @@ private slots:
         playlist_window window;
         window.show();
         auto* manager = window.findChild<playlist_manager*>();
-        auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+        auto* tree = window.findChild<playlist_view*>("songTreeWidget");
         const auto delete_enabled = [&]
         {
             QList<bool> enabled;

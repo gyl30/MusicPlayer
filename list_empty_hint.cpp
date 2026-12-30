@@ -2,7 +2,7 @@
 #include <QEvent>
 #include <QLabel>
 #include <QPushButton>
-#include <QTreeWidget>
+#include <QTreeView>
 #include <QVBoxLayout>
 
 #include "list_empty_hint.h"
@@ -53,13 +53,12 @@ void list_empty_hint::arrange()
 {
     QRect area = view_->viewport()->rect();
     // 空歌单仍有可操作的标题行，提示只能占用最后一行以下的空白。
-    if (auto* tree = qobject_cast<QTreeWidget*>(view_); tree && !compact_message_.isEmpty())
+    if (auto* tree = qobject_cast<QTreeView*>(view_); tree && !compact_message_.isEmpty())
     {
-        for (int i = tree->topLevelItemCount() - 1; i >= 0; --i)
+        for (int i = tree->model()->rowCount() - 1; i >= 0; --i)
         {
-            const auto* item = tree->topLevelItem(i);
-            if (item->isHidden()) continue;
-            area.setTop(qBound(0, tree->visualItemRect(item).bottom() + 1, area.height()));
+            if (tree->isRowHidden(i, {})) continue;
+            area.setTop(qBound(0, tree->visualRect(tree->model()->index(i, 0)).bottom() + 1, area.height()));
             break;
         }
     }

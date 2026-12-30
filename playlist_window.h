@@ -12,8 +12,8 @@
 #include "playlist_data.h"
 #include "player_window.h"
 
-class QTreeWidget;
-class QTreeWidgetItem;
+class playlist_view;
+class playlist_row;
 class QCloseEvent;
 class QHBoxLayout;
 class QPushButton;
@@ -25,7 +25,6 @@ class music_library_view;
 class list_empty_hint;
 
 class playback_controller;
-class playlist_filter;
 class playlist_manager;
 class quick_editor;
 class tray_icon;
@@ -41,7 +40,7 @@ class playlist_window : public QMainWindow
     ~playlist_window() override;
 
    private slots:
-    void on_tree_item_double_clicked(QTreeWidgetItem* item, int column);
+    void on_tree_item_double_clicked(playlist_row* item, int column);
     void on_song_tree_context_menu_requested(const QPoint& pos);
     void on_create_playlist_action();
     void on_rename_playlist_action();
@@ -106,22 +105,22 @@ class playlist_window : public QMainWindow
     void show_load_error();
     void restore_playback_state();
     void save_playback_state();
-    void generate_shuffled_list(QTreeWidgetItem* playlist_item, int start_song_index = -1);
-    QTreeWidgetItem* find_song_item_by_path(const QString& file_path) const;
-    void mark_restored_song_item(QTreeWidgetItem* item);
-    void play_song_item(QTreeWidgetItem* item, bool increment_play_count, qint64 restore_position_ms = -1);
-    void play_tree_item(QTreeWidgetItem* item);
+    void generate_shuffled_list(playlist_row* playlist_item, int start_song_index = -1);
+    playlist_row* find_song_item_by_path(const QString& file_path) const;
+    void mark_restored_song_item(playlist_row* item);
+    void play_song_item(playlist_row* item, bool increment_play_count, qint64 restore_position_ms = -1);
+    void play_tree_item(playlist_row* item);
     // 只在用户主动播放时调用，自动切歌不改变用户的选择。
     void select_playing_item();
     bool play_first_song_in_list();
-    void attach_playing_item(QTreeWidgetItem* item);
-    QTreeWidgetItem* detached_neighbor(int step) const;
+    void attach_playing_item(playlist_row* item);
+    playlist_row* detached_neighbor(int step) const;
     // step 为 1 播放下一首，为 -1 播放上一首；没有可播放的歌曲时返回 false。
     bool step_song(int step);
-    QTreeWidgetItem* adjacent_item(int step) const;
+    playlist_row* adjacent_item(int step) const;
     QString next_track_path() const;
     // 在随机播放顺序中前进或后退，还没有播放顺序时无法后退，返回 false。
-    bool step_shuffle(QTreeWidgetItem* playlist_item, int step);
+    bool step_shuffle(playlist_row* playlist_item, int step);
     enum class song_transfer
     {
         copy,
@@ -180,20 +179,19 @@ class playlist_window : public QMainWindow
     QList<QWidget*> resize_handles_;
     tray_icon* tray_icon_ = nullptr;
 
-    QTreeWidget* song_tree_widget_ = nullptr;
+    playlist_view* song_tree_widget_ = nullptr;
     QLineEdit* search_edit_ = nullptr;
     list_empty_hint* empty_hint_ = nullptr;
     QStackedWidget* list_stack_ = nullptr;
     music_library_view* library_view_ = nullptr;
-    std::unique_ptr<playlist_filter> playlist_filter_;
 
     // 启动时读取数据失败的说明，正常时为空。
     QString load_error_;
 
-    QTreeWidgetItem* currently_playing_item_ = nullptr;
-    QTreeWidgetItem* context_menu_item_ = nullptr;
-    QTreeWidgetItem* clicked_song_item_ = nullptr;
-    QTreeWidgetItem* restored_song_item_ = nullptr;
+    playlist_row* currently_playing_item_ = nullptr;
+    playlist_row* context_menu_item_ = nullptr;
+    playlist_row* clicked_song_item_ = nullptr;
+    playlist_row* restored_song_item_ = nullptr;
     QString current_playing_file_path_;
     qint64 current_playing_playlist_id_ = -1;
     // 正在播放的歌曲被移出歌单后，以它原来的位置决定上一首/下一首。

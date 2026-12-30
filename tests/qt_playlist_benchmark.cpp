@@ -8,7 +8,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryDir>
-#include <QTreeWidget>
+#include "playlist_model.h"
 #include <cstdio>
 
 #include "database_manager.h"
@@ -71,7 +71,7 @@ int main(int argc, char** argv)
     timer.start();
     playlist_window window;
     window.show();
-    auto* tree = window.findChild<QTreeWidget*>("songTreeWidget");
+    auto* tree = window.findChild<playlist_view*>("songTreeWidget");
     auto* search = window.findChild<QLineEdit*>("songSearchEdit");
     auto* manager = window.findChild<playlist_manager*>();
     auto finish = [&](const char* metric)
@@ -100,9 +100,10 @@ int main(int argc, char** argv)
     {
         auto* list = tree->topLevelItem(i);
         if (!list->isExpanded() || list->isHidden()) qFatal("未展开全部歌单");
-        const auto parent = tree->indexFromItem(list);
+        const auto parent = tree->playlists()->index_of(list);
+        if (tree->model()->rowCount(parent) != rows) qFatal("宽泛搜索漏掉歌曲");
         for (int j = 0; j < rows; ++j)
-            if (tree->isRowHidden(j, parent)) qFatal("宽泛搜索漏掉歌曲");
+            if (playlist_model::entry(tree->model()->index(j, 0, parent)) != list->child(j)) qFatal("宽泛搜索漏掉歌曲");
     }
     timer.restart();
     search->setText("artist 007");
@@ -112,9 +113,10 @@ int main(int argc, char** argv)
     {
         auto* list = tree->topLevelItem(i);
         if (!list->isExpanded() || list->isHidden()) qFatal("未展开匹配歌单");
-        const auto parent = tree->indexFromItem(list);
-        for (int j = 0; j < rows; ++j)
-            if (tree->isRowHidden(j, parent) != (j % 1000 != 7)) qFatal("搜索结果不符");
+        const auto parent = tree->playlists()->index_of(list);
+        if (tree->model()->rowCount(parent) != rows / 1000) qFatal("搜索结果不符");
+        for (int j = 0; j < rows / 1000; ++j)
+            if (playlist_model::entry(tree->model()->index(j, 0, parent)) != list->child(j * 1000 + 7)) qFatal("搜索结果不符");
     }
 
     // 从扫描结果已写入数据库时的通知开始计时，覆盖扫描期间的过滤和重绘。
@@ -137,9 +139,10 @@ int main(int argc, char** argv)
     {
         auto* list = tree->topLevelItem(i);
         if (list->isExpanded() != (i == 0) || list->isHidden()) qFatal("未恢复展开状态");
-        const auto parent = tree->indexFromItem(list);
+        const auto parent = tree->playlists()->index_of(list);
+        if (tree->model()->rowCount(parent) != rows) qFatal("清除搜索后仍有隐藏歌曲");
         for (int j = 0; j < rows; ++j)
-            if (tree->isRowHidden(j, parent)) qFatal("清除搜索后仍有隐藏歌曲");
+            if (playlist_model::entry(tree->model()->index(j, 0, parent)) != list->child(j)) qFatal("清除搜索后仍有隐藏歌曲");
     }
     std::puts(QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
 }

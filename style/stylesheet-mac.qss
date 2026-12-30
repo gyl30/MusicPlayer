@@ -65,8 +65,8 @@ QSlider#progressSlider::handle:horizontal:hover, QSlider#progressSlider::handle:
 #libraryTabButton:focus, #playlistTabButton:focus { border-color: #0C3A86; }
 #libraryTabButton:checked:focus, #playlistTabButton:checked:focus { border-color: #BBD9FB; }
 
-QTreeWidget { background: #FFFFFF; border: 1px solid #A5A5A5; selection-background-color: transparent; }
-QTreeWidget::branch { background: transparent; }
+QTreeView { background: #FFFFFF; border: 1px solid #A5A5A5; selection-background-color: transparent; }
+QTreeView::branch { background: transparent; }
 #playerBody, #playbackPage { background: transparent; }
 #lyricsView { background: #FFFFFF; border: 1px solid #A5A5A5; qproperty-normalColor: #4D4D4D; qproperty-activeColor: #1450A8; qproperty-activeBackground: #CFE3FA; qproperty-hoverBackground: #E3ECF7; qproperty-rowRadius: 0; }
 

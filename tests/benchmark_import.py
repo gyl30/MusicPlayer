@@ -23,13 +23,13 @@ with tempfile.TemporaryDirectory(prefix="musicplayer-import-benchmark-") as dire
     ui_entry = next(item for item in entries if item["file"].endswith("/playlist_window.cpp"))
     ui_source = Path(ui_entry["file"]).read_text()
     ui_source = "#include <atomic>\n#include <QElapsedTimer>\n#include \"scoped_exit.h\"\n" + ui_source
-    declaration_at = ui_source.index("static QTreeWidgetItem*")
+    declaration_at = ui_source.index("static playlist_row*")
     declarations = "extern std::atomic<qint64> benchmark_ui_ns;\nextern std::atomic<qint64> benchmark_metadata_ui_ns;\n"
     ui_source = ui_source[:declaration_at] + declarations + ui_source[declaration_at:]
     marker = "void playlist_window::on_songs_changed(qint64 playlist_id)\n{"
     assert ui_source.count(marker) == 1
     ui_source = ui_source.replace(marker, marker + "\n    QElapsedTimer measured; measured.start();\n    DEFER(benchmark_ui_ns += measured.nsecsElapsed());")
-    marker = "[this](const QMap<QString, qint64>& durations)\n    {"
+    marker = "[this](const QMap<QString, scanned_song>& results)\n    {"
     ui_source = ui_source.replace(marker, marker + "\n        QElapsedTimer measured; measured.start();\n        DEFER(benchmark_metadata_ui_ns += measured.nsecsElapsed());")
     measured_source = Path(directory) / "playlist_window.cpp"
     measured_source.write_text(ui_source)
