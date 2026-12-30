@@ -446,33 +446,44 @@ Playlist database_manager::get_playlist_with_songs(qint64 playlist_id)
     return playlist;
 }
 
-qint64 database_manager::get_or_create_song_id(const QString& file_path)
+namespace
 {
-    (void)this;
-    QSqlQuery query;
-    query.prepare("SELECT song_id FROM Songs WHERE file_path = :path");
-    query.bindValue(":path", file_path);
+class song_queries
+{
+   public:
+    qint64 get_or_create(const QString& file_path)
+    {
+        if (lookup_.lastQuery().isEmpty() && !lookup_.prepare("SELECT song_id FROM Songs WHERE file_path=?"))
+        {
+            LOG_ERROR("准备查询歌曲条目失败 {}", lookup_.lastError().text().toStdString());
+            return -1;
+        }
+        lookup_.bindValue(0, file_path);
+        if (lookup_.exec() && lookup_.next())
+        {
+            const auto id = lookup_.value(0).toLongLong();
+            lookup_.finish();
+            return id;
+        }
+        if (!read_completed(lookup_, "查询歌曲条目")) return -1;
 
-    if (query.exec() && query.next())
-    {
-        return query.value(0).toLongLong();
-    }
-    if (!read_completed(query, "查询歌曲条目"))
-    {
+        if (insert_.lastQuery().isEmpty() && !insert_.prepare("INSERT INTO Songs (file_path, file_name) VALUES (?,?)"))
+        {
+            LOG_ERROR("准备创建歌曲条目失败 {}", insert_.lastError().text().toStdString());
+            return -1;
+        }
+        insert_.bindValue(0, file_path);
+        insert_.bindValue(1, QFileInfo(file_path).fileName());
+        if (insert_.exec()) return insert_.lastInsertId().toLongLong();
+
+        LOG_ERROR("创建歌曲条目 {} 失败 {}", file_path.toStdString(), insert_.lastError().text().toStdString());
         return -1;
     }
 
-    QFileInfo file_info(file_path);
-    query.prepare("INSERT INTO Songs (file_path, file_name) VALUES (:path, :name)");
-    query.bindValue(":path", file_path);
-    query.bindValue(":name", file_info.fileName());
-
-    if (query.exec())
-    {
-        return query.lastInsertId().toLongLong();
-    }
-    LOG_ERROR("创建歌曲条目 {} 失败 {}", file_path.toStdString(), query.lastError().text().toStdString());
-    return -1;
+   private:
+    QSqlQuery lookup_;
+    QSqlQuery insert_;
+};
 }
 
 QList<LibrarySong> database_manager::get_library_songs(bool* ok)
@@ -524,9 +535,10 @@ bool database_manager::add_songs_to_library(const QStringList& file_paths)
 {
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
+    song_queries songs;
     for (const QString& path : file_paths)
     {
-        if (get_or_create_song_id(path) == -1)
+        if (songs.get_or_create(path) == -1)
         {
             return false;
         }
@@ -728,9 +740,10 @@ bool database_manager::append_songs(qint64 playlist_id, const QStringList& file_
     QSqlQuery query_insert;
     query_insert.prepare("INSERT OR IGNORE INTO PlaylistSongs (playlist_id, song_id, position) VALUES (:pid, :sid, :pos)");
 
+    song_queries songs;
     for (const QString& path : file_paths)
     {
-        qint64 song_id = get_or_create_song_id(path);
+        qint64 song_id = songs.get_or_create(path);
         if (song_id == -1)
         {
             return false;
@@ -798,6 +811,7 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
     changed_ids.clear();
     write_transaction transaction(writer(), __func__);
     if (!transaction.active()) return false;
+    song_queries songs;
     QList<qint64> pending;
     for (auto it = playlists.constBegin(); it != playlists.constEnd(); ++it)
     {
@@ -871,7 +885,7 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
             {
                 continue;
             }
-            const qint64 song_id = link != existing.constEnd() ? link->song_id : get_or_create_song_id(path);
+            const qint64 song_id = link != existing.constEnd() ? link->song_id : songs.get_or_create(path);
             if (song_id == -1)
             {
                 return false;
@@ -1173,8 +1187,9 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         query.bindValue(0, path);
         if (!query.exec()) return false;
     }
+    song_queries songs;
     for (const auto& path : changes.added)
-        if (!QFileInfo(path).isFile() || get_or_create_song_id(path) < 0) return false;
+        if (!QFileInfo(path).isFile() || songs.get_or_create(path) < 0) return false;
 
     for (const auto& path : changes.modified)
     {

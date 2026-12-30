@@ -64,7 +64,6 @@ class database_manager : public QObject
 
    private:
     bool open_database();
-    qint64 get_or_create_song_id(const QString& file_path);
     // 由调用方负责事务。
     bool append_songs(qint64 playlist_id, const QStringList& file_paths, QList<qint64>* added = nullptr);
 
