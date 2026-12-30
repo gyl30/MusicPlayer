@@ -10,6 +10,8 @@
 
 inline const QStringList kAudioFilePatterns{"*.mp3", "*.flac", "*.wav", "*.m4a", "*.ogg", "*.mp4", "*.webm", "*.aac"};
 
+bool is_audio_filename(const QString& name);
+
 // 记录目录里实际见过的文件，包括用户主动从音乐库移除的文件。
 // 只有磁盘上新出现的路径才自动导入。
 struct folder_state
@@ -24,6 +26,13 @@ struct folder_state
 };
 using folder_snapshot = QMap<QString, folder_state>;
 using offline_tracks = QMap<QString, QList<qint64>>;
+
+struct folder_track
+{
+    QString path;
+    qint64 id;
+    bool accounted = false;
+};
 
 struct folder_changes
 {

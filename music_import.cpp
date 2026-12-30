@@ -85,7 +85,7 @@ selection collect(const QList<QUrl>& urls)
             while (it.hasNext()) result.files.append(it.next());
             std::sort(result.files.begin() + start, result.files.end(), collator);
         }
-        else if (info.isFile() && QDir::match(kAudioFilePatterns, info.fileName()))
+        else if (info.isFile() && is_audio_filename(info.fileName()))
             result.files.append(info.absoluteFilePath());
     }
     return result;

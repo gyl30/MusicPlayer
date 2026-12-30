@@ -161,6 +161,15 @@ private slots:
         QCOMPARE(db.get_library_songs().size(), 3);
     }
 
+    void audio_filenames()
+    {
+        QStringList names{"", "封面.jpg", "曲目.mp3.bak", "mp4", "a.Mp3", ".flac"};
+        for (const auto& pattern : kAudioFilePatterns)
+            names.append("测试.01" + pattern.mid(1).toUpper());
+        for (const auto& name : names)
+            QCOMPARE(is_audio_filename(name), QDir::match(kAudioFilePatterns, name));
+    }
+
     void stale_folder_removal()
     {
         QTemporaryDir dir;
@@ -179,10 +188,12 @@ private slots:
             initial.request(true);
             QTRY_VERIFY(!stale.folders.isEmpty());
         }
-        QHash<QString, qint64> songs;
+        QList<folder_track> songs;
         QByteArray before;
         QVERIFY(database_manager::folder_inputs(db.database_path(), songs, before, {dir.path()}));
-        QCOMPARE(songs.value(path), ids.first());
+        QCOMPARE(songs.size(), 1);
+        QCOMPARE(songs.first().path, path);
+        QCOMPARE(songs.first().id, ids.first());
         QVERIFY(QFile::remove(path));
         QVERIFY(stale.confirmed_missing(path));
         stale.removed.append(path);
@@ -195,7 +206,9 @@ private slots:
         QByteArray after;
         QVERIFY(database_manager::folder_inputs(db.database_path(), songs, after, {dir.path()}));
         QCOMPARE(after, before);
-        QVERIFY(songs.value(path) != ids.first());
+        QCOMPARE(songs.size(), 1);
+        QCOMPARE(songs.first().path, path);
+        QVERIFY(songs.first().id != ids.first());
     }
 
     void cleanup_snapshot()

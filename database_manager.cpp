@@ -1368,17 +1368,18 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     return true;
 }
 
-static bool read_folder_inputs(QSqlDatabase& db, QHash<QString, qint64>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
+static bool read_folder_inputs(QSqlDatabase& db, QList<folder_track>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     if (!db.open() || !db.transaction()) return false;
     QSqlQuery query(db);
     query.setForwardOnly(true);
     if (!query.exec("SELECT snapshot FROM FolderState WHERE id=1") || !query.next()) return false;
     snapshot = query.value(0).toByteArray();
+    paths.clear();
     const auto read = [&]
     {
         if (!query.exec()) return false;
-        while (query.next()) paths.insert(query.value(0).toString(), query.value(1).toLongLong());
+        while (query.next()) paths.append({query.value(0).toString(), query.value(1).toLongLong()});
         return read_completed(query, "读取同步路径");
     };
     if (dirs.isEmpty())
@@ -1401,7 +1402,7 @@ static bool read_folder_inputs(QSqlDatabase& db, QHash<QString, qint64>& paths, 
     return db.commit();
 }
 
-bool database_manager::folder_inputs(const QString& file, QHash<QString, qint64>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
+bool database_manager::folder_inputs(const QString& file, QList<folder_track>& paths, QByteArray& snapshot, const QSet<QString>& dirs)
 {
     const auto name = QUuid::createUuid().toString();
     bool ok;

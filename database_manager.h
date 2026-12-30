@@ -4,7 +4,6 @@
 #include <QObject>
 #include <QString>
 #include <QList>
-#include <QHash>
 #include <QMap>
 #include <QSet>
 #include <QSqlDatabase>
@@ -15,6 +14,7 @@
 #include "analysis/measurement.h"
 
 struct folder_changes;
+struct folder_track;
 struct maintenance_song;
 enum class maintenance_action;
 class database_manager : public QObject
@@ -27,7 +27,7 @@ class database_manager : public QObject
 
     bool initialize();
     QString database_path() const { return db_.databaseName(); }
-    static bool folder_inputs(const QString& file, QHash<QString, qint64>& paths, QByteArray& snapshot, const QSet<QString>& dirs);
+    static bool folder_inputs(const QString& file, QList<folder_track>& paths, QByteArray& snapshot, const QSet<QString>& dirs);
     bool apply_folders(const folder_changes& changes, const QByteArray& before, const QByteArray& after, QList<track_id>* created = nullptr);
 
     Playlist create_playlist(const QString& name);

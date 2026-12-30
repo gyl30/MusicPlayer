@@ -15,6 +15,14 @@
 #include <sys/stat.h>
 #endif
 
+bool is_audio_filename(const QString& name)
+{
+    return std::any_of(kAudioFilePatterns.cbegin(), kAudioFilePatterns.cend(), [&](const QString& pattern)
+    {
+        return QStringView(name).endsWith(QStringView(pattern).sliced(1), Qt::CaseInsensitive);
+    });
+}
+
 namespace
 {
 QString identity(const QFileInfo& info)
@@ -59,7 +67,7 @@ std::optional<folder_state> enumerate(const QString& dir, bool recursive, QStrin
             children.append(file.filePath());
         if (!file.isFile())
             continue;
-        if (!file.isHidden() && QDir::match(kAudioFilePatterns, file.fileName()))
+        if (!file.isHidden() && is_audio_filename(file.fileName()))
             state.files.insert(file.filePath(), stamp(file));
         else
             others.append(file);
@@ -79,13 +87,21 @@ bool folder_changes::confirmed_missing(const QString& path) const
            identity(parent) == folder->identity;
 }
 
-static folder_changes compare_folders(const folder_snapshot& previous, const QHash<QString, qint64>& songs,
+static folder_changes compare_folders(const folder_snapshot& previous, QList<folder_track> songs,
                                       const QSet<QString>& roots, const QSet<QString>& dirty, QSet<QString>& visited,
                                       offline_tracks& offline)
 {
+    const auto less = [](const folder_track& a, const folder_track& b) { return a.path < b.path; };
+    if (!std::is_sorted(songs.cbegin(), songs.cend(), less))
+        std::sort(songs.begin(), songs.end(), less);
+    const auto find_song = [&](const QString& path) -> folder_track*
+    {
+        const auto it = std::lower_bound(songs.begin(), songs.end(), path,
+                                         [](const folder_track& song, const QString& key) { return song.path < key; });
+        return it != songs.end() && it->path == path ? &*it : nullptr;
+    };
     folder_changes result;
     result.folders = previous;
-    auto unavailable = songs;
     std::unordered_set<QString> recursive(roots.cbegin(), roots.cend());
     const bool full = dirty.isEmpty();
     auto dirs = dirty;
@@ -93,8 +109,8 @@ static folder_changes compare_folders(const folder_snapshot& previous, const QHa
     {
         dirs = roots;
         for (const auto& dir : previous.keys()) dirs.insert(dir);
-        for (auto it = songs.cbegin(); it != songs.cend(); ++it)
-            if (QDir::isAbsolutePath(it.key())) dirs.insert(QFileInfo(it.key()).absolutePath());
+        for (const auto& song : std::as_const(songs))
+            if (QDir::isAbsolutePath(song.path)) dirs.insert(QFileInfo(song.path).absolutePath());
     }
     auto pending = dirs.values();
     QMap<QString, QStringList> lost, found;
@@ -118,12 +134,11 @@ static folder_changes compare_folders(const folder_snapshot& previous, const QHa
             pending.append(child);
         }
         result.folders.insert(dir, *now);
-        for (auto it = now->files.cbegin(); it != now->files.cend(); ++it) unavailable.remove(it.key());
         QSet<QString> ignored;
         for (auto it = old.files.cbegin(); it != old.files.cend(); ++it)
         {
-            if (songs.find(it.key()) == songs.end())
-                continue;
+            auto* song = find_song(it.key());
+            if (!song) continue;
             if (!now->files.contains(it.key()))
             {
                 const QFileInfo file(it.key());
@@ -133,31 +148,33 @@ static folder_changes compare_folders(const folder_snapshot& previous, const QHa
                     for (const auto& other : std::as_const(others)) ignored.insert(stamp(other));
                     others.clear();
                     if (ignored.contains(it.value())) continue;
-                    result.original_ids.insert(it.key(), songs.value(it.key()));
+                    result.original_ids.insert(it.key(), song->id);
                     lost[it.value()].append(it.key());
-                    unavailable.remove(it.key());
+                    song->accounted = true;
                 }
             }
             else if (it.value() != now->files.value(it.key()))
                 result.modified.append(it.key());
         }
         // 单独添加文件时，首次只记录同目录其他文件，不把它们一起导入。
-        if (!previous.contains(dir) && !now->recursive)
-            continue;
+        const bool discover = previous.contains(dir) || now->recursive;
         for (auto it = now->files.cbegin(); it != now->files.cend(); ++it)
         {
-            if (old.files.contains(it.key()))
+            auto* song = find_song(it.key());
+            if (song) song->accounted = true;
+            if (!discover || old.files.contains(it.key()))
                 continue;
-            if (songs.find(it.key()) == songs.end())
+            if (!song)
                 found[it.value()].append(it.key());
             else if (previous.contains(dir))
                 result.modified.append(it.key());
         }
     }
-    for (auto it = unavailable.cbegin(); it != unavailable.cend(); ++it)
+    for (const auto& song : std::as_const(songs))
     {
-        const QFileInfo file(it.key());
-        if (!file.isFile()) offline[file.absolutePath()].append(it.value());
+        if (song.accounted) continue;
+        const QFileInfo file(song.path);
+        if (!file.isFile()) offline[file.absolutePath()].append(song.id);
     }
     for (auto& ids : offline) std::sort(ids.begin(), ids.end());
     for (auto it = lost.cbegin(); it != lost.cend(); ++it)
@@ -258,12 +275,12 @@ void folder_sync::scan()
             for (const auto& path : request.files)
                 if (QDir::isAbsolutePath(path)) dirs.insert(QFileInfo(path).absolutePath());
         }
-        QHash<QString, qint64> paths;
+        QList<folder_track> paths;
         scan_result result;
         result.manual = request.manual;
         if (!database_manager::folder_inputs(file, paths, result.before, dirs)) return {};
         const auto previous = result.before == encoded ? cached : decode(result.before);
-        result.changes = compare_folders(previous, paths, roots, dirs, result.visited, result.unavailable);
+        result.changes = compare_folders(previous, std::move(paths), roots, dirs, result.visited, result.unavailable);
         if (!dirs.isEmpty())
         {
             for (auto it = offline.cbegin(); it != offline.cend(); ++it)
