@@ -12,6 +12,7 @@
 #include "log.h"
 #include "database_manager.h"
 #include "folder_sync.h"
+#include "scoped_exit.h"
 
 // 写入 PRAGMA user_version，标签识别规则变化需要重新扫描时递增。
 constexpr int kTagTextVersion = 2;
@@ -29,19 +30,19 @@ static bool read_completed(const QSqlQuery& query, const char* what)
 
 database_manager::database_manager(QObject* parent) : QObject(parent)
 {
-    play_counts_.setMaxThreadCount(1);
+    jobs_.setMaxThreadCount(1);
 }
 
-// 曲库事务可能先读后写。先完成旧路径的计数，防止升级写锁失败或计入同名的新文件。
+// 先完成旧路径的扫描和计数，避免读事务升级写锁失败，或把结果写到同名新文件。
 QSqlDatabase& database_manager::writer()
 {
-    play_counts_.waitForDone();
+    jobs_.waitForDone();
     return db_;
 }
 
 database_manager::~database_manager()
 {
-    play_counts_.waitForDone();
+    jobs_.waitForDone();
     const QString connection_name = db_.connectionName();
     if (db_.isOpen())
     {
@@ -530,6 +531,7 @@ bool database_manager::delete_songs(const QStringList& file_paths, QList<qint64>
         }
     }
     if (!transaction.commit()) return false;
+    emit scan_invalidated(file_paths);
     affected_playlist_ids.swap(pending);
     std::sort(affected_playlist_ids.begin(), affected_playlist_ids.end());
     return true;
@@ -754,9 +756,20 @@ bool database_manager::save_playlists(const QMap<qint64, Playlist>& playlists, Q
     return true;
 }
 
-QStringList database_manager::pending_scan_paths()
+template <typename Operation>
+static void run_database_job(const QString& source, Operation operation)
 {
-    QSqlQuery query(db_);
+    const auto name = QUuid::createUuid().toString();
+    DEFER(QSqlDatabase::removeDatabase(name));
+    auto db = QSqlDatabase::cloneDatabase(source, name);
+    if (db.open()) operation(db);
+    else LOG_ERROR("打开后台数据库失败 {}", db.lastError().text().toStdString());
+}
+
+static QStringList pending_scan_paths(QSqlDatabase& db)
+{
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
     // 标签缺失时保存为空字符串，NULL 表示还没扫描过，包括升级前已有时长的歌曲。
     if (!query.exec("SELECT file_path FROM Songs WHERE duration_ms IS NULL OR title IS NULL"))
     {
@@ -768,8 +781,17 @@ QStringList database_manager::pending_scan_paths()
     {
         paths.append(query.value(0).toString());
     }
-    read_completed(query, "读取待扫描歌曲");
+    if (!read_completed(query, "读取待扫描歌曲")) return {};
     return paths;
+}
+
+void database_manager::request_scan()
+{
+    if (!db_.isOpen()) return;
+    jobs_.start([this, source = db_.connectionName()]
+    {
+        run_database_job(source, [this](QSqlDatabase& db) { emit scan_requested(pending_scan_paths(db)); });
+    });
 }
 
 bool database_manager::reset_scan_results(const QStringList& file_paths)
@@ -787,18 +809,19 @@ bool database_manager::reset_scan_results(const QStringList& file_paths)
             return false;
         }
     }
-    return transaction.commit();
+    if (!transaction.commit()) return false;
+    emit scan_invalidated(file_paths);
+    return true;
 }
 
-bool database_manager::update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
+static bool update_scan_results(QSqlDatabase& db, const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated)
 {
-    updated.clear();
-    write_transaction transaction(writer(), __func__);
+    write_transaction transaction(db, __func__);
     if (!transaction.active()) return false;
     QMap<QString, scanned_song> pending;
-    QSqlQuery duration(db_);
+    QSqlQuery duration(db);
     if (!duration.prepare("SELECT duration_ms FROM Songs WHERE file_path = ?")) return false;
-    QSqlQuery query(db_);
+    QSqlQuery query(db);
     // 已从音乐库删除或已完成扫描的记录，不再接受排队中的旧结果。
     query.prepare("UPDATE Songs SET duration_ms = COALESCE(duration_ms, :duration), "
                   "title = :title, artist = :artist, album = :album "
@@ -840,6 +863,16 @@ bool database_manager::update_scan_results(const QMap<QString, scanned_song>& re
     return true;
 }
 
+void database_manager::save_scan_results(const QStringList& paths, const QMap<QString, scanned_song>& results)
+{
+    jobs_.start([this, source = db_.connectionName(), paths, results]
+    {
+        QMap<QString, scanned_song> updated;
+        run_database_job(source, [&](QSqlDatabase& db) { update_scan_results(db, results, updated); });
+        emit scan_finished(paths, updated);
+    });
+}
+
 static void count_play(const QSqlDatabase& db, const QString& file_path)
 {
     // 已从音乐库删除的歌曲没有记录，不重新加入。
@@ -860,15 +893,9 @@ void database_manager::increment_play_count(const QString& file_path)
 void database_manager::queue_play_count(const QString& file_path)
 {
     if (!db_.isOpen()) return;
-    play_counts_.start([source = db_.connectionName(), file_path]
+    jobs_.start([source = db_.connectionName(), file_path]
     {
-        const auto name = QUuid::createUuid().toString();
-        {
-            auto db = QSqlDatabase::cloneDatabase(source, name);
-            if (db.open()) count_play(db, file_path);
-            else LOG_WARN("打开播放计数数据库失败 {}", db.lastError().text().toStdString());
-        }
-        QSqlDatabase::removeDatabase(name);
+        run_database_job(source, [&](QSqlDatabase& db) { count_play(db, file_path); });
     });
 }
 
@@ -940,7 +967,9 @@ bool database_manager::merge_recordings(const QString& keep, const QString& remo
     if (!q.exec()) return false;
     q.prepare("DELETE FROM Songs WHERE song_id=?");
     q.addBindValue(source);
-    return q.exec() && q.numRowsAffected() == 1 && transaction.commit();
+    if (!q.exec() || q.numRowsAffected() != 1 || !transaction.commit()) return false;
+    emit scan_invalidated({remove});
+    return true;
 }
 
 static bool read_folder_inputs(QSqlDatabase& db, std::unordered_set<QString>& paths, QByteArray& snapshot)
@@ -1008,5 +1037,7 @@ bool database_manager::apply_folders(const folder_changes& changes, const QByteA
         query.addBindValue(path);
         if (!query.exec()) return false;
     }
-    return transaction.commit();
+    if (!transaction.commit()) return false;
+    emit scan_invalidated(changes.renamed.keys() + changes.removed + changes.modified);
+    return true;
 }

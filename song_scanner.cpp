@@ -48,8 +48,10 @@ void song_scanner::enqueue(const QStringList& paths)
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& path : paths)
         {
-            if (scheduled_.contains(path))
+            auto active = scheduled_.find(path);
+            if (active != scheduled_.end())
             {
+                if (active->second == scan_state::invalidated) active->second = scan_state::retry;
                 continue;
             }
             const auto failed = failed_.constFind(path);
@@ -58,11 +60,28 @@ void song_scanner::enqueue(const QStringList& paths)
                 if (*failed == state_of(path)) continue;
                 failed_.erase(failed);
             }
-            scheduled_.insert(path);
+            scheduled_.emplace(path, scan_state::scheduled);
             pending_.push_back(path);
         }
     }
     ready_.notify_one();
+}
+
+void song_scanner::invalidate(const QStringList& paths)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& path : paths)
+    {
+        auto active = scheduled_.find(path);
+        if (active != scheduled_.end()) active->second = scan_state::invalidated;
+        failed_.remove(path);
+    }
+}
+
+void song_scanner::filter_invalidated(QMap<QString, scanned_song>& results)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    results.removeIf([this](auto it) { return scheduled_.at(it.key()) != scan_state::scheduled; });
 }
 
 void song_scanner::acknowledge(const QStringList& paths)
@@ -70,8 +89,15 @@ void song_scanner::acknowledge(const QStringList& paths)
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& path : paths)
     {
-        scheduled_.remove(path);
+        if (scheduled_.at(path) == scan_state::retry)
+        {
+            scheduled_[path] = scan_state::scheduled;
+            pending_.push_back(path);
+        }
+        else scheduled_.erase(path);
     }
+    awaiting_commit_ = false;
+    ready_.notify_one();
 }
 
 int song_scanner::interrupt(void* context)
@@ -158,13 +184,17 @@ void song_scanner::scan_loop()
             if (song.duration_ms == kSongScanFailed)
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                failed_.insert(path, before);
+                if (scheduled_.at(path) == scan_state::scheduled) failed_.insert(path, before);
             }
             results.insert(path, song);
         }
-        if (!stopped_)
+        // 探测下一批可与写库并行，但同步编辑最多只需等待一个扫描事务。
         {
-            emit songs_scanned(results);
+            std::unique_lock<std::mutex> lock(mutex_);
+            ready_.wait(lock, [this] { return stopped_ || !awaiting_commit_; });
+            if (stopped_) return;
+            awaiting_commit_ = true;
         }
+        emit songs_scanned(results);
     }
 }

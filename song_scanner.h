@@ -5,7 +5,6 @@
 #include <QHash>
 #include <QObject>
 #include <QMap>
-#include <QSet>
 #include <QStringList>
 #include "playlist_data.h"
 #include <atomic>
@@ -13,6 +12,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 
 class song_scanner : public QObject
 {
@@ -22,6 +22,8 @@ public:
     explicit song_scanner(QObject* parent = nullptr);
     ~song_scanner() override;
     void enqueue(const QStringList& paths);
+    void invalidate(const QStringList& paths);
+    void filter_invalidated(QMap<QString, scanned_song>& results);
     void acknowledge(const QStringList& paths);
     void shutdown();
 
@@ -36,8 +38,10 @@ private:
     std::atomic<bool> stopped_{false};
     std::mutex mutex_;
     std::condition_variable ready_;
+    bool awaiting_commit_ = false;
     std::deque<QString> pending_;
-    QSet<QString> scheduled_;
+    enum class scan_state { scheduled, invalidated, retry };
+    std::unordered_map<QString, scan_state> scheduled_;
     // 读取失败的文件当时的状态，文件没有变化时不再重复读取。
     struct file_state
     {

@@ -6395,6 +6395,8 @@ private slots:
 
     void metadata_removed()
     {
+        QSemaphore scanned;
+        const QString path = temp_.filePath("replaced.wav");
         playlist_manager manager;
         manager.initialize_and_load();
         const qint64 id = manager.get_all_playlists().first().id;
@@ -6409,9 +6411,28 @@ private slots:
         QSqlQuery query("SELECT COUNT(*) FROM Songs WHERE duration_ms IS NOT NULL");
         QVERIFY(query.next());
         QCOMPARE(query.value(0).toInt(), 0);
+        query.finish();
         QVERIFY(manager.add_songs_to_playlist(id, {tone_}));
         QTRY_COMPARE_WITH_TIMEOUT(pending_durations(), 0, 1000);
         QVERIFY(manager.get_playlist_by_id(id).songs.first().duration_ms > 0);
+
+        // 旧文件已读完，界面还未接收结果时，同一路径被删除并重新导入。
+        QTRY_COMPARE_WITH_TIMEOUT(updates.count(), 1, 1000);
+        QVERIFY(QFile::copy(tone_, path));
+        const QString replacement = temp_.filePath("replacement.wav");
+        encode({"-i", tone_, "-t", "0.1", replacement});
+        auto* scanner = manager.findChild<song_scanner*>();
+        connect(scanner, &song_scanner::songs_scanned, scanner,
+                [&](const QMap<QString, scanned_song>& songs) { if (songs.contains(path)) scanned.release(); },
+                Qt::DirectConnection);
+        QVERIFY(manager.add_songs_to_playlist(id, {path}));
+        QVERIFY(scanned.tryAcquire(1, 3000));
+        QVERIFY(manager.delete_songs_from_library({path}));
+        QVERIFY(QFile::remove(path));
+        QVERIFY(QFile::rename(replacement, path));
+        QVERIFY(manager.add_songs_to_playlist(id, {path}));
+        QTRY_COMPARE_WITH_TIMEOUT(updates.count(), 2, 3000);
+        QCOMPARE(manager.get_playlist_by_id(id).songs.last().duration_ms, 100);
     }
 
     void library_only_scan()
@@ -6512,7 +6533,10 @@ private slots:
             QVERIFY(db.add_songs_to_library({tone_}));
             QVERIFY(QSqlQuery().exec("UPDATE Songs SET title = NULL, duration_ms = 7000"));
             QMap<QString, scanned_song> updated;
-            QVERIFY(db.update_scan_results({{tone_, {2000, "补扫", {}, {}}}}, updated));
+            connect(&db, &database_manager::scan_finished, this,
+                    [&](const QStringList&, const QMap<QString, scanned_song>& saved) { updated = saved; });
+            db.save_scan_results({tone_}, {{tone_, {2000, "补扫", {}, {}}}});
+            QTRY_COMPARE_WITH_TIMEOUT(updated.size(), 1, 1000);
             QCOMPARE(updated.value(tone_).duration_ms, 7000);
             QCOMPARE(updated.value(tone_).duration_ms, db.get_library_songs().first().song.duration_ms);
         }
@@ -6534,8 +6558,10 @@ private slots:
         connect(manager.findChild<song_scanner*>(), &song_scanner::songs_scanned, &manager,
                 [&](const QMap<QString, scanned_song>& values) { probes += static_cast<int>(values.size()); }, Qt::QueuedConnection);
         QSignalSpy updates(&manager, &playlist_manager::songs_scanned);
+        QSignalSpy finished(manager.findChild<database_manager*>(), &database_manager::scan_finished);
         QVERIFY(manager.add_songs_to_playlist(id, paths));
-        QTRY_COMPARE_WITH_TIMEOUT(probes, 4, 1000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 1000);
+        QCOMPARE(probes, 4);
         QCOMPARE(pending_durations(), 4);
         QCOMPARE(updates.count(), 0);
         QVERIFY(query.exec("DROP TRIGGER reject_duration"));

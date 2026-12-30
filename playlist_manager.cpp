@@ -28,7 +28,7 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
     {
         if (!changes.renamed.isEmpty() || !changes.removed.isEmpty())
             emit paths_changed(changes.renamed, changes.removed);
-        if (changes.changed() || manual) scanner_->enqueue(db_manager_->pending_scan_paths());
+        if (changes.changed() || manual) db_manager_->request_scan();
         emit library_changed();
         if (changes.changed()) analysis_->invalidate();
         if (manual)
@@ -40,15 +40,23 @@ playlist_manager::playlist_manager(QObject* parent) : QObject(parent)
         }
     });
     scanner_ = new song_scanner(this);
-    connect(scanner_, &song_scanner::songs_scanned, this, [this](const QMap<QString, scanned_song>& results)
+    connect(db_manager_, &database_manager::scan_requested, scanner_, &song_scanner::enqueue, Qt::DirectConnection);
+    connect(db_manager_, &database_manager::scan_invalidated, scanner_, &song_scanner::invalidate);
+    connect(scanner_, &song_scanner::songs_scanned, this, [this](QMap<QString, scanned_song> results)
     {
-        QMap<QString, scanned_song> updated;
-        if (db_manager_->update_scan_results(results, updated) && !updated.isEmpty())
+        const auto paths = results.keys();
+        scanner_->filter_invalidated(results);
+        db_manager_->save_scan_results(paths, results);
+    }, Qt::QueuedConnection);
+    connect(db_manager_, &database_manager::scan_finished, this, [this](const QStringList& paths, QMap<QString, scanned_song> updated)
+    {
+        scanner_->filter_invalidated(updated);
+        if (!updated.isEmpty())
         {
             emit songs_scanned(updated);
             analysis_->schedule();
         }
-        scanner_->acknowledge(results.keys());
+        scanner_->acknowledge(paths);
     }, Qt::QueuedConnection);
 }
 
@@ -69,7 +77,7 @@ library_load_result playlist_manager::initialize_and_load()
         LOG_WARN("没有播放列表 创建默认列表");
         create_new_playlist("默认列表");
     }
-    scanner_->enqueue(db_manager_->pending_scan_paths());
+    db_manager_->request_scan();
     if (analysis_->mode() != normalization::off) analysis_->start(false);
     return migrated ? library_load_result::loaded : library_load_result::migration_failed;
 }
@@ -205,7 +213,7 @@ bool playlist_manager::add_songs_to_playlist(qint64 playlist_id, const QStringLi
     {
         return false;
     }
-    scanner_->enqueue(db_manager_->pending_scan_paths());
+    db_manager_->request_scan();
     folders_->request();
     if (!delta.appended.isEmpty()) emit songs_changed_in_playlist(playlist_id, delta);
     return true;
@@ -281,7 +289,7 @@ bool playlist_manager::save_playlists(const QMap<qint64, Playlist>& playlists)
     {
         return false;
     }
-    scanner_->enqueue(db_manager_->pending_scan_paths());
+    db_manager_->request_scan();
     folders_->request();
     for (qint64 id : changed_ids)
     {
@@ -299,7 +307,7 @@ bool playlist_manager::add_songs_to_library(const QStringList& file_paths)
     {
         return false;
     }
-    scanner_->enqueue(db_manager_->pending_scan_paths());
+    db_manager_->request_scan();
     folders_->request();
     emit library_changed();
     return true;
@@ -322,7 +330,7 @@ bool playlist_manager::rescan_songs(QStringList paths)
     {
         return false;
     }
-    scanner_->enqueue(db_manager_->pending_scan_paths());
+    db_manager_->request_scan();
     return true;
 }
 

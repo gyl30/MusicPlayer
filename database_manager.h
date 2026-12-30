@@ -45,17 +45,21 @@ class database_manager : public QObject
     bool delete_songs(const QStringList& file_paths, QList<qint64>& affected_playlist_ids);
     bool save_playlists(const QMap<qint64, Playlist>& playlists, QList<qint64>& changed_ids);
 
-    QStringList pending_scan_paths();
+    void request_scan();
     // 标记为未扫描，下次入队时重新读取时长和标签。
     bool reset_scan_results(const QStringList& file_paths);
-    // updated 返回实际写入的歌曲及其扫描结果。
-    bool update_scan_results(const QMap<QString, scanned_song>& results, QMap<QString, scanned_song>& updated);
+    void save_scan_results(const QStringList& paths, const QMap<QString, scanned_song>& results);
 
     bool load_measurements(recording_cache& cache);
     bool store_measurement(const QString& path, const recording_info& info);
     bool merge_recordings(const QString& keep, const QString& remove, QList<qint64>& affected);
     void increment_play_count(const QString& file_path);
     void queue_play_count(const QString& file_path);
+
+   signals:
+    void scan_requested(const QStringList& paths);
+    void scan_invalidated(const QStringList& paths);
+    void scan_finished(const QStringList& paths, const QMap<QString, scanned_song>& updated);
 
    private:
     bool open_database();
@@ -66,7 +70,7 @@ class database_manager : public QObject
    private:
     QSqlDatabase& writer();
     QSqlDatabase db_;
-    QThreadPool play_counts_;
+    QThreadPool jobs_;
 };
 
 #endif
