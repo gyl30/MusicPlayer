@@ -8,14 +8,20 @@
 #include <QSqlError>
 #include <cstring>
 
+extern "C"
+{
+#include <libavutil/adler32.h>
+}
+
 namespace
 {
 constexpr int max_songs = 1000000;
 constexpr int max_bytes = 64 * 1024 * 1024;
 
-QByteArray digest(const QByteArray& bytes)
+QByteArray checksum(const QByteArray& bytes)
 {
-    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+    const auto value = av_adler32_update(1, reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+    return QByteArray(reinterpret_cast<const char*>(&value), sizeof(value));
 }
 
 template<class T>
@@ -37,7 +43,7 @@ library_order_cache::library_order_cache(QSqlDatabase db, library_grouping mode)
     blocks.setForwardOnly(true);
     if (!blocks.exec("SELECT id,token FROM SearchBlocks ORDER BY id")) return;
     // 修改显示标题、排序规则或二进制布局时升级版本。块标记与歌曲在同一个读事务中获取。
-    QByteArray key = "order-v1/" + QByteArray(qVersion()) + "/" + QCollator().locale().bcp47Name().toUtf8()
+    QByteArray key = "order-v2/" + QByteArray(qVersion()) + "/" + QCollator().locale().bcp47Name().toUtf8()
                      + "/" + QByteArray::number(int(mode)) + "/" + QByteArray::number(Q_BYTE_ORDER);
     int count = 0;
     while (blocks.next())
@@ -48,16 +54,16 @@ library_order_cache::library_order_cache(QSqlDatabase db, library_grouping mode)
         key.append(reinterpret_cast<const char*>(&id), sizeof(id));
         key.append(token);
     }
-    if (count && !blocks.lastError().isValid()) version_ = digest(key);
+    if (count && !blocks.lastError().isValid()) version_ = QCryptographicHash::hash(key, QCryptographicHash::Sha256);
 }
 
 std::shared_ptr<library_catalog> library_order_cache::restore() const
 {
     QFile file(file_);
     if (version_.isEmpty() || !file.open(QIODevice::ReadOnly) || file.read(version_.size()) != version_) return {};
-    const auto checksum = file.read(32);
+    const auto expected = file.read(sizeof(AVAdler));
     const auto bytes = file.read(max_bytes + 1);
-    if (bytes.size() > max_bytes || checksum != digest(bytes)) return {};
+    if (bytes.size() > max_bytes || expected != checksum(bytes)) return {};
     QByteArrayView data(bytes);
     int size = 0;
     if (!take(data, &size) || size <= 0 || size > max_songs) return {};
@@ -115,6 +121,6 @@ void library_order_cache::save(const library_catalog& catalog) const
     }
     QSaveFile file(file_);
     if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)) return;
-    if (file.write(version_) == version_.size() && file.write(digest(bytes)) == 32 && file.write(bytes) == bytes.size())
+    if (file.write(version_) == version_.size() && file.write(checksum(bytes)) == sizeof(AVAdler) && file.write(bytes) == bytes.size())
         file.commit();
 }
