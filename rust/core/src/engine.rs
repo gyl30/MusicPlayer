@@ -87,16 +87,15 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(db: Library, ui: String) -> Result<Self> {
-        let saved = db
-            .load(&ui)?
-            .map(|s| serde_json::from_str(&s))
-            .transpose()?
-            .unwrap_or(Session {
+        let saved = match db.load(&ui)? {
+            Some(session) => serde_json::from_str(&session)?,
+            None => Session {
                 volume: 80,
                 playlist: db.playlists()?.first().map(|p| p.id),
                 window_size: default_size(),
                 ..Default::default()
-            });
+            },
+        };
         let current = match saved.current {
             Some(id) => db.get(id)?,
             None => None,

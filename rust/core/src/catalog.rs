@@ -291,7 +291,14 @@ impl SearchIndex {
             let hit = offset + at;
             if hit >= self.ends[next] {
                 result.get_or_insert_with(|| tracks[..next].to_vec());
-                next += self.ends[next..].partition_point(|&end| end <= hit);
+                let mut step = 1;
+                while self.ends.get(next + step).is_some_and(|&end| end <= hit) {
+                    next += step;
+                    step *= 2;
+                }
+                let limit = (next + step).min(self.ends.len());
+                next += 1;
+                next += self.ends[next..limit].partition_point(|&end| end <= hit);
             }
             if let Some(rows) = &mut result {
                 rows.push(tracks[next].clone());
@@ -482,6 +489,30 @@ mod properties {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn search_preserves_order_across_dense_and_sparse_hits() {
+        let songs: TrackList = (0..4097)
+            .map(|id| {
+                Arc::new(Track {
+                    id,
+                    title: format!("曲目{id}").into(),
+                    path: format!("{id}.wav"),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let index = SearchIndex::new(&songs);
+        for query in ["曲目", "曲目1", "7", "096.wav", "曲目4096", "不存在"] {
+            let expected: Vec<_> = songs
+                .iter()
+                .filter(|t| t.title.contains(query) || t.file_name().contains(query))
+                .map(|t| t.id)
+                .collect();
+            let actual = index.select(&songs, query);
+            assert_eq!(actual.iter().map(|t| t.id).collect::<Vec<_>>(), expected);
+        }
     }
 
     proptest! {
