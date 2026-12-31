@@ -27,6 +27,7 @@ impl Level {
         let frames = (input.sample_rate().get() / 250).max(1);
         let volume = self.volume.load(Relaxed);
         Fade {
+            channels: input.channels(),
             input,
             level: self.clone(),
             frames,
@@ -42,6 +43,7 @@ impl Level {
 
 struct Fade<S> {
     input: S,
+    channels: ChannelCount,
     level: Arc<Level>,
     frames: u32,
     progress: u32,
@@ -57,7 +59,8 @@ impl<S: Source> Iterator for Fade<S> {
 
     fn next(&mut self) -> Option<f32> {
         if self.remaining == 0 {
-            self.remaining = self.input.channels().get();
+            self.remaining = self.channels.get();
+            let previous = self.progress;
             let retired = self.level.retired.load(Relaxed);
             if retired || self.level.paused.load(Relaxed) {
                 if retired && self.progress == 0 {
@@ -73,11 +76,14 @@ impl<S: Source> Iterator for Fade<S> {
                 self.target = target;
                 self.ramp_left = self.frames;
             }
-            if self.ramp_left > 0 {
+            let ramping = self.ramp_left > 0;
+            if ramping {
                 self.volume += (f32::from(target) - self.volume) / self.ramp_left as f32;
                 self.ramp_left -= 1;
             }
-            self.gain = self.volume / 100. * self.progress as f32 / self.frames as f32;
+            if ramping || self.progress != previous {
+                self.gain = self.volume / 100. * self.progress as f32 / self.frames as f32;
+            }
         }
         self.remaining -= 1;
         if self.progress == 0 {
@@ -89,7 +95,7 @@ impl<S: Source> Iterator for Fade<S> {
 
 impl<S: Source> Source for Fade<S> {
     fn channels(&self) -> ChannelCount {
-        self.input.channels()
+        self.channels
     }
     fn sample_rate(&self) -> SampleRate {
         self.input.sample_rate()
@@ -136,6 +142,31 @@ mod tests {
             assert_eq!(audio.next(), Some(expected));
             assert_eq!(audio.next(), Some(expected));
         }
+    }
+
+    #[test]
+    fn six_channel_handoff_preserves_gain_and_applies_volume_at_the_next_frame() {
+        let track = |frames: usize, sample: f32| {
+            SamplesBuffer::new(
+                ChannelCount::new(6).unwrap(),
+                SampleRate::new(1000).unwrap(),
+                vec![sample; frames * 6],
+            )
+        };
+        let level = Level::new(100, false);
+        let source = rodio::source::from_iter([track(4, 1.), track(6, 0.5)]);
+        let mut audio = level.apply(source).skip(24);
+        assert_eq!(audio.next(), Some(0.5));
+        level.volume.store(50, Relaxed);
+        for _ in 1..6 {
+            assert_eq!(audio.next(), Some(0.5));
+        }
+        for sample in [0.4375, 0.375, 0.3125, 0.25, 0.25] {
+            for _ in 0..6 {
+                assert_eq!(audio.next(), Some(sample));
+            }
+        }
+        assert_eq!(audio.next(), None);
     }
 
     #[test]
