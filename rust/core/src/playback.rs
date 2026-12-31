@@ -1,13 +1,13 @@
 mod fade;
 mod handoff;
+mod mixer;
 mod source;
 use crate::{Playback, Snapshot, Track, TrackId};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, bounded};
 use handoff::{Handoff, Loader};
 use rodio::{
-    CpalError, CpalErrorKind, DeviceSinkBuilder, DeviceSinkError, DeviceTrait, MixerDeviceSink,
-    Source,
+    CpalError, CpalErrorKind, DeviceSinkError, DeviceTrait, Source,
     cpal::{self, traits::HostTrait},
 };
 use source::{Control, Format, Position, Sound, decode};
@@ -18,7 +18,9 @@ use std::{
 };
 
 struct Device {
-    stream: MixerDeviceSink,
+    _stream: cpal::Stream,
+    format: Format,
+    pending: Arc<Mutex<Option<Sound>>>,
     errors: DeviceErrors,
 }
 
@@ -95,31 +97,24 @@ fn short_periods(config: &cpal::SupportedStreamConfig) -> &'static [cpal::FrameC
 }
 
 impl Device {
-    fn format(&self) -> Format {
-        Format {
-            channels: self.stream.config().channel_count(),
-            rate: self.stream.config().sample_rate(),
-        }
-    }
-
     fn connect(device: cpal::Device) -> Result<Self, DeviceSinkError> {
         let config = device
             .default_output_config()
             .map_err(DeviceSinkError::DefaultSinkConfigError)?;
-        let (errors, report) = DeviceErrors::channel();
-        let builder = |frames| {
-            DeviceSinkBuilder::default()
-                .with_device(device.clone())
-                .with_supported_config(&config)
-                .with_buffer_size(cpal::BufferSize::Fixed(frames))
-                .with_error_callback(report.clone())
-        };
-        let mut stream = short_periods(&config)
-            .iter()
-            .find_map(|&frames| builder(frames).open_stream().ok())
-            .map_or_else(|| builder(1024).open_sink_or_fallback(), Ok)?;
-        stream.log_on_drop(false);
-        Ok(Self { stream, errors })
+        let fixed = |frames| Self::stream(&device, &config, cpal::BufferSize::Fixed(frames));
+        for &frames in short_periods(&config) {
+            if let Ok(stream) = fixed(frames) {
+                return Ok(stream);
+            }
+        }
+        fixed(1024).or_else(|original| {
+            for fallback in rodio::stream::supported_output_configs(&device)? {
+                if let Ok(stream) = Self::stream(&device, &fallback, cpal::BufferSize::Default) {
+                    return Ok(stream);
+                }
+            }
+            Err(original)
+        })
     }
 
     fn open() -> Result<Self> {
@@ -187,7 +182,7 @@ impl Output {
             if self.device.is_none() {
                 self.device = Some(Device::open()?);
             }
-            let format = self.device.as_ref().unwrap().format();
+            let format = self.device.as_ref().unwrap().format;
             let control = Control::new(position, gain);
             let source = format.render(decoder, control.clone(), position)?;
             Prepared { source, control }
@@ -196,15 +191,13 @@ impl Output {
         let duration = source.total_duration().map(|d| d.as_millis() as u64);
         let level = fade::Level::new(volume, paused);
         let handoff = Arc::new(Handoff::default());
-        device
-            .stream
-            .mixer()
-            .add(level.apply(handoff.chain(source)));
+        let output = level.apply(handoff.chain(source));
+        *device.pending.lock().unwrap() = Some(Box::new(output));
         self.sink = Some(TrackOutput {
             level,
             control,
             handoff,
-            format: device.format(),
+            format: device.format,
             paused_since: paused.then(Instant::now),
         });
         Ok(duration)
