@@ -127,15 +127,20 @@ def rename_online(database, qt, result):
             raise AssertionError("改名后歌单条目丢失或位置改变")
 
 
+def anonymous_mib(player):
+    for line in Path(f"/proc/{player.pid}/smaps_rollup").read_text().splitlines():
+        if line.startswith("Pss_Anon:"):
+            return int(line.split()[1]) / 1024
+    raise RuntimeError("当前内核未提供匿名 PSS")
+
+
 def search(window, screen, player, result):
     time.sleep(2)
     result["library_pss_mib"] = player.memory_full_info().pss / 2**20
     for line in Path(f"/proc/{player.pid}/status").read_text().splitlines():
         if line.startswith("VmHWM:"):
             result["peak_mib"] = int(line.split()[1]) / 1024
-    for line in Path(f"/proc/{player.pid}/smaps_rollup").read_text().splitlines():
-        if line.startswith("Pss_Anon:"):
-            result["library_anon_mib"] = int(line.split()[1]) / 1024
+    result["library_anon_mib"] = anonymous_mib(player)
     xdo("key", "ctrl+f")
     time.sleep(.4)
 
@@ -163,6 +168,7 @@ def search(window, screen, player, result):
             screen.flush()
             wait_for(lambda: rows() == target, "未显示预期搜索结果", interval=.001)
             result.setdefault(metric, []).append((time.monotonic() - start) * 1000)
+    result["filtered_anon_mib"] = anonymous_mib(player)
 
 
 def resize(window, screen, result):
@@ -258,6 +264,10 @@ def lyric_sections(path):
     path.with_suffix(".lrc").write_text("".join(f"[00:{t:02}.00]{s}\n" for t, s in lines))
 
 
+def main_cpu_seconds(player):
+    return int(Path(f"/proc/{player.pid}/schedstat").read_text().split()[0]) / 1e9
+
+
 def lyrics(window, screen, player, result, env, level):
     click(screen, 22, 290)
     time.sleep(.45)
@@ -273,8 +283,7 @@ def lyrics(window, screen, player, result, env, level):
 
         def sample(name, begin, end):
             until(begin)
-            clock = Path(f"/proc/{player.pid}/schedstat")
-            main = int(clock.read_text().split()[0])
+            main = main_cpu_seconds(player)
             player.cpu_percent()
             then = time.monotonic()
             if then - origin - begin > .2:
@@ -283,7 +292,7 @@ def lyrics(window, screen, player, result, env, level):
             until(end)
             result[name + "_cpu"] = player.cpu_percent()
             elapsed = time.monotonic() - then
-            result[name + "_main_cpu"] = (int(clock.read_text().split()[0]) - main) / 1e7 / elapsed
+            result[name + "_main_cpu"] = 100 * (main_cpu_seconds(player) - main) / elapsed
             if before is not None and (before == panel()) != (name == "static"):
                 raise AssertionError(f"歌词变化与预期不符 {name}")
 
@@ -332,15 +341,19 @@ def playback(window, screen, player, result, env, level, trial):
 
     def resources(state, seconds):
         start = time.monotonic()
+        main = main_cpu_seconds(player)
         before = player.num_ctx_switches().voluntary
         result[state + "_cpu"] = measure(player, seconds=seconds)["cpu_percent"]
         switches = player.num_ctx_switches().voluntary - before
-        result[state + "_main_switches_s"] = switches / (time.monotonic() - start)
+        elapsed = time.monotonic() - start
+        result[state + "_main_cpu"] = 100 * (main_cpu_seconds(player) - main) / elapsed
+        result[state + "_main_switches_s"] = switches / elapsed
 
     resources("idle", 2)
     with monitor(env) as heard:
         result["first_ms"] = heard(click(screen, 125, 330, 2), level)
         rng = random.Random(trial)
+        main = main_cpu_seconds(player)
         for j in range(10):
             n = 2 - j % 2
             time.sleep(rng.uniform(.09, .13))
@@ -352,6 +365,7 @@ def playback(window, screen, player, result, env, level, trial):
             result.setdefault("seek_ms", []).append(heard(start, -n * level))
             time.sleep(max(0, deadline - time.monotonic()))
             result.setdefault("drag_ms", []).append(heard(drag_back(screen), n * level))
+        result["interaction_main_ms"] = (main_cpu_seconds(player) - main) * 1000
     click(screen, 475, 245)
     wait_for(lambda: window.get_geometry().width == 900, "未展开歌词")
     time.sleep(.6)
