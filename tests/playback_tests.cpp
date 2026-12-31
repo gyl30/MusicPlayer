@@ -7520,6 +7520,9 @@ private slots:
         QSqlQuery q;
         QVERIFY(q.exec("WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<4100) "
                        "INSERT INTO Songs(song_id,file_path,file_name,duration_ms) SELECT i,'/test/'||i,i||'.wav',1000 FROM ids"));
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/test/10/音乐/'||song_id WHERE song_id BETWEEN 2049 AND 3072"));
+        QVERIFY(q.exec("UPDATE Songs SET file_path='🎵.wav' WHERE song_id=2500"));
+        QVERIFY(q.exec("UPDATE Songs SET file_path='/test/10/Ａ.wav' WHERE song_id=2600"));
         emit manager.library_changed();
         QVERIFY(paths->loading());
         QSignalSpy loaded(paths.get(), &track_paths::loaded);
@@ -7569,8 +7572,14 @@ private slots:
         emit manager.library_changed(additions);
         QVERIFY(paths->ready());
         QCOMPARE(paths->files().size(), 4100);
-        for (int i = 0; i < paths->files().size(); ++i)
-            QVERIFY(paths->id(paths->files().at(i)) == paths->ids().at(i));
+        QVERIFY(q.exec("SELECT song_id,file_path FROM Songs ORDER BY song_id"));
+        while (q.next())
+        {
+            const auto id = q.value(0).toLongLong();
+            const auto path = q.value(1).toString();
+            QCOMPARE(paths->path(id), path);
+            QVERIFY(paths->id(path) == id);
+        }
         QVERIFY(!paths->id("/a"));
 
         // 屏蔽主连接中的曲目，验证播放和预加载都能独立使用同一份快照。

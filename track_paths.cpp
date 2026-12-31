@@ -102,7 +102,7 @@ bool track_paths::snapshot::update(const library_changes& changes)
             if (remap.at(i) == -1) continue;
             remap[i] = static_cast<int>(kept.size());
             if (kept.size() != i) ids[kept.size()] = ids.at(i);
-            kept.append(files.view(i));
+            kept.append(files.at(i));
         }
         files = std::move(kept);
         ids.resize(files.size());
