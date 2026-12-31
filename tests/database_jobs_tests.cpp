@@ -161,6 +161,36 @@ private slots:
         QCOMPARE(db.get_library_songs().size(), 3);
     }
 
+    void rename_among_offline_tracks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto before = dir.filePath("🎵.wav");
+        const auto after = dir.filePath("改名.wav");
+        const auto other = dir.filePath("Ａ.wav");
+        QVERIFY(QFile(before).open(QIODevice::WriteOnly));
+        QVERIFY(QFile(other).open(QIODevice::WriteOnly));
+        QStringList paths;
+        for (int i = 0; i < 1023; ++i) paths.append(dir.filePath(QString::number(i) + ".wav"));
+        paths << other << before;
+        database_manager db;
+        QVERIFY(db.initialize());
+        QList<track_id> ids;
+        QVERIFY(db.add_songs_to_library(paths, &ids));
+        QCOMPARE(ids.size(), paths.size());
+
+        folder_sync sync(&db, this);
+        folder_changes result;
+        connect(&sync, &folder_sync::synchronized, this, [&](const auto& changes) { result = changes; });
+        sync.request(true);
+        QTRY_COMPARE(result.unavailable_count, 1023);
+        QVERIFY(QFile::rename(before, after));
+        sync.request(true);
+        QTRY_COMPARE(result.renamed.value(before), after);
+        QCOMPARE(result.original_ids.value(before), ids.last());
+        QCOMPARE(result.unavailable_count, 1023);
+    }
+
     void removing_last_file_preserves_matching_prefix()
     {
         QTemporaryDir dir;

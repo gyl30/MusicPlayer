@@ -10,6 +10,9 @@
 #include <unordered_set>
 #include <filesystem>
 #include <optional>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #endif
@@ -321,6 +324,9 @@ void folder_sync::scan()
         }
         for (const auto& ids : std::as_const(result.unavailable)) result.changes.unavailable_count += ids.size();
         result.after = result.changes.folders == previous ? result.before : encode(result.changes.folders);
+#ifdef __GLIBC__
+        if (request.full) malloc_trim(0);
+#endif
         return result;
     }));
 }
