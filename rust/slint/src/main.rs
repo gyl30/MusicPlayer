@@ -82,35 +82,6 @@ fn png(data: &[u8]) -> Image {
     Image::load_from_data(data, Some("png")).unwrap_or_default()
 }
 
-// 软件渲染器的矩形裁剪不保留圆角，在切换封面时生成带透明边缘的正方形。
-fn cover(image: Image, theme: Theme) -> Image {
-    if matches!(theme, Theme::Mac | Theme::Xp) {
-        return image;
-    }
-    let Some(source) = image.to_rgba8() else {
-        return image;
-    };
-    let side = source.width().min(source.height());
-    if side == 0 {
-        return image;
-    }
-    let left = (source.width() - side) / 2;
-    let top = (source.height() - side) / 2;
-    let mut pixels = slint::SharedPixelBuffer::new(side, side);
-    let radius = side as f32 * 12. / 160.;
-    for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = (i as u32 % side, i as u32 / side);
-        *pixel = source.as_slice()[((y + top) * source.width() + x + left) as usize];
-        let dx = (radius - x.min(side - 1 - x) as f32 - 0.5).max(0.);
-        let dy = (radius - y.min(side - 1 - y) as f32 - 0.5).max(0.);
-        if dx > 0. && dy > 0. {
-            let alpha = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
-            pixel.a = (pixel.a as f32 * alpha).round() as u8;
-        }
-    }
-    Image::from_rgba8(pixels)
-}
-
 impl View {
     fn reflow(&mut self, ui: &PlayerWindow) {
         if !ui.get_showing_lyrics() {
@@ -179,16 +150,14 @@ impl View {
             ui.set_has_lyrics(!next.lyrics.is_empty());
         }
         if last.theme != next.theme || next.cover_changed(Some(last)) {
-            let bytes = next
-                .cover
-                .as_deref()
-                .map_or(&[][..], |data| data.as_slice());
-            ui.set_cover(if bytes.is_empty() {
-                Image::default()
-            } else {
-                cover(png(bytes), next.theme)
-            });
-            let [r, g, b] = player_desktop::tint::target(&next);
+            let (pixels, [r, g, b]) = player_desktop::tint::prepare(&next);
+            ui.set_cover(pixels.map_or_else(Image::default, |image| {
+                Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                    image.as_raw(),
+                    image.width(),
+                    image.height(),
+                ))
+            }));
             let ms = if last.theme == next.theme {
                 player_desktop::tint::FADE_TIME.as_millis() as i32
             } else {
