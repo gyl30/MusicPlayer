@@ -6318,11 +6318,14 @@ private slots:
             if (!removed) removed = manager->delete_songs_from_library({paths.at(1)});
         });
         QSignalSpy started(controller, &playback_controller::playback_started);
+        QSignalSpy finished(controller, &playback_controller::playback_finished);
         emit library->play_requested(paths.first());
         QTRY_COMPARE_WITH_TIMEOUT(started.count(), 2, 2500);
         QVERIFY(removed);
         QCOMPARE(started.last().first().toString(), paths.last());
-        QTRY_VERIFY_WITH_TIMEOUT(!controller->is_media_loaded(), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
+        QVERIFY(!controller->is_media_loaded());
+        controller->stop();
         const auto data = read_file(pcm);
         QVERIFY(!data.isEmpty());
         for (qsizetype i = 0; i + 1 < data.size(); i += 2)
