@@ -5,10 +5,20 @@ pub(super) enum Start {
     Finished(TrackId),
 }
 
-pub(super) enum Preload {
-    Refresh,
-    Idle,
-    Planned(TrackId),
+#[derive(Default)]
+pub(super) struct Preload {
+    pub(super) refresh: bool,
+    pub(super) planned: Option<TrackId>,
+}
+
+impl Preload {
+    pub(super) fn revoke_if(&mut self, audio: &mut Output, affected: impl FnOnce(TrackId) -> bool) {
+        if self.planned.is_some_and(affected) {
+            audio.cancel_preload();
+            self.planned = None;
+            self.refresh = true;
+        }
+    }
 }
 
 impl Engine {
@@ -41,7 +51,7 @@ impl Engine {
         self.seeking = false;
         self.state.current = Some(track.clone());
         self.state.duration_ms = track.duration_ms;
-        self.preload = Preload::Refresh;
+        self.preload.refresh = true;
         let gain = self.track_gain(&track);
         let started = match promoted {
             Some(duration) => {
@@ -97,7 +107,7 @@ impl Engine {
                     self.track_gain(track),
                 )
                 .inspect_err(|_| audio.disconnect())?;
-            self.preload = Preload::Refresh;
+            self.preload.refresh = true;
         }
         self.state.playback = Playback::Playing;
         self.save()
@@ -159,7 +169,7 @@ impl Engine {
     }
 
     pub(super) fn reset_order(&mut self) -> Result<()> {
-        self.preload = Preload::Refresh;
+        self.preload.refresh = true;
         self.order.reset(self.catalog.queue(
             &self.db,
             self.state.playing_list,
@@ -180,7 +190,7 @@ impl Engine {
     }
 
     pub(super) fn prepare_next(&mut self, audio: &mut Output) {
-        self.preload = Preload::Idle;
+        self.preload = Preload::default();
         let Some(current) = self.state.current.as_ref().map(|t| t.id) else {
             return;
         };
@@ -191,7 +201,7 @@ impl Engine {
             && let Some(id) = self.order.upcoming(current, self.state.mode)
             && let Ok(Some(track)) = self.db.get(id)
         {
-            self.preload = Preload::Planned(id);
+            self.preload.planned = Some(id);
             audio.prepare(id, Path::new(&track.path), self.track_gain(&track));
         } else {
             audio.cancel_preload();

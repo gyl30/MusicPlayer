@@ -145,7 +145,7 @@ impl Engine {
             },
 
             order: Order::default(),
-            preload: Preload::Refresh,
+            preload: Preload::default(),
             seeking: false,
             retries: 0,
             retry: crossbeam_channel::never(),
@@ -227,7 +227,7 @@ impl Engine {
     }
 
     fn update_order_and_display(&mut self) -> Result<()> {
-        self.preload = Preload::Refresh;
+        self.preload.refresh = true;
         let s = &mut self.state;
         if let (Some(list), Some(track)) = (s.playing_list, &s.current) {
             if s.playback != Playback::Stopped
@@ -296,7 +296,7 @@ impl Engine {
                 *output.write().unwrap() = snapshot;
                 let _ = notify.try_send(());
             }
-            if matches!(self.preload, Preload::Refresh) {
+            if self.preload.refresh {
                 self.prepare_next(&mut audio);
             }
             let monitor = if audio.active() { &audio_tick } else { &idle };
@@ -406,7 +406,7 @@ impl Engine {
             if changed || changes.manual {
                 self.reload(audio)?;
             } else if !self.maintain(audio)? {
-                self.preload = Preload::Refresh;
+                self.preload.refresh = true;
                 self.catalog.invalidate_library();
                 if self.state.playlist.is_none() {
                     self.catalog.display(&self.db, &mut self.state)?;
@@ -760,7 +760,7 @@ impl Engine {
                 audio.volume(s.volume);
             }
             SetMode(_) | CycleMode => {
-                self.preload = Preload::Refresh;
+                self.preload.refresh = true;
                 s.mode = match command {
                     SetMode(mode) => mode,
                     _ => match s.mode {
@@ -824,6 +824,9 @@ impl Engine {
                 self.reload(audio)?;
             }
             Delete(id) => {
+                if s.playing_list == Some(id) {
+                    self.preload.revoke_if(audio, |_| true);
+                }
                 self.db.delete(id)?;
                 self.reload(audio)?;
             }
@@ -847,6 +850,10 @@ impl Engine {
             } => {
                 let moving_current = Some(from) == s.playing_list
                     && s.current.as_ref().is_some_and(|t| ids.contains(&t.id));
+                if s.playing_list == Some(from) {
+                    self.preload
+                        .revoke_if(audio, |id| moving_current || ids.contains(&id));
+                }
                 let transfer = self.db.move_tracks(from, to, ids, before)?;
                 s.transfer = Some(Arc::new(transfer));
                 self.refresh_playlists(&[from, to], audio)?;
@@ -865,6 +872,9 @@ impl Engine {
             }
             Remove(list, ids) => {
                 ensure!(!s.review, "请通过右键菜单选择保留的版本");
+                if list.is_none() || list == s.playing_list {
+                    self.preload.revoke_if(audio, |id| ids.contains(&id));
+                }
                 let count = self.db.remove(list, &ids)?;
                 if count > 0 {
                     self.removal = Some(PendingRemoval {
@@ -912,6 +922,7 @@ impl Engine {
                 let Some(plan) = self.cleanup.take() else {
                     return Ok(());
                 };
+                self.preload.revoke_if(audio, |id| plan.contains(id));
                 let removed = self.db.cleanup(plan)?;
                 self.set_status(format!("清理了 {removed} 条失效记录"));
                 self.sync_current(audio)?;

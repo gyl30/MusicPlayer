@@ -632,3 +632,58 @@ fn local_edit_picks_up_external_changes_before_the_next_maintenance_tick() -> Re
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "需要 FFmpeg 和音频输出"]
+fn removing_tracks_during_handoff() -> Result<()> {
+    let dir = tempdir()?;
+    let mut db = Library::open(dir.path())?;
+    let list = db.playlists()?[0].id;
+    let wav = dir.path().join("1.wav");
+    assert!(
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=d=1"])
+            .arg(&wav)
+            .status()?
+            .success()
+    );
+    let tracks = [1, 2, 3].map(|i| Track {
+        path: dir
+            .path()
+            .join(format!("{i}.wav"))
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    });
+    for track in &tracks[1..] {
+        std::fs::copy(&wav, &track.path)?;
+    }
+    db.import(Some(list), &tracks)?;
+    let songs = db.tracks(Some(list), Grouping::None)?;
+    let other = db.create("另一歌单")?;
+    let next = &songs[1];
+    db.append(other, vec![next.id])?;
+    let mut engine = Engine::new(db, "handoff".into())?;
+    let mut audio = Output::default();
+    for (scope, remove, keep_next) in [
+        (Some(other), next.id, true),
+        (None, songs[2].id, true),
+        (None, next.id, false),
+    ] {
+        engine.apply(Command::PlayIn(list, songs[0].id), &mut audio)?;
+        engine.prepare_next(&mut audio);
+        engine.apply(Command::Normalize(Normalization::Off), &mut audio)?;
+        let lock = rusqlite::Connection::open(dir.path().join("library.sqlite3"))?;
+        lock.execute_batch("BEGIN IMMEDIATE")?;
+        let ended = audio.ended().clone();
+        let release = std::thread::spawn(move || {
+            ended.recv_timeout(Duration::from_secs(3)).unwrap();
+            lock.execute_batch("ROLLBACK").unwrap();
+        });
+        engine.apply(Command::Remove(scope, vec![remove]), &mut audio)?;
+        release.join().unwrap();
+        let promoted = audio.promote(next.id, Path::new(&next.path));
+        assert_eq!(promoted.is_some(), keep_next, "{scope:?} {remove}");
+    }
+    Ok(())
+}

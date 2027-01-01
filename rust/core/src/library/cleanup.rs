@@ -87,6 +87,10 @@ impl Library {
 }
 
 impl CleanupPlan {
+    pub fn contains(&self, id: TrackId) -> bool {
+        self.missing.iter().any(|track| track.id == id)
+    }
+
     pub fn preview(&self, id: u64) -> Option<CleanupPreview> {
         if self.missing.is_empty() {
             return None;

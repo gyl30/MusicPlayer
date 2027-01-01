@@ -54,7 +54,7 @@ impl Engine {
             .as_ref()
             .map_or(1., |t| self.track_gain(t));
         audio.set_gain(scale, self.state.volume);
-        self.preload = Preload::Refresh;
+        self.preload.refresh = true;
     }
 
     pub(super) fn analysis_event(&mut self, event: Event, audio: &mut Output) -> Result<()> {
@@ -67,8 +67,8 @@ impl Engine {
                     self.analysis.cache.remove(&id);
                     self.analysis_failed += 1;
                 }
-                if matches!(self.preload, Preload::Planned(next) if next == id) {
-                    self.preload = Preload::Refresh;
+                if self.preload.planned == Some(id) {
+                    self.preload.refresh = true;
                 }
                 if let Some(t) = &self.state.current
                     && (id == t.id || self.state.normalization == Normalization::Album)
@@ -199,6 +199,7 @@ impl Engine {
                     .any(|g| g.contains(&keep) && g.contains(&remove)),
             "候选组已变化，请重新分析"
         );
+        self.preload.revoke_if(audio, |id| id == remove);
         self.db
             .merge_recordings(keep, remove, &self.analysis.cache)?;
         if self.state.current.as_ref().is_some_and(|t| t.id == remove) {
