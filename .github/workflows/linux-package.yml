@@ -2,6 +2,11 @@ name: Linux DEB
 
 on:
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: 只构建并运行测试，跳过打包和上传
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +35,7 @@ jobs:
           cmake --build build --parallel 2
           ctest --test-dir build --output-on-failure -j2
       - name: 生成并检查 DEB
+        if: ${{ !inputs.test_only }}
         run: |
           cpack --config build/CPackConfig.cmake -G DEB -B dist --verbose
           package=$(find dist -maxdepth 1 -name '*.deb' -print -quit)
@@ -48,6 +54,7 @@ jobs:
           python3 tests/check_installed_startup.py /usr/bin/MusicPlayer
           sudo apt-get remove -y musicplayer
       - name: 上传 Linux 安装包
+        if: ${{ !inputs.test_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: musicplayer-linux-deb

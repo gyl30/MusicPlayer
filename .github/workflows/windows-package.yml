@@ -2,6 +2,11 @@ name: Windows NSIS
 
 on:
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: 只构建并运行测试，跳过打包和上传
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,6 +74,7 @@ jobs:
           path: .vcpkg-archives
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: 安装 NSIS
+        if: ${{ !inputs.test_only }}
         shell: pwsh
         run: |
           $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
@@ -81,6 +87,7 @@ jobs:
             $nsisDir | Add-Content $env:GITHUB_PATH
           }
       - name: 配置 MSVC 运行库环境
+        if: ${{ !inputs.test_only }}
         shell: pwsh
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -132,6 +139,7 @@ jobs:
           ctest --test-dir build -C Release --output-on-failure -j2
           if ($LASTEXITCODE -ne 0) { throw "CTest failed: $LASTEXITCODE" }
       - name: 验证 Windows 部署目录及启动
+        if: ${{ !inputs.test_only }}
         shell: pwsh
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'MusicPlayer-stage'
@@ -161,6 +169,7 @@ jobs:
             $env:PATH = $originalPath
           }
       - name: 生成并检查 NSIS 安装程序
+        if: ${{ !inputs.test_only }}
         shell: pwsh
         run: |
           cpack --config build/CPackConfig.cmake -C Release -G NSIS -B dist --verbose
@@ -187,6 +196,7 @@ jobs:
             if ($contents -notmatch $pattern) { throw "NSIS installer is missing required runtime file: $pattern" }
           }
       - name: 上传 Windows 安装包
+        if: ${{ !inputs.test_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: musicplayer-windows-x64-nsis

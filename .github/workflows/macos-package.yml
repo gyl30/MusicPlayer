@@ -2,6 +2,11 @@ name: macOS DMG
 
 on:
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: 只构建并运行测试，跳过打包和上传
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,6 +98,7 @@ jobs:
           cmake --build build --parallel 3
           ctest --test-dir build --output-on-failure -j2
       - name: 生成并检查 DMG
+        if: ${{ !inputs.test_only }}
         run: |
           cpack --config build/CPackConfig.cmake -G DragNDrop -B dist --verbose
           package=$(find dist -maxdepth 1 -name '*.dmg' -print -quit)
@@ -101,6 +107,7 @@ jobs:
           mv "$package" "dist/MusicPlayer-${{ matrix.arch }}.dmg"
           ls -lh "dist/MusicPlayer-${{ matrix.arch }}.dmg"
       - name: 从 DMG 启动并检查依赖
+        if: ${{ !inputs.test_only }}
         run: |
           mount="$RUNNER_TEMP/dmg"
           hdiutil attach "dist/MusicPlayer-${{ matrix.arch }}.dmg" -nobrowse -readonly -mountpoint "$mount"
@@ -124,6 +131,7 @@ jobs:
           wait "$pid" || true
           hdiutil detach "$mount" -force
       - name: 上传 macOS 安装包
+        if: ${{ !inputs.test_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: musicplayer-macos-${{ matrix.arch }}-dmg
