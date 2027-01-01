@@ -98,6 +98,11 @@ jobs:
           Write-Host ("Test process exit: {0} (NTSTATUS 0x{1:X8})" -f $process.ExitCode, $status)
           if ($process.ExitCode -ne 0) { throw 'Test startup or smoke case failed; see QtTest log and exit status above' }
           Remove-Item Env:QT_DEBUG_PLUGINS
+          ctest --test-dir build -C Release --output-on-failure -R '^renamed_restore_removed$' --repeat until-fail:5
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build/renamed_restore_removed.qtlog.txt
+            throw "Repeated rename test failed"
+          }
           ctest --test-dir build -C Release --output-on-failure -j2
           if ($LASTEXITCODE -ne 0) {
             Get-ChildItem build -Filter '*.qtlog.txt' | Select-String -Pattern 'FAIL!|QFATAL' -Context 0,4

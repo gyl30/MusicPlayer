@@ -260,7 +260,7 @@ if(BUILD_TESTING)
         add_test(NAME ${case} COMMAND playback_tests ${case} ${test_log})
         set_tests_properties(${case} PROPERTIES TIMEOUT 15 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy")
     endforeach()
-    set_tests_properties(remove_song folder_offline PROPERTIES TIMEOUT 35)
+    set_tests_properties(remove_song folder_offline latin_tags legacy_tags_rescanned PROPERTIES TIMEOUT 35)
     # 离屏平台的屏幕宽 800，放大后只剩 533，用来模拟窄屏幕。
     set_tests_properties(lyrics_small_screen PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy;QT_SCALE_FACTOR=1.5")
 endif()

@@ -1069,9 +1069,16 @@ private slots:
         save_playback_settings(before);
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
+        QSignalSpy refreshed(manager, &playlist_manager::refresh_finished);
+        manager->refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 1);
+        compare_playback_settings(before);
         QVERIFY(QTest::qWaitFor([&] { return QFile::rename(before, after); }, 3000));
         manager->refresh_folders();
-        QTRY_COMPARE(manager->get_playlist_by_id(list).songs.first().file_path, after);
+        QTRY_COMPARE(refreshed.size(), 2);
+        const auto songs = manager->get_playlist_by_id(list).songs;
+        QCOMPARE(songs.size(), 1);
+        QCOMPARE(songs.first().file_path, after);
         compare_playback_settings(after);
         QVERIFY(manager->remove_songs_from_playlist(list, {0}));
         QTRY_VERIFY(!app_settings().contains("playback/filePath"));
