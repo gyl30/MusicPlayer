@@ -1,6 +1,6 @@
 //! 供列表控件直接使用的可见行。选择以歌单和歌曲标识为准，折叠后不操作隐藏歌曲。
-use player_core::{Command, Grouping, PlaylistId, Snapshot, Track, TrackId, clock};
-use std::{collections::HashSet, sync::Arc};
+use player_core::{Command, Grouping, PlaylistId, Snapshot, Track, TrackId, TrackList, clock};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Row {
@@ -11,12 +11,23 @@ pub struct Row {
     pub expandable: bool,
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 enum RowContent {
     #[default]
     Empty,
-    Song(Arc<Track>),
-    Header(Arc<Header>),
+    Song(Rc<TrackList>, usize),
+    Header(Rc<Header>),
+}
+
+impl PartialEq for RowContent {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Song(a, i), Self::Song(b, j)) => a[*i] == b[*j],
+            (Self::Header(a), Self::Header(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 #[derive(PartialEq)]
@@ -26,18 +37,22 @@ struct Header {
 }
 
 impl Row {
-    fn song(index: usize, t: &Arc<Track>, list: Option<PlaylistId>) -> Self {
-        Self {
+    fn songs(
+        tracks: &Rc<TrackList>,
+        range: Range<usize>,
+        list: Option<PlaylistId>,
+    ) -> impl Iterator<Item = Self> {
+        range.enumerate().map(move |(i, index)| Self {
             list,
-            content: RowContent::Song(t.clone()),
-            striped: index % 2 == 1,
+            content: RowContent::Song(tracks.clone(), index),
+            striped: i % 2 == 1,
             ..Default::default()
-        }
+        })
     }
 
     fn track(&self) -> Option<&Track> {
         match &self.content {
-            RowContent::Song(track) => Some(track),
+            RowContent::Song(tracks, index) => Some(&tracks[*index]),
             _ => None,
         }
     }
@@ -62,7 +77,7 @@ impl Row {
 
     pub fn title(&self) -> &str {
         match &self.content {
-            RowContent::Song(track) => &track.title,
+            RowContent::Song(tracks, index) => &tracks[*index].title,
             RowContent::Header(header) => &header.title,
             RowContent::Empty => "",
         }
@@ -160,7 +175,7 @@ struct Cursor {
 
 #[derive(Default)]
 pub struct Library {
-    pub rows: Arc<Vec<Row>>,
+    pub rows: Rc<Vec<Row>>,
     expanded: HashSet<PlaylistId>,
     playing: Option<(PlaylistId, TrackId)>,
     collapsed: HashSet<String>,
@@ -278,7 +293,7 @@ impl Library {
                 };
                 rows.push(Row {
                     list: Some(branch.id),
-                    content: RowContent::Header(Arc::new(Header {
+                    content: RowContent::Header(Rc::new(Header {
                         title: format!("{} [{}]", branch.name, branch.total),
                         group: None,
                     })),
@@ -287,26 +302,18 @@ impl Library {
                     ..Default::default()
                 });
                 if expanded {
-                    rows.extend(
-                        branch
-                            .tracks
-                            .iter()
-                            .enumerate()
-                            .map(|(i, t)| Row::song(i, t, Some(branch.id))),
-                    );
+                    let tracks = Rc::new(branch.tracks.clone());
+                    rows.extend(Row::songs(&tracks, 0..tracks.len(), Some(branch.id)));
                 }
             }
         } else if state.grouping == Grouping::None {
-            rows.extend(
-                state
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| Row::song(i, t, None)),
-            );
+            let tracks = Rc::new(state.tracks.clone());
+            rows.extend(Row::songs(&tracks, 0..tracks.len(), None));
         } else {
             // 核心已按 Qt 的数字排序和语言规则排列分组，保留播放队列的顺序。
             let grouping = state.grouping;
+            let library = Rc::new(state.tracks.clone());
+            let mut start = 0;
             for tracks in state
                 .tracks
                 .chunk_by(|a, b| grouping.group_name(a) == grouping.group_name(b))
@@ -315,7 +322,7 @@ impl Library {
                 let expanded = !self.collapsed.contains(name);
                 let total = tracks[0].group_total.map_or(tracks.len(), usize::from);
                 rows.push(Row {
-                    content: RowContent::Header(Arc::new(Header {
+                    content: RowContent::Header(Rc::new(Header {
                         title: format!("{name} [{total}]"),
                         group: Some((tracks[0].id, name.into())),
                     })),
@@ -323,17 +330,14 @@ impl Library {
                     expandable: true,
                     ..Default::default()
                 });
+                let end = start + tracks.len();
                 if expanded {
-                    rows.extend(
-                        tracks
-                            .iter()
-                            .enumerate()
-                            .map(|(i, t)| Row::song(i, t, None)),
-                    );
+                    rows.extend(Row::songs(&library, start..end, None));
                 }
+                start = end;
             }
         }
-        self.rows = Arc::new(rows);
+        self.rows = Rc::new(rows);
         if !self.searching && !self.selected.is_empty() {
             let tracks = match self.source {
                 Some(source) => state
@@ -976,6 +980,11 @@ mod tests {
         }
     }
 
+    fn song_row(track: Arc<Track>, list: Option<PlaylistId>) -> Row {
+        let tracks = Rc::new(TrackList::from([track]));
+        Row::songs(&tracks, 0..1, list).next().unwrap()
+    }
+
     #[test]
     fn duration_distinguishes_headers_unavailable_and_unknown_tracks() {
         assert_eq!(Row::default().duration(), "");
@@ -994,7 +1003,7 @@ mod tests {
                 duration_ms,
                 ..Default::default()
             });
-            assert_eq!(Row::song(0, &track, None).duration(), expected);
+            assert_eq!(song_row(track, None).duration(), expected);
         }
     }
 
@@ -1006,7 +1015,7 @@ mod tests {
             path: "/音乐/a.wav".into(),
             ..Default::default()
         });
-        let tip = |list, song: &Arc<Track>| Row::song(0, song, list).tooltip().unwrap();
+        let tip = |list, song: &Arc<Track>| song_row(song.clone(), list).tooltip().unwrap();
         let base = "/音乐/a.wav\n标题：甲\n歌手：乙";
         assert_eq!(tip(Some(1), &song), base);
         assert_eq!(tip(None, &song), format!("{base}\n未加入歌单"));
@@ -1556,6 +1565,27 @@ mod tests {
         assert!(
             matches!(lib.reorder(1,4,false),Some(Command::MoveTo {from: 1, to: 2,ids,before: None}) if ids==[1])
         );
+    }
+
+    #[test]
+    fn collapsing_a_group_keeps_the_next_groups_tracks_and_stripes() {
+        let mut state = snapshot();
+        state.playlist = None;
+        state.grouping = Grouping::Artist;
+        state.tracks = state.tree[0].tracks.clone();
+        let tracks = Arc::make_mut(&mut state.tracks);
+        Arc::make_mut(&mut tracks[0]).artist = "甲".into();
+        let mut library = Library::default();
+        library.sync(None, &state);
+        library.toggle(0, &state);
+        let rows = &library.rows;
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].id(), Some(2));
+        assert!(!rows[2].striped);
+        assert_eq!(rows[3].id(), Some(3));
+        assert!(rows[3].striped);
+        library.select(2, false, false);
+        assert_eq!(library.selection(), [2]);
     }
 
     #[test]

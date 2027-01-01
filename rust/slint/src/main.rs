@@ -19,7 +19,7 @@ struct RowState {
 
 #[derive(Default)]
 struct Songs {
-    rows: RefCell<Arc<Vec<Row>>>,
+    rows: RefCell<Rc<Vec<Row>>>,
     states: VecModel<RowState>,
 }
 
