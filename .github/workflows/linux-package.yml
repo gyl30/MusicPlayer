@@ -43,6 +43,7 @@ jobs:
           dpkg-deb --info "$package"
           dpkg-deb --contents "$package"
       - name: 安装、启动检查及卸载
+        if: ${{ !inputs.test_only }}
         run: |
           package=$(find dist -maxdepth 1 -name '*.deb' -print -quit)
           sudo apt-get install -y "./$package"
