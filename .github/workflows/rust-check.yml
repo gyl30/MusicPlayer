@@ -7,6 +7,8 @@ on:
       - 'rust/**'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
+      - 'vcpkg*.json'
+      - '.github/actions/windows-dependencies/**'
       - '.github/workflows/rust-check.yml'
 
 permissions:
@@ -33,14 +35,13 @@ jobs:
       - name: 安装 macOS 开发库
         if: runner.os == 'macOS'
         run: brew install ffmpeg pkg-config
-      - name: 安装 Windows 开发库
+      - uses: ./.github/actions/windows-dependencies
+        if: runner.os == 'Windows'
+      - name: 定位 Windows FFmpeg 和 Clang
         if: runner.os == 'Windows'
         shell: pwsh
-        working-directory: ${{ runner.temp }}
         run: |
-          vcpkg install 'ffmpeg[core,avcodec,avformat,swresample]:x64-windows'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "FFMPEG_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" >> $env:GITHUB_ENV
+          "FFMPEG_DIR=$PWD\vcpkg_installed\x64-windows" >> $env:GITHUB_ENV
           "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
       - name: 检查播放器、托盘和测试代码
         run: cargo check --locked --workspace --all-targets
