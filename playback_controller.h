@@ -100,6 +100,7 @@ class playback_controller : public QObject
     qint64 current_session_id_ = 0;
     bool background_ = false;
     bool is_paused_ = false;
+    bool in_handoff_window_ = false;
     std::optional<qint64> seek_target_ms_;
     qint64 dispatched_seek_ms_ = 0;
     qint64 playback_start_position_ms_ = 0;

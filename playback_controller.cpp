@@ -90,6 +90,7 @@ audio_decoder* playback_controller::create_decoder()
                 if (!next_ || next_->session != session) return;
                 next_->first = first;
                 next_->sidecars = sidecars;
+                if (in_handoff_window_) emit approaching_end();
             }, Qt::QueuedConnection);
     connect(thread, &QThread::finished, decoder, &QObject::deleteLater);
     thread->start();
@@ -256,6 +257,7 @@ void playback_controller::reset_session()
     is_playing_ = false;
     is_media_loaded_ = false;
     is_paused_ = false;
+    in_handoff_window_ = false;
     total_duration_ms_ = 0;
     last_position_ms_ = 0;
     seek_target_ms_.reset();
@@ -288,6 +290,7 @@ void playback_controller::pause_resume()
 
     if (is_paused_)
     {
+        in_handoff_window_ = false;
         LOG_INFO("暂停 session {}", current_session_id_);
         QMetaObject::invokeMethod(player_, "pause_feeding", Qt::QueuedConnection, Q_ARG(qint64, current_session_id_));
     }
@@ -314,6 +317,7 @@ void playback_controller::seek(qint64 position_ms)
 
     if (std::exchange(seek_target_ms_, position_ms)) return;
 
+    in_handoff_window_ = false;
     cancel_preparation();
 
     if (player_ != nullptr)
@@ -391,7 +395,9 @@ void playback_controller::create_player()
     connect(player_, &audio_player::progress_update, this, &playback_controller::on_progress_update, Qt::QueuedConnection);
     connect(player_, &audio_player::approaching_end, this, [this](qint64 session)
     {
-        if (session == current_session_id_ && next_ && next_->first) emit approaching_end();
+        if (session != current_session_id_ || is_paused_ || seek_target_ms_ || !is_media_loaded_) return;
+        in_handoff_window_ = true;
+        if (next_ && next_->first) emit approaching_end();
     });
     connect(player_, &audio_player::playback_finished, this, &playback_controller::on_playback_completed, Qt::QueuedConnection);
     connect(player_, &audio_player::playback_ready, this, &playback_controller::on_player_ready, Qt::QueuedConnection);
@@ -513,6 +519,7 @@ void playback_controller::on_playback_completed(qint64 session_id)
     LOG_INFO("播放完成 session {} position_ms {} duration_ms {}", session_id, last_position_ms_, total_duration_ms_);
     is_playing_ = false;
     is_media_loaded_ = false;
+    in_handoff_window_ = false;
     emit playback_finished();
 }
 

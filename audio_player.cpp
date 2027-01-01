@@ -446,8 +446,7 @@ void audio_player::schedule_drain_check()
     const qint64 bytes_per_second = pcm_bytes_per_second(audio_spec_);
     if (bytes_per_second == 0) return;
     const auto remaining_ms = approx_buffered_bytes_.load(std::memory_order_relaxed) * 1000 / bytes_per_second;
-    const auto period_ms = audio_spec_.size * 1000LL / bytes_per_second;
-    if (!continuation_requested_ && remaining_ms <= kProgressUpdateIntervalMs + 3 * period_ms)
+    if (!continuation_requested_ && remaining_ms <= kHandoffWindowMs)
     {
         continuation_requested_ = true;
         emit approaching_end(session_id_);

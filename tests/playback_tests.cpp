@@ -77,6 +77,8 @@ class playback_tests : public QObject
     Q_OBJECT
 
 private:
+    enum class handoff_action { normal, delay, replace };
+
     class paint_recorder : public QObject
     {
     public:
@@ -6168,11 +6170,14 @@ private slots:
         QTest::addColumn<int>("frames");
         QTest::addColumn<int>("channels");
         QTest::addColumn<int>("next_rate");
-        QTest::newRow("short by one") << 24575 << 1 << 48000;
-        QTest::newRow("aligned") << 24576 << 1 << 48000;
-        QTest::newRow("one over") << 24577 << 1 << 48000;
-        QTest::newRow("resampled mono into stereo") << 24577 << 2 << 32000;
-        QTest::newRow("downsampled mono") << 24575 << 1 << 96000;
+        QTest::addColumn<handoff_action>("action");
+        QTest::newRow("short by one") << 24575 << 1 << 48000 << handoff_action::normal;
+        QTest::newRow("aligned") << 24576 << 1 << 48000 << handoff_action::normal;
+        QTest::newRow("one over") << 24577 << 1 << 48000 << handoff_action::normal;
+        QTest::newRow("resampled mono into stereo") << 24577 << 2 << 32000 << handoff_action::normal;
+        QTest::newRow("downsampled mono") << 24575 << 1 << 96000 << handoff_action::normal;
+        QTest::newRow("busy UI") << 24575 << 1 << 96000 << handoff_action::delay;
+        QTest::newRow("replace at end") << 24575 << 1 << 48000 << handoff_action::replace;
     }
 
     void prepared_song_handoff()
@@ -6180,6 +6185,7 @@ private slots:
         QFETCH(int, frames);
         QFETCH(int, channels);
         QFETCH(int, next_rate);
+        QFETCH(handoff_action, action);
         const auto restore_audio = use_disk_audio();
         const auto pcm = temp_.filePath("handoff.raw");
         qputenv("SDL_DISKAUDIOFILE", QFile::encodeName(pcm));
@@ -6206,8 +6212,18 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1500);
         lyrics.clear();
         metadata.clear();
-        connect(&controller, &playback_controller::approaching_end, this, [&] { controller.confirm_next(next, 0.5F); });
-        controller.prepare_next(next);
+        bool replace_next = action == handoff_action::replace;
+        connect(&controller, &playback_controller::approaching_end, this, [&]
+        {
+            if (std::exchange(replace_next, false))
+            {
+                controller.prepare_next(next);
+                return;
+            }
+            if (action == handoff_action::delay) QThread::msleep(100);
+            controller.confirm_next(next, 0.5F);
+        });
+        controller.prepare_next(replace_next ? first : next);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
         QCOMPARE(started.count(), 1);
         QVERIFY(lyrics.isEmpty());

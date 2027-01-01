@@ -7,6 +7,8 @@
 #include <QString>
 #include <QList>
 
+inline constexpr int kHandoffWindowMs = 350;
+
 struct pcm_format
 {
     int sample_rate = 0;
