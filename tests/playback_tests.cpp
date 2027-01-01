@@ -1069,12 +1069,29 @@ private slots:
         save_playback_settings(before);
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
-        QVERIFY(QFile::rename(before, after));
+        QVERIFY(QTest::qWaitFor([&] { return QFile::rename(before, after); }, 3000));
         manager->refresh_folders();
         QTRY_COMPARE(manager->get_playlist_by_id(list).songs.first().file_path, after);
         compare_playback_settings(after);
         QVERIFY(manager->remove_songs_from_playlist(list, {0}));
         QTRY_VERIFY(!app_settings().contains("playback/filePath"));
+    }
+
+    void nested_folder_watch()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        playlist_manager manager;
+        QCOMPARE(manager.initialize_and_load(), library_load_result::loaded);
+        manager.watch_folder(dir.path());
+        QSignalSpy refreshed(&manager, &playlist_manager::refresh_finished);
+        manager.refresh_folders();
+        QTRY_COMPARE(refreshed.size(), 1);
+        QVERIFY(QDir().mkpath(dir.filePath("Disc1")));
+        const auto file = dir.filePath("Disc1/歌曲.wav");
+        QVERIFY(QFile::copy(tone_, file));
+        QTRY_COMPARE_WITH_TIMEOUT(manager.get_library_songs().size(), 1, 4000);
+        QCOMPARE(manager.get_library_songs().first().song.file_path, QFileInfo(file).canonicalFilePath());
     }
 
     void folder_offline()
@@ -1090,13 +1107,12 @@ private slots:
         QSignalSpy refreshed(&manager, &playlist_manager::refresh_finished);
         manager.refresh_folders();
         QTRY_COMPARE(refreshed.size(), 1);
-        QVERIFY(QDir().mkpath(root + "/Disc1"));
-        QVERIFY(QFile::copy(tone_, root + "/Disc1/歌曲.wav"));
+        QVERIFY(QFile::copy(tone_, root + "/歌曲.wav"));
         QTRY_COMPARE_WITH_TIMEOUT(manager.get_library_songs().size(), 1, 4000);
         music_library_view view(&manager);
         view.show();
         auto* model = static_cast<music_library_model*>(view.model());
-        const auto path = QFileInfo(root + "/Disc1/歌曲.wav").canonicalFilePath();
+        const auto path = QFileInfo(root + "/歌曲.wav").canonicalFilePath();
         QVERIFY(!path.isEmpty());
         QCOMPARE(manager.get_library_songs().first().song.file_path, path);
         QTRY_VERIFY_WITH_TIMEOUT(model->find_song(path).isValid(), 3000);
@@ -1104,7 +1120,7 @@ private slots:
         QTRY_VERIFY(model->find_song(path).siblingAtColumn(1).data().toString() != "失效");
         view.setCurrentIndex(model->find_song(path));
         const QPersistentModelIndex song(view.currentIndex());
-        QVERIFY(QDir().rename(root, offline));
+        QVERIFY(QTest::qWaitFor([&] { return QDir().rename(root, offline); }, 3000));
         manager.refresh_folders();
         QTRY_COMPARE(refreshed.size(), 2);
         QVERIFY(refreshed.last().first().toString().contains("1 首暂不可用"));
@@ -4015,7 +4031,8 @@ private slots:
         QCOMPARE(artist->palette().color(QPalette::WindowText), normal_color);
 
         // 文件丢失时显示的是这首歌的文件名，停止后清除提示。
-        QVERIFY(QFile::rename(path, path + ".away"));
+        controller->stop();
+        QVERIFY(QTest::qWaitFor([&] { return QFile::rename(path, path + ".away"); }, 3000));
         play_song();
         QCOMPARE(title->text(), QString("error-tags"));
         QCOMPARE(artist->text(), QString("音乐文件不存在或无法访问"));
@@ -6327,7 +6344,6 @@ private slots:
         controller.prepare_next({});
         controller.prepare_next(next);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 2000);
-        QVERIFY(QFile::remove(next));
         encode({"-f", "lavfi", "-i", "sine=sample_rate=44100:duration=0.3", next});
         controller.play_file(next);
         QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 2000);
@@ -8442,7 +8458,8 @@ private slots:
 
         // 播放失败后自动跳到下一首，同样不改变选择。
         player->set_playback_mode(playback_mode::ListLoop);
-        QVERIFY(QFile::remove(paths[0]));
+        controller->stop();
+        QVERIFY(QTest::qWaitFor([&] { return QFile::remove(paths[0]); }, 3000));
         auto* list = tree->topLevelItem(0);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked", Q_ARG(playlist_row*, list->child(0)), Q_ARG(int, 0)));
         tree->clearSelection();

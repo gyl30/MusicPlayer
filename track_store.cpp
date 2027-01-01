@@ -7,11 +7,10 @@
 
 #include <QDir>
 #include <QSqlError>
-#include <QTemporaryFile>
+#include <QSaveFile>
 #include <QUuid>
 #include <QtConcurrentRun>
 #include <algorithm>
-#include <filesystem>
 #include <limits>
 
 extern "C"
@@ -53,8 +52,8 @@ quint64 track_search::block::checksum() const
 
 void track_search::block::save(const QString& file) const
 {
-    QTemporaryFile out(file + ".XXXXXX");
-    if (!out.open()) return;
+    QSaveFile out(file);
+    if (!out.open(QIODevice::WriteOnly)) return;
     const quint64 header[] = {quint64(first), quint64(offsets.size()), checksum()};
     const auto write = [&out](const auto& values)
     {
@@ -62,12 +61,8 @@ void track_search::block::save(const QString& file) const
         return out.write(reinterpret_cast<const char*>(values.constData()), bytes) == bytes;
     };
     if (!write(token) || out.write(reinterpret_cast<const char*>(header), sizeof(header)) != sizeof(header) ||
-        !write(offsets) || !write(text) || !out.flush()) return;
-    const auto path = out.fileName();
-    out.close();
-    std::error_code error;
-    std::filesystem::rename(QFile(path).filesystemFileName(), QFile(file).filesystemFileName(), error);
-    if (!error) out.setAutoRemove(false);
+        !write(offsets) || !write(text)) return;
+    out.commit();
 }
 
 bool track_search::block::restore(const QString& file, qint64 budget)

@@ -471,6 +471,9 @@ bool audio_decoder::open_audio_context(const QString& file_path)
         return fail("avcodec_open2", ffmpeg_error_string(ret));
     }
 
+    if (codec_ctx_->sample_rate > 0 && codec_ctx_->sample_rate < kMinOutputSampleRate / kMaxUpsampleRatio)
+        return fail("sample_rate", std::to_string(codec_ctx_->sample_rate));
+
     const int channels = codec_ctx_->ch_layout.nb_channels;
     const bool compatible = target_format_.sample_rate >= 44100 && target_format_.sample_rate <= 96000 &&
                             codec_ctx_->sample_rate >= kMinOutputSampleRate &&
