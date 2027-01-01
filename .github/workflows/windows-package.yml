@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed: $LASTEXITCODE" }
           cmake --build build --config Release --parallel 2
           if ($LASTEXITCODE -ne 0) { throw "Build failed: $LASTEXITCODE" }
+          python tests/verify_hardening.py build/Release/MusicPlayer.exe
+          if ($LASTEXITCODE -ne 0) { throw "Binary hardening check failed" }
           # 在启动整个测试集前单独诊断 DLL 和 Qt 插件加载错误。
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:SDL_AUDIODRIVER = 'dummy'

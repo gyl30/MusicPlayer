@@ -33,6 +33,7 @@ jobs:
       - name: 构建并运行全部回归
         run: |
           cmake --build build --parallel 2
+          python3 tests/verify_hardening.py build/MusicPlayer
           ctest --test-dir build --output-on-failure -j2
       - name: 生成并检查 DEB
         if: ${{ !inputs.test_only }}

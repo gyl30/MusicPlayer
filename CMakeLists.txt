@@ -7,102 +7,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_VERBOSE_MAKEFILE ON)
 
+add_library(musicplayer_options INTERFACE)
+include(cmake/CompilerWarnings.cmake)
+include(cmake/Hardening.cmake)
+include(cmake/Sanitizers.cmake)
 if(WIN32)
-    add_compile_definitions(SPDLOG_WCHAR_FILENAMES)
-endif()
-
-option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
-option(ENABLE_TSAN "Enable ThreadSanitizer" OFF)
-option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
-
-if(ENABLE_ASAN AND ENABLE_TSAN)
-    message(FATAL_ERROR "AddressSanitizer (ASan) and ThreadSanitizer (TSan) cannot be enabled at the same time.")
-endif()
-
-set(SANITIZER_COMPILE_FLAGS "")
-set(SANITIZER_LINK_FLAGS "")
-set(HARDENING_FLAGS_COMMON "")
-set(HARDENING_FLAGS_PRODUCTION "")
-set(HARDENING_LINKER_FLAGS "")
-
-if(MSVC)
-    list(APPEND HARDENING_FLAGS_COMMON /W4 /GS /sdl /guard:cf)
-    list(APPEND HARDENING_LINKER_FLAGS /DYNAMICBASE /NXCOMPAT /guard:cf)
-    if(ENABLE_TSAN OR ENABLE_UBSAN)
-        message(FATAL_ERROR "MSVC 配置不支持 ENABLE_TSAN/ENABLE_UBSAN；请使用 GCC 或 Clang。")
-    endif()
-    if(ENABLE_ASAN)
-        # MSVC 的 /RTC1 与 ASan 不兼容。
-        string(REPLACE "/RTC1" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
-        list(APPEND SANITIZER_COMPILE_FLAGS /fsanitize=address /Zi)
-        list(APPEND SANITIZER_LINK_FLAGS /INCREMENTAL:NO)
-    endif()
-elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-    include(CheckCXXCompilerFlag)
-    list(APPEND HARDENING_FLAGS_COMMON
-        -Wall -Wformat -Wformat=2 -Wconversion -Wimplicit-fallthrough -Werror=format-security
-    )
-    list(APPEND HARDENING_FLAGS_PRODUCTION
-        -fno-delete-null-pointer-checks -fno-strict-overflow -fno-strict-aliasing
-    )
-    foreach(flag IN ITEMS -fstack-clash-protection -fstack-protector-strong)
-        string(MAKE_C_IDENTIFIER "${flag}" flag_id)
-        check_cxx_compiler_flag("${flag}" "MUSICPLAYER_HAS_${flag_id}")
-        if(MUSICPLAYER_HAS_${flag_id})
-            list(APPEND HARDENING_FLAGS_COMMON "${flag}")
-        endif()
-    endforeach()
-    check_cxx_compiler_flag(-ftrivial-auto-var-init=zero MUSICPLAYER_HAS_AUTO_VAR_INIT)
-    if(MUSICPLAYER_HAS_AUTO_VAR_INIT)
-        list(APPEND HARDENING_FLAGS_PRODUCTION -ftrivial-auto-var-init=zero)
-    endif()
-
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-        check_cxx_compiler_flag(-fcf-protection=full MUSICPLAYER_HAS_CF_PROTECTION)
-        if(MUSICPLAYER_HAS_CF_PROTECTION)
-            list(APPEND HARDENING_FLAGS_COMMON -fcf-protection=full)
-        endif()
-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-        check_cxx_compiler_flag(-mbranch-protection=standard MUSICPLAYER_HAS_BRANCH_PROTECTION)
-        if(MUSICPLAYER_HAS_BRANCH_PROTECTION)
-            list(APPEND HARDENING_FLAGS_COMMON -mbranch-protection=standard)
-        endif()
-    endif()
-
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND HARDENING_FLAGS_COMMON -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -D_GLIBCXX_ASSERTIONS)
-        list(APPEND HARDENING_LINKER_FLAGS
-            -pie -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now
-            -Wl,--as-needed -Wl,-z,nodlopen -Wl,--no-copy-dt-needed-entries
-        )
-    endif()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        list(APPEND HARDENING_FLAGS_COMMON -Wtrampolines)
-        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0)
-            list(APPEND HARDENING_FLAGS_COMMON -Wbidi-chars=any)
-        endif()
-        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13.0)
-            list(APPEND HARDENING_FLAGS_COMMON -fstrict-flex-arrays=3)
-        endif()
-        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15.0)
-            list(APPEND HARDENING_FLAGS_COMMON -fzero-init-padding-bits=all)
-        endif()
-    endif()
-
-    if(ENABLE_ASAN)
-        list(APPEND SANITIZER_COMPILE_FLAGS -fsanitize=address -fno-omit-frame-pointer -g)
-        list(APPEND SANITIZER_LINK_FLAGS -fsanitize=address)
-    endif()
-    if(ENABLE_TSAN)
-        list(APPEND SANITIZER_COMPILE_FLAGS -fsanitize=thread -g)
-        list(APPEND SANITIZER_LINK_FLAGS -fsanitize=thread)
-    endif()
-    if(ENABLE_UBSAN)
-        list(APPEND SANITIZER_COMPILE_FLAGS -fsanitize=undefined -fno-omit-frame-pointer -g)
-        list(APPEND SANITIZER_LINK_FLAGS -fsanitize=undefined)
-    endif()
-elseif(ENABLE_ASAN OR ENABLE_TSAN OR ENABLE_UBSAN)
-    message(FATAL_ERROR "当前编译器未配置 sanitizer 参数。")
+    target_compile_definitions(musicplayer_options INTERFACE SPDLOG_WCHAR_FILENAMES)
 endif()
 
 set(CMAKE_AUTOMOC ON)
@@ -198,14 +108,9 @@ set(MUSICPLAYER_SOURCES
 # Compile Qt/FFmpeg/SDL2 application sources once for the player and QtTest.
 # Keep main.cpp and tests/playback_tests.cpp as separate translation units.
 add_library(musicplayer_core OBJECT ${MUSICPLAYER_SOURCES})
-target_compile_options(musicplayer_core PUBLIC
-    ${HARDENING_FLAGS_COMMON}
-    $<$<CONFIG:Release,RelWithDebInfo>:${HARDENING_FLAGS_PRODUCTION}>
-    ${SANITIZER_COMPILE_FLAGS}
-)
 target_include_directories(musicplayer_core SYSTEM PUBLIC "${spdlog_SOURCE_DIR}/include" ${SDL2_INCLUDE_DIRS})
-target_link_options(musicplayer_core INTERFACE ${SANITIZER_LINK_FLAGS})
 target_link_libraries(musicplayer_core PUBLIC
+    musicplayer_options
     Qt6::Widgets Qt6::Svg Qt6::Sql Qt6::Core5Compat Qt6::Concurrent
     SDL2::SDL2 Boost::boost FFmpeg
 )
@@ -216,8 +121,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     target_link_libraries(MusicPlayer PRIVATE Qt6::DBus)
 endif()
-
-target_link_options(MusicPlayer PRIVATE ${HARDENING_LINKER_FLAGS})
 
 if(WIN32)
     set_target_properties(MusicPlayer PROPERTIES WIN32_EXECUTABLE TRUE)

@@ -1,0 +1,12 @@
+if(MSVC)
+    target_compile_options(musicplayer_options INTERFACE /W4 /sdl)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    target_compile_options(musicplayer_options INTERFACE
+        -Wall -Wformat=2 -Wconversion -Wimplicit-fallthrough -Werror=format-security)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(musicplayer_options INTERFACE -Wtrampolines)
+        if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12)
+            target_compile_options(musicplayer_options INTERFACE -Wbidi-chars=any)
+        endif()
+    endif()
+endif()
