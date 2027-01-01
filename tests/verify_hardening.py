@@ -65,6 +65,8 @@ def verify(binary):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     if len(sys.argv) != 2:
         raise SystemExit("用法 python tests/verify_hardening.py <播放器路径>")
     verify(Path(sys.argv[1]))
