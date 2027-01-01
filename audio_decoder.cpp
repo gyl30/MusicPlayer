@@ -309,7 +309,6 @@ void audio_decoder::decoding_loop()
             else
             {
                 has_output = true;
-                if (first_packet_ && first_packet_->data.size() >= preload_bytes) publish_prepared_audio();
             }
             continue;
         }
@@ -379,6 +378,10 @@ void audio_decoder::decoding_loop()
             {
                 LOG_WARN("送入解码器失败 session {} error {}", session_id_, ffmpeg_error_string(send_ret));
                 decode_error = send_ret;
+            }
+            else if (first_packet_ && first_packet_->data.size() >= preload_bytes)
+            {
+                publish_prepared_audio();
             }
         }
     }

@@ -6418,6 +6418,22 @@ private slots:
         else QCOMPARE(covers.first().first().toByteArray(), QByteArray("[00:00.00]New"));
     }
 
+    void prepared_resampler_tail()
+    {
+        const auto path = temp_.filePath("short.wav");
+        encode({"-f", "lavfi", "-i", "aevalsrc=-0.25:s=96000:d=0.351", path});
+        std::atomic<size_t> samples{0};
+        audio_decoder decoder;
+        connect(&decoder, &audio_decoder::first_packet_ready, &decoder,
+                [&](qint64, const std::shared_ptr<audio_packet>& packet)
+                {
+                    samples = packet->data.size() / sizeof(qint16);
+                }, Qt::DirectConnection);
+        decoder.prepare_decoding(1, path, {48000, 1});
+        QTRY_VERIFY_WITH_TIMEOUT(samples.load() > 0, 1500);
+        QCOMPARE(samples.load(), size_t{16848});
+    }
+
     void prepared_audio_output()
     {
         const auto restore_audio = use_disk_audio();
