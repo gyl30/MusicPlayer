@@ -23,12 +23,19 @@ def macho(report):
 
 
 def pe(report):
-    flags = {line.strip().lower() for line in report.splitlines()}
+    def field(label):
+        match = re.search(rf"^\s*([0-9a-f]+)\s+{label}\s*$", report, re.IGNORECASE | re.MULTILINE)
+        return int(match[1], 16) if match else 0
+
+    dll = field("DLL characteristics")
+    guard = field("Guard Flags")
     return {
-        "ASLR": "dynamic base" in flags,
-        "High entropy VA": "high entropy virtual addresses" in flags,
-        "DEP": "nx compatible" in flags,
-        "CFG": "guard" in flags and "cf instrumented" in flags and "fid table present" in flags,
+        "ASLR": dll & 0x0040,
+        "High entropy VA": dll & 0x0020,
+        "DEP": dll & 0x0100,
+        "CFG": dll & 0x4000,
+        "CF Instrumented": guard & 0x0100,
+        "FID table": guard & 0x0400 and field("Guard CF function count") > 0,
     }
 
 
@@ -50,6 +57,9 @@ def verify(binary):
     checks = parse(report)
     missing = [name for name, present in checks.items() if not present]
     if missing:
+        for line in report.splitlines():
+            if re.search(r"characteristics|guard|instrumented|FID table|GNU_STACK|GNU_RELRO|FLAGS|MH_MAGIC", line, re.I):
+                print(line, file=sys.stderr)
         raise SystemExit(f"{binary} 未通过加固检查 {', '.join(missing)}")
     print(f"{binary} 通过加固检查 {', '.join(checks)}")
 

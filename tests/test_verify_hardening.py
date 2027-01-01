@@ -22,11 +22,17 @@ class HardeningTests(unittest.TestCase):
             self.assertFalse(all(macho(header + "\n" + other).values()))
 
     def test_pe_needs_cfg_table(self):
-        report = "Dynamic base\nHigh Entropy Virtual Addresses\nNX compatible\nGuard\nCF Instrumented\nFID table present"
+        report = """    C160 DLL characteristics
+                        Dynamic base
+                        Guard
+                    A Guard CF function count
+             00017500 Guard Flags
+                      CF Instrumented
+                      FID table present"""
         self.assertTrue(all(pe(report).values()))
-        for flag in report.splitlines():
-            with self.subTest(flag=flag):
-                self.assertFalse(all(pe(report.replace(flag, "")).values()))
+        for old, new in (("C160", "8160"), ("17500", "17100"), ("17500", "17400"), ("A Guard", "0 Guard")):
+            with self.subTest(value=new):
+                self.assertFalse(all(pe(report.replace(old, new)).values()))
 
     def test_unrecognized_output(self):
         for parse in (elf, macho, pe):
