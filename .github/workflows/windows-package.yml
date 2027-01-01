@@ -69,7 +69,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed: $LASTEXITCODE" }
           cmake --build build --config Release --parallel 2
           if ($LASTEXITCODE -ne 0) { throw "Build failed: $LASTEXITCODE" }
-          # 先检查测试进程能否启动，避免 DLL/Qt 插件加载错误被 41 条 CTest 失败淹没。
+          # 在启动整个测试集前单独诊断 DLL 和 Qt 插件加载错误。
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:SDL_AUDIODRIVER = 'dummy'
           $env:QT_DEBUG_PLUGINS = '1'
@@ -81,6 +81,10 @@ jobs:
           Write-Host "QT_ROOT_DIR=$env:QT_ROOT_DIR"
           Write-Host "Test executable: $testExe"
           if (-not (Test-Path $ffmpegExe)) { throw "Missing test FFmpeg: $ffmpegExe" }
+          $env:Path = "$(Split-Path -Parent $ffmpegExe);$env:Path"
+          if ((Get-Command ffmpeg.exe -CommandType Application).Source -ne $ffmpegExe) {
+            throw "FFmpeg on PATH does not match the test executable"
+          }
           & $ffmpegExe -version
           if ($LASTEXITCODE -ne 0) { throw "Test FFmpeg cannot start: $LASTEXITCODE" }
           # QtTest 在 Windows 下可能没有附加控制台；将断言输出明确写入文件。
