@@ -22,6 +22,8 @@ runs:
         "msvc=$toolset" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         Write-Host "vcpkg: $revision"
         Write-Host "MSVC toolset: $toolset"
+        $dumpbin = Join-Path $vsPath "VC/Tools/MSVC/$toolset/bin/Hostx64/x64/dumpbin.exe"
+        "DUMPBIN=$dumpbin" >> $env:GITHUB_ENV
     - name: 恢复 vcpkg 二进制缓存
       id: vcpkg-cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'rust/**'
+      - 'tests/*hardening.py'
       - 'Cargo.*'
       - 'rust-toolchain.toml'
       - 'vcpkg*.json'
@@ -43,5 +44,17 @@ jobs:
         run: |
           "FFMPEG_DIR=$PWD\vcpkg_installed\x64-windows" >> $env:GITHUB_ENV
           "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+      - name: 测试加固检查器
+        if: runner.os == 'Linux'
+        run: python3 tests/test_verify_hardening.py
       - name: 检查播放器、托盘和测试代码
         run: cargo check --locked --workspace --all-targets
+      - name: 构建并验收 Slint 发布程序
+        shell: bash
+        run: |
+          cargo --config rust/release.toml build --locked --release --bin musicplayer-slint
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python tests/verify_hardening.py target/release/musicplayer-slint.exe
+          else
+            python3 tests/verify_hardening.py target/release/musicplayer-slint
+          fi
