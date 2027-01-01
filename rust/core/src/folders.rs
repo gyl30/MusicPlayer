@@ -104,9 +104,31 @@ impl Pending {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MonitoredPaths {
+    text: String,
+    ends: Vec<(usize, TrackId)>,
+}
+
+impl MonitoredPaths {
+    pub fn push(&mut self, path: &str, id: TrackId) {
+        self.text.push_str(path);
+        self.ends.push((self.text.len(), id));
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Path, TrackId)> {
+        let mut start = 0;
+        self.ends.iter().map(move |&(end, id)| {
+            let path = Path::new(&self.text[start..end]);
+            start = end;
+            (path, id)
+        })
+    }
+}
+
 enum Scope {
     File(PathBuf, Option<TrackId>, HashSet<TrackId>),
-    Full(Vec<(PathBuf, TrackId)>),
+    Full(MonitoredPaths),
 }
 
 struct Request {
@@ -192,7 +214,7 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Option<Changes>
             return Ok(Some(diff));
         }
     };
-    let mut songs: HashMap<_, _> = paths.into_iter().collect();
+    let mut songs: HashMap<_, _> = paths.iter().collect();
     let mut pending: Vec<_> = songs
         .keys()
         .filter_map(|p| p.parent())
@@ -229,7 +251,7 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Option<Changes>
             }
             let mut ignored = HashSet::new();
             for (p, previous) in &old.files {
-                if !songs.contains_key(p) {
+                if !songs.contains_key(p.as_path()) {
                     continue;
                 }
                 if let Some(next) = now.files.get(p) {
@@ -250,14 +272,14 @@ fn compare(req: Request, mut watch: impl FnMut(&Path)) -> Result<Option<Changes>
                     diff.parents
                         .entry(dir.clone())
                         .or_insert_with(|| now.identity.clone());
-                    songs.remove(p);
+                    songs.remove(p.as_path());
                     gone.entry(previous.clone()).or_default().push(p.clone());
                 }
             }
         }
         // 只选了单个文件时，首次不导入其余同目录文件。
         for (p, stamp) in &now.files {
-            let known = songs.remove(p).is_some();
+            let known = songs.remove(p.as_path()).is_some();
             if old.is_some_and(|s| s.files.contains_key(p)) {
                 continue;
             }
@@ -428,6 +450,14 @@ impl Drop for Monitor {
 mod tests {
     use super::*;
 
+    fn full(tracks: impl IntoIterator<Item = (PathBuf, TrackId)>) -> Scope {
+        let mut paths = MonitoredPaths::default();
+        for (path, id) in tracks {
+            paths.push(path.to_str().unwrap(), id);
+        }
+        Scope::Full(paths)
+    }
+
     #[test]
     fn modified_file_matches_full_scan_without_reading_other_albums() {
         let tmp = tempfile::tempdir().unwrap();
@@ -442,7 +472,7 @@ mod tests {
             .collect::<Vec<_>>();
         let request = |before| Request {
             before,
-            scope: Scope::Full(paths.iter().cloned().zip(1..).collect()),
+            scope: full(paths.iter().cloned().zip(1..)),
             roots: HashSet::new(),
             manual: false,
         };
@@ -485,7 +515,7 @@ mod tests {
                 Request {
                     before,
                     scope: match update {
-                        None => Scope::Full(vec![(song.clone(), 7), (b.join("song.wav"), 27)]),
+                        None => full([(song.clone(), 7), (b.join("song.wav"), 27)]),
                         Some(ids) => Scope::File(song.clone(), Some(7), ids),
                     },
                     roots: HashSet::new(),
@@ -545,7 +575,7 @@ mod tests {
                     scope: if update {
                         Scope::File(path.clone(), Some(1), HashSet::new())
                     } else {
-                        Scope::Full(vec![(path.clone(), 1)])
+                        full([(path.clone(), 1)])
                     },
                     roots: HashSet::from([tmp.path().to_owned()]),
                     manual: false,
@@ -572,7 +602,7 @@ mod tests {
             compare(
                 Request {
                     before,
-                    scope: Scope::Full(vec![(track.clone(), 7)]),
+                    scope: full([(track.clone(), 7)]),
                     roots: HashSet::new(),
                     manual: false,
                 },

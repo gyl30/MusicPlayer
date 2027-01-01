@@ -30,6 +30,7 @@ const APPEND_TRACK: &str = "INSERT INTO entries SELECT ?1,?2,COALESCE(MAX(positi
 fn track_reader() -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     const MAX_SHARED_TAGS: usize = 8192;
     let mut tags = HashSet::<SmolStr>::new();
+    let details = Arc::default();
     move |row| {
         let tag = |index: usize| -> rusqlite::Result<_> {
             Ok(crate::tag_text::without_nuls(row.get_ref(index)?.as_str()?))
@@ -52,10 +53,7 @@ fn track_reader() -> impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         Ok(Track {
             id: row.get(0)?,
             path: row.get(1)?,
-            playlist_names: None,
-            group_total: None,
-            review: None,
-            unavailable: false,
+            details: Arc::clone(&details),
             title: tag(2)?.into(),
             artist: shared(3)?,
             album: shared(4)?,
@@ -601,8 +599,8 @@ fn repeated_tags_keep_each_path_and_survive_removing_one_song() -> Result<()> {
     assert!(db.has_tracks()?);
     assert_eq!(db.monitored_id(Path::new(&rows[0].path))?, None);
     assert_eq!(
-        db.monitored_paths()?,
-        [(std::path::PathBuf::from(&rows[1].path), rows[1].id)]
+        db.monitored_paths()?.iter().collect::<Vec<_>>(),
+        [(Path::new(&rows[1].path), rows[1].id)]
     );
     Ok(())
 }

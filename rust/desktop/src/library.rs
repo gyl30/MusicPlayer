@@ -160,7 +160,7 @@ struct Cursor {
 
 #[derive(Default)]
 pub struct Library {
-    pub rows: Vec<Row>,
+    pub rows: Arc<Vec<Row>>,
     expanded: HashSet<PlaylistId>,
     playing: Option<(PlaylistId, TrackId)>,
     collapsed: HashSet<String>,
@@ -249,7 +249,6 @@ impl Library {
     }
 
     fn rebuild(&mut self, state: &Snapshot) {
-        self.rows.clear();
         if self.grouping != state.grouping {
             self.collapsed.clear();
             self.grouping = state.grouping;
@@ -266,6 +265,7 @@ impl Library {
             self.clear();
             self.source = state.playlist;
         }
+        let mut rows = Vec::new();
         if state.playlist.is_some() {
             for branch in state.tree.iter() {
                 if self.searching && branch.tracks.is_empty() {
@@ -276,7 +276,7 @@ impl Library {
                 } else {
                     self.expanded.contains(&branch.id)
                 };
-                self.rows.push(Row {
+                rows.push(Row {
                     list: Some(branch.id),
                     content: RowContent::Header(Arc::new(Header {
                         title: format!("{} [{}]", branch.name, branch.total),
@@ -287,7 +287,7 @@ impl Library {
                     ..Default::default()
                 });
                 if expanded {
-                    self.rows.extend(
+                    rows.extend(
                         branch
                             .tracks
                             .iter()
@@ -297,7 +297,7 @@ impl Library {
                 }
             }
         } else if state.grouping == Grouping::None {
-            self.rows.extend(
+            rows.extend(
                 state
                     .tracks
                     .iter()
@@ -314,7 +314,7 @@ impl Library {
                 let name = grouping.group_name(&tracks[0]);
                 let expanded = !self.collapsed.contains(name);
                 let total = tracks[0].group_total.map_or(tracks.len(), usize::from);
-                self.rows.push(Row {
+                rows.push(Row {
                     content: RowContent::Header(Arc::new(Header {
                         title: format!("{name} [{total}]"),
                         group: Some((tracks[0].id, name.into())),
@@ -324,7 +324,7 @@ impl Library {
                     ..Default::default()
                 });
                 if expanded {
-                    self.rows.extend(
+                    rows.extend(
                         tracks
                             .iter()
                             .enumerate()
@@ -333,6 +333,7 @@ impl Library {
                 }
             }
         }
+        self.rows = Arc::new(rows);
         if !self.searching && !self.selected.is_empty() {
             let tracks = match self.source {
                 Some(source) => state
@@ -986,7 +987,10 @@ mod tests {
             (false, 3_723_000, "1:02:03"),
         ] {
             let track = Arc::new(Track {
-                unavailable,
+                details: Arc::new(player_core::TrackDetails {
+                    unavailable,
+                    ..Default::default()
+                }),
                 duration_ms,
                 ..Default::default()
             });
@@ -1348,10 +1352,13 @@ mod tests {
                         id,
                         album: group.into(),
                         path: format!("/目录 {id}/同名 · 歌曲.flac"),
-                        review: Some(Box::new(player_core::ReviewVersion {
-                            number,
-                            quality: vec!["响度 -18 LUFS · 范围 3 LU".into()],
-                        })),
+                        details: Arc::new(player_core::TrackDetails {
+                            review: Some(Box::new(player_core::ReviewVersion {
+                                number,
+                                quality: vec!["响度 -18 LUFS · 范围 3 LU".into()],
+                            })),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     })
                 })

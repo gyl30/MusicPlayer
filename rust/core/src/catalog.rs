@@ -253,8 +253,15 @@ fn search_fields(t: &Track) -> [&str; 4] {
     [&t.title, &t.artist, &t.album, t.file_name()]
 }
 
-/// 按原顺序连续存储折叠后的字段。0xff 不可能出现在 UTF-8 查询中，匹配不能跨字段。
 struct SearchIndex {
+    names: SearchKeys,
+    tags: SearchKeys,
+    tag_ids: Vec<[usize; 2]>,
+}
+
+/// 0xff 不可能出现在 UTF-8 查询中，匹配不能跨字段。
+#[derive(Default)]
+struct SearchKeys {
     text: Vec<u8>,
     ends: Vec<usize>,
 }
@@ -269,28 +276,67 @@ impl SearchIndex {
     }
 
     fn new(tracks: &[Arc<Track>]) -> Self {
-        let mut text = Vec::new();
-        let mut ends = Vec::with_capacity(tracks.len());
+        let mut names = SearchKeys {
+            ends: Vec::with_capacity(tracks.len()),
+            ..Default::default()
+        };
+        let mut tags = SearchKeys::default();
+        let mut tag_ids = Vec::with_capacity(tracks.len());
+        let mut shared = HashMap::new();
         for t in tracks {
-            for field in search_fields(t) {
-                append_search_key(&mut text, field);
-                text.push(0xff);
+            let [title, artist, album, file] = search_fields(t);
+            names.push([title, file]);
+            if shared.len() >= 8192 {
+                shared.clear();
             }
-            ends.push(text.len());
+            tag_ids.push(
+                [artist, album].map(|tag| *shared.entry(tag).or_insert_with(|| tags.push([tag]))),
+            );
         }
-        Self { text, ends }
+        Self {
+            names,
+            tags,
+            tag_ids,
+        }
     }
 
     fn select(&self, tracks: &TrackList, query: &str) -> TrackList {
         debug_assert!(!query.is_empty());
         let finder = memchr::memmem::Finder::new(query.as_bytes());
+        let mut rows = self.names.matches(&finder);
+        let tags = self.tags.matches(&finder);
+        for (hit, &[artist, album]) in rows.iter_mut().zip(&self.tag_ids) {
+            *hit |= tags[artist] | tags[album];
+        }
+        if rows.iter().all(|&hit| hit) {
+            return tracks.clone();
+        }
+        tracks
+            .iter()
+            .zip(rows)
+            .filter(|(_, hit)| *hit)
+            .map(|(track, _)| track.clone())
+            .collect()
+    }
+}
+
+impl SearchKeys {
+    fn push<const N: usize>(&mut self, fields: [&str; N]) -> usize {
+        for field in fields {
+            append_search_key(&mut self.text, field);
+            self.text.push(0xff);
+        }
+        self.ends.push(self.text.len());
+        self.ends.len() - 1
+    }
+
+    fn matches(&self, finder: &memchr::memmem::Finder<'_>) -> Vec<bool> {
+        let mut hits = vec![false; self.ends.len()];
         let mut offset = 0;
         let mut next = 0;
-        let mut result = None;
         while let Some(at) = finder.find(&self.text[offset..]) {
             let hit = offset + at;
             if hit >= self.ends[next] {
-                result.get_or_insert_with(|| tracks[..next].to_vec());
                 let mut step = 1;
                 while self.ends.get(next + step).is_some_and(|&end| end <= hit) {
                     next += step;
@@ -300,17 +346,11 @@ impl SearchIndex {
                 next += 1;
                 next += self.ends[next..limit].partition_point(|&end| end <= hit);
             }
-            if let Some(rows) = &mut result {
-                rows.push(tracks[next].clone());
-            }
+            hits[next] = true;
             offset = self.ends[next];
             next += 1;
         }
-        match result {
-            Some(rows) => rows.into(),
-            None if next == tracks.len() => tracks.clone(),
-            None => tracks[..next].into(),
-        }
+        hits
     }
 }
 
@@ -493,21 +533,36 @@ mod properties {
 
     #[test]
     fn search_preserves_order_across_dense_and_sparse_hits() {
-        let songs: TrackList = (0..4097)
+        let songs: TrackList = (0..8195)
             .map(|id| {
                 Arc::new(Track {
                     id,
                     title: format!("曲目{id}").into(),
+                    artist: format!("歌手{id}").into(),
+                    album: if id % 3 == 0 { "合辑" } else { "歌手9" }.into(),
                     path: format!("{id}.wav"),
                     ..Default::default()
                 })
             })
             .collect();
         let index = SearchIndex::new(&songs);
-        for query in ["曲目", "曲目1", "7", "096.wav", "曲目4096", "不存在"] {
+        for query in [
+            "曲目",
+            "曲目1",
+            "7",
+            "096.wav",
+            "曲目4096",
+            "歌手9",
+            "合辑",
+            "不存在",
+        ] {
             let expected: Vec<_> = songs
                 .iter()
-                .filter(|t| t.title.contains(query) || t.file_name().contains(query))
+                .filter(|t| {
+                    [t.title.as_str(), &t.artist, &t.album, t.file_name()]
+                        .iter()
+                        .any(|field| field.contains(query))
+                })
                 .map(|t| t.id)
                 .collect();
             let actual = index.select(&songs, query);

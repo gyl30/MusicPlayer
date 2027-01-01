@@ -59,6 +59,13 @@ pub struct Track {
     pub artist: SmolStr,
     pub album: SmolStr,
     pub path: String,
+    #[serde(flatten)]
+    pub details: Arc<TrackDetails>,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TrackDetails {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub playlist_names: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,8 +73,22 @@ pub struct Track {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Box<ReviewVersion>>,
     pub unavailable: bool,
-    pub duration_ms: u64,
 }
+
+impl std::ops::Deref for Track {
+    type Target = TrackDetails;
+
+    fn deref(&self) -> &TrackDetails {
+        &self.details
+    }
+}
+
+impl std::ops::DerefMut for Track {
+    fn deref_mut(&mut self) -> &mut TrackDetails {
+        Arc::make_mut(&mut self.details)
+    }
+}
+
 impl Track {
     pub fn file_name(&self) -> &str {
         std::path::Path::new(&self.path)
@@ -295,6 +316,24 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_details_do_not_leak_into_the_playlist_snapshot() {
+        let song = Track {
+            path: "歌.wav".into(),
+            ..Default::default()
+        };
+        let mut library = song.clone();
+        library.playlist_names = Some("通勤".into());
+        library.unavailable = true;
+        let original = serde_json::to_value(song).unwrap();
+        let displayed = serde_json::to_value(library).unwrap();
+        assert!(original.get("playlist_names").is_none());
+        assert_eq!(original["unavailable"], false);
+        assert_eq!(displayed["playlist_names"], "通勤");
+        assert_eq!(displayed["unavailable"], true);
+        assert!(displayed.get("details").is_none());
+    }
 
     #[test]
     fn artist_fallback_preserves_the_original_tags() {

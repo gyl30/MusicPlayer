@@ -7,21 +7,38 @@ use player_desktop::{
     library::{Choice, Entries, Library, ListKey, Menu, Row},
 };
 use slint::{
-    ComponentHandle, Image, Model, ModelExt, ModelRc, VecModel, winit_030::WinitWindowAccessor,
+    ComponentHandle, Image, Model, ModelRc, ModelTracker, VecModel, winit_030::WinitWindowAccessor,
 };
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-#[derive(Clone, PartialEq)]
-struct SongRow {
-    row: Row,
+#[derive(Clone, Copy, PartialEq)]
+struct RowState {
     active: bool,
     selected: bool,
 }
 
-impl SongRow {
-    fn into_song(self) -> Song {
-        let row = self.row;
-        Song {
+#[derive(Default)]
+struct Songs {
+    rows: RefCell<Arc<Vec<Row>>>,
+    states: VecModel<RowState>,
+}
+
+impl Model for Songs {
+    type Data = Song;
+
+    fn row_count(&self) -> usize {
+        self.states.row_count()
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        self.states.model_tracker()
+    }
+
+    fn row_data(&self, index: usize) -> Option<Song> {
+        let state = self.states.row_data(index)?;
+        let rows = self.rows.borrow();
+        let row = rows.get(index)?;
+        Some(Song {
             title: row.title().into(),
             group: row.group_name().unwrap_or_default().into(),
             hint: row.tooltip().unwrap_or_default().into(),
@@ -32,9 +49,9 @@ impl SongRow {
             striped: row.striped,
             expanded: row.expanded,
             expandable: row.expandable,
-            active: self.active,
-            selected: self.selected,
-        }
+            active: state.active,
+            selected: state.selected,
+        })
     }
 }
 
@@ -44,7 +61,7 @@ struct View {
     initialized: bool,
     lyric_layout: Rc<RefCell<player_desktop::lyrics::Layout>>,
     library: Library,
-    model: Rc<VecModel<SongRow>>,
+    model: Rc<Songs>,
     selected_rows: Vec<usize>,
     menu: Entries,
     parent: Entries,
@@ -229,10 +246,10 @@ impl View {
         if active && !update.rebuilt {
             for state in [last, &next] {
                 if let Some(i) = self.library.current_index(state)
-                    && let Some(mut song) = self.model.row_data(i)
+                    && let Some(mut song) = self.model.states.row_data(i)
                 {
                     song.active = self.library.rows[i].is_current(&next);
-                    self.model.set_row_data(i, song);
+                    self.model.states.set_row_data(i, song);
                 }
             }
         }
@@ -282,11 +299,11 @@ impl View {
 
     fn refresh_selection(&mut self, single: Option<usize>) {
         let set = |i, selected| {
-            if let Some(mut song) = self.model.row_data(i)
+            if let Some(mut song) = self.model.states.row_data(i)
                 && song.selected != selected
             {
                 song.selected = selected;
-                self.model.set_row_data(i, song);
+                self.model.states.set_row_data(i, song);
             }
         };
         for i in self.selected_rows.drain(..) {
@@ -308,24 +325,26 @@ impl View {
 
     fn rows(&mut self, ui: &PlayerWindow) {
         self.selected_rows.clear();
-        let rows = self.library.rows.iter().enumerate().map(|(i, row)| {
+        let previous = self.model.rows.replace(self.library.rows.clone());
+        let states = self.library.rows.iter().enumerate().map(|(i, row)| {
             let selected = self.library.selected(i);
             if selected {
                 self.selected_rows.push(i);
             }
-            SongRow {
-                row: row.clone(),
+            RowState {
                 active: row.is_current(&self.snapshot),
                 selected,
             }
         });
-        if rows.len() != self.model.row_count() {
-            self.model.set_vec(rows.collect::<Vec<_>>());
+        if states.len() != previous.len() {
+            self.model.states.set_vec(states.collect::<Vec<_>>());
         } else {
             // 保留行控件，确保两次按下之间的选中状态更新不会中断双击。
-            for (i, row) in rows.enumerate() {
-                if self.model.row_data(i).as_ref() != Some(&row) {
-                    self.model.set_row_data(i, row);
+            for (i, state) in states.enumerate() {
+                if previous[i] != self.library.rows[i]
+                    || self.model.states.row_data(i) != Some(state)
+                {
+                    self.model.states.set_row_data(i, state);
                 }
             }
         }
@@ -565,7 +584,7 @@ fn main() -> anyhow::Result<()> {
             count: visible.len() as i32,
         }
     });
-    ui.set_songs(ModelRc::new(view.model.clone().map(SongRow::into_song)));
+    ui.set_songs(view.model.clone().into());
     view.update(&ui, &player);
     let view = Rc::new(RefCell::new(view));
     let model = view.clone();

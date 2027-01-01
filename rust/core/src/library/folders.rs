@@ -1,6 +1,5 @@
 use super::*;
-use crate::folders::Changes;
-use std::path::PathBuf;
+use crate::folders::{Changes, MonitoredPaths};
 
 impl Library {
     pub fn monitored_id(&self, path: &Path) -> Result<Option<TrackId>> {
@@ -15,13 +14,14 @@ impl Library {
             .optional()?)
     }
 
-    pub fn monitored_paths(&self) -> Result<Vec<(PathBuf, TrackId)>> {
+    pub fn monitored_paths(&self) -> Result<MonitoredPaths> {
         let mut stmt = self.0.prepare("SELECT path,id FROM tracks ORDER BY id")?;
-        Ok(stmt
-            .query_map([], |row| {
-                Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt.query([])?;
+        let mut paths = MonitoredPaths::default();
+        while let Some(row) = rows.next()? {
+            paths.push(row.get_ref(0)?.as_str()?, row.get(1)?);
+        }
+        Ok(paths)
     }
 
     pub fn folder_state(&self) -> Result<String> {
