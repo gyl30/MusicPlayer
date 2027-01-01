@@ -825,6 +825,8 @@ private slots:
         QCOMPARE(decode_tag_text("\xB5\xDA\xB6\xFE\xBE\xE4\x81\x39\xEF\x31", "mp3"), QString("第二句㐂"));
         // GBK 用单字节 0x80 表示欧元符号，GB18030 没有这种写法。
         QCOMPARE(decode_text_file("\xBC\xDB\xB8\xF1\x80""5"), QString("价格€5"));
+        QCOMPARE(decode_text_file("\x81\x80\x80"), QString("亐€"));
+        QCOMPARE(decode_text_file("\x81\x39\xEF\x31\x80"), QString("㐂€"));
 
         // 重音字母、符号与数字交错时也能按四字节解码，但仍是西文。
         for (const char* text : {"É1È2", "É1È2É3È4", "°1°2°3°4", "Ré1é2"})
@@ -832,6 +834,25 @@ private slots:
             QCOMPARE(decode_tag_text(QString(text).toLatin1(), "mp3"), QString(text));
             QCOMPARE(decode_tag_text(text, "mp3"), QString(text));
         }
+    }
+
+    void decomposed_tags()
+    {
+        QCOMPARE(decode_tag_text("Bjo\u0308rk", "mp3"), QString("Björk"));
+        QCOMPARE(decode_tag_text("E\u0301lan", "flac"), QString("Élan"));
+    }
+
+    void decomposed_song_text()
+    {
+        const Song song{"/music/E\u0301lan.mp3", "E\u0301lan.mp3", 1000, {}, "Bjo\u0308rk", {}};
+        const song_text_fields fields(song);
+        QCOMPARE(song_display_title(song), QString("Élan"));
+        QCOMPARE(song_display_artist(song), QString("Björk"));
+        QCOMPARE(fields.search_text(), QString("Élan.mp3\n\nBjörk"));
+        const auto stored = fields.unpack(song.file_path, song.duration_ms);
+        QCOMPARE(stored.file_name, song.file_name);
+        QCOMPARE(stored.file_path, song.file_path);
+        QCOMPARE(stored.artist, song.artist);
     }
 
     void tag_trailing_high_byte()
@@ -1919,6 +1940,11 @@ private slots:
         // 换成不相关的词，以及在开头插入文字。
         search->setText("红豆");
         QCOMPARE(shown(), 2);
+        search->setText("e\u0301LAN");
+        QVERIFY(first->isHidden());
+        QVERIFY(!other->isHidden());
+        QVERIFY(other->child(0)->isHidden());
+        QVERIFY(!other->child(1)->isHidden());
         search->setText("éLAN");
         QCOMPARE(shown(), 1);
         search->setText("曲");

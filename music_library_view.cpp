@@ -338,7 +338,7 @@ void music_library_view::update_rows(const std::function<void()>& change, const 
 
 void music_library_view::set_filter(const QString& keyword)
 {
-    const auto filter = keyword.trimmed();
+    const auto filter = keyword.trimmed().normalized(QString::NormalizationForm_C);
     if (filter_ == filter) return;
     focus_pending_ = false;
     filter_ = filter;

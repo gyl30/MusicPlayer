@@ -33,7 +33,7 @@ void playlist_search::show_library(bool active)
 void playlist_search::refresh()
 {
     if (in_library_) return;
-    const auto keyword = input_->text().trimmed();
+    const auto keyword = input_->text().trimmed().normalized(QString::NormalizationForm_C);
     auto* model = lists_->playlists();
     waiting_ = !keyword.isEmpty() && !model->prepare_filter(ready_);
     if (waiting_) return;

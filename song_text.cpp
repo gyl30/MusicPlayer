@@ -8,7 +8,7 @@
 
 QString normalize_display_text(const QString& text)
 {
-    QString display_text = text.trimmed();
+    QString display_text = text.trimmed().normalized(QString::NormalizationForm_C);
     if (!display_text.contains(QLatin1Char('&'))) return display_text;
     display_text.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
     display_text.replace(QStringLiteral("&lt;"), QStringLiteral("<"));

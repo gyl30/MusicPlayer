@@ -26,10 +26,37 @@ static bool decode_utf8(const QByteArray& data, QString& result, qsizetype cut_s
     return data.size() == cut_size && (static_cast<unsigned char>(data.back()) & 0xC0) == 0x80;
 }
 
-// 严格按 GB18030（GBK 的超集）解码；GBK 编码器另外接受单字节的欧元符号 0x80。
-// 转换器会静默丢弃结尾不完整的字节，因此用重新编码是否与原字节一致来判断。
-static bool decode_gbk(const QByteArray& data, QString& result)
+// 部分平台的 GBK 转换器不支持单字节欧元。只在字符边界把它转为 GB18030 的双字节形式，
+// 跳过双字节字符的尾字节（也可能是 0x80）；四字节字符由两组“高位字节 + 数字”组成。
+static QByteArray gb18030_bytes(const QByteArray& data)
 {
+    if (!data.contains('\x80')) return data;
+
+    QByteArray bytes;
+    qsizetype start = 0;
+    for (qsizetype i = 0; i < data.size(); ++i)
+    {
+        const auto lead = static_cast<unsigned char>(data[i]);
+        if (lead >= 0x81)
+        {
+            ++i;
+        }
+        else if (lead == 0x80)
+        {
+            bytes.append(data.constData() + start, i - start);
+            bytes.append("\xA2\xE3", 2);
+            start = i + 1;
+        }
+    }
+    if (!start) return data;
+    bytes.append(data.constData() + start, data.size() - start);
+    return bytes;
+}
+
+// 转换器会静默丢弃结尾不完整的字节，因此用重新编码是否与原字节一致来判断。
+static bool decode_gbk(const QByteArray& raw, QString& result)
+{
+    const QByteArray data = gb18030_bytes(raw);
     for (const char* name : {"GB18030", "GBK"})
     {
         QTextCodec* codec = QTextCodec::codecForName(name);
@@ -132,7 +159,7 @@ static bool may_have_id3(const char* format_name)
     return formats.contains(format_name);
 }
 
-QString decode_tag_text(const char* value, const char* format_name)
+static QString decode_tag_bytes(const char* value, const char* format_name)
 {
     if (!value) return {};
 
@@ -158,6 +185,12 @@ QString decode_tag_text(const char* value, const char* format_name)
         return gbk_text;
     }
     return text;
+}
+
+QString decode_tag_text(const char* value, const char* format_name)
+{
+    // 先按原字符判断 ID3 编码，再统一标签的显示和搜索形式。
+    return decode_tag_bytes(value, format_name).normalized(QString::NormalizationForm_C);
 }
 
 QString decode_text_file(const QByteArray& data)
