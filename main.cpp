@@ -1,5 +1,4 @@
 #include <QApplication>
-#include <QFile>
 #include <QIcon>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -19,11 +18,7 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
 
     const QString log_path = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/MusicPlayer.log";
-#ifdef Q_OS_WIN
-    init_log(log_path.toStdWString());
-#else
-    init_log(QFile::encodeName(log_path).toStdString());
-#endif
+    init_log(log_path);
     DEFER(shutdown_log());
     LOG_INFO("程序启动 qt {} ffmpeg {} os {} log {}",
              qVersion(),

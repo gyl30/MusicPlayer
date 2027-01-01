@@ -4,9 +4,10 @@
 #define SPDLOG_SHORT_LEVEL_NAMES {"TRC", "DBG", "INF", "WRN", "ERR", "CTL", "OFF"};
 
 #include <string>
+#include <QString>
 #include <spdlog/spdlog.h>
 
-void init_log(const spdlog::filename_t& filename);
+void init_log(const QString& filename);
 void set_level(const std::string& level);
 void shutdown_log();
 

@@ -11,6 +11,7 @@
 #include "track_store.h"
 #include "track_paths.h"
 #include "library_repository.h"
+#include "library_maintenance.h"
 #include <QAbstractItemModelTester>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -2391,8 +2392,9 @@ private slots:
 
         QTimer confirm;
         accept_question_boxes(confirm, &window);
+        QSignalSpy cleaned(manager->maintenance(), &library_maintenance::cleaned);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_cleanup_invalid_action"));
-        QTRY_COMPARE(manager->get_playlist_by_id(first).songs.size(), 1);
+        QTRY_COMPARE(cleaned.size(), 1);
         confirm.stop();
 
         const Playlist kept = manager->get_playlist_by_id(first);
@@ -5888,7 +5890,7 @@ private slots:
     {
         const auto previous = spdlog::default_logger();
         const QString path = temp_.filePath("forward.log");
-        init_log(QFile::encodeName(path).toStdString());
+        init_log(path);
         qWarning("转发测试警告");
         av_log(nullptr, AV_LOG_ERROR, "转发测试错误\n");
         av_log(nullptr, AV_LOG_INFO, "不应转发的信息\n");
@@ -5917,7 +5919,7 @@ private slots:
         };
         DEFER(restore());
         // 父目录是普通文件，日志文件无法创建。
-        init_log(QFile::encodeName(tone_ + "/MusicPlayer.log").toStdString());
+        init_log(tone_ + "/MusicPlayer.log");
         QCOMPARE(spdlog::default_logger()->sinks().size(), size_t{1});
         LOG_WARN("只写控制台");
     }

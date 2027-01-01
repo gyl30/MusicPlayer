@@ -1,4 +1,5 @@
 #include <QByteArray>
+#include <QFile>
 #include <QString>
 #include <QtGlobal>
 #include <cstdarg>
@@ -22,9 +23,13 @@ static uint32_t get_log_file_count();
 static void forward_qt_message(QtMsgType type, const QMessageLogContext& context, const QString& message);
 static void forward_ffmpeg_message(void* avcl, int level, const char* format, va_list args);
 
-void init_log(const spdlog::filename_t& filename)
+void init_log(const QString& filename)
 {
-    init_default_log(filename);
+#ifdef SPDLOG_WCHAR_FILENAMES
+    init_default_log(filename.toStdWString());
+#else
+    init_default_log(QFile::encodeName(filename).toStdString());
+#endif
 
     set_log_level();
     // Qt 与 FFmpeg 默认只写 stderr，图形界面启动时会丢失，统一写入日志文件。
