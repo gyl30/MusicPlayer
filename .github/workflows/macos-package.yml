@@ -39,7 +39,12 @@ jobs:
           modules: qt5compat
       - name: 安装 SDL2、Boost 和 FFmpeg（arm64）
         if: matrix.arch == 'arm64'
-        run: brew install sdl2 boost ffmpeg pkg-config
+        run: |
+          brew install boost ffmpeg pkg-config
+          # Homebrew 的 sdl2 是 SDL3 兼容层，会改变磁盘音频驱动的声道数和采样率。
+          root="${VCPKG_INSTALLATION_ROOT:-/usr/local/share/vcpkg}"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          "$root/vcpkg" install --classic sdl2:arm64-osx --x-install-root="$RUNNER_TEMP/vcpkg_installed"
       # Homebrew 不再为 Intel 提供预编译包，现场编译全部依赖会超时，改用 vcpkg 只编译所需部分并缓存。
       - name: 记录 vcpkg 和 Xcode 版本（x86_64）
         if: matrix.arch == 'x86_64'
@@ -92,7 +97,8 @@ jobs:
                      -DVCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET" -DVCPKG_HOST_TRIPLET="$VCPKG_TRIPLET"
                      -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR")
           else
-            options=(-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$(brew --prefix sdl2);$(brew --prefix boost)")
+            options=(-DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$(brew --prefix boost)"
+                     -DSDL2_DIR="$RUNNER_TEMP/vcpkg_installed/arm64-osx/share/sdl2")
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "${options[@]}"
           cmake --build build --parallel 3

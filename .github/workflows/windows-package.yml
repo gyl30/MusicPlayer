@@ -137,7 +137,10 @@ jobs:
           if ($process.ExitCode -ne 0) { throw 'Test startup or smoke case failed; see QtTest log and exit status above' }
           Remove-Item Env:QT_DEBUG_PLUGINS
           ctest --test-dir build -C Release --output-on-failure -j2
-          if ($LASTEXITCODE -ne 0) { throw "CTest failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem build -Filter '*.qtlog.txt' | Select-String -Pattern 'FAIL!|QFATAL' -Context 0,4
+            throw "CTest failed: $LASTEXITCODE"
+          }
       - name: 验证 Windows 部署目录及启动
         if: ${{ !inputs.test_only }}
         shell: pwsh
