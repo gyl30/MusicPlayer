@@ -28,7 +28,8 @@ X11 会话、音频服务和临时曲库，结束后自动删除临时文件。
 ```sh
 /usr/bin/python3 -B tests/benchmark_player.py --slint target/release/musicplayer-slint \
     --case offline --tracks 500000 --rounds 10 \
-    --limit slint.offline.wide_ms.p95=150 --limit slint.offline.resize_ms.p99=60
+    --limit slint.offline.wide_ms.p95=150 --limit slint.offline.resize_ms.p99=60 \
+    --limit slint.offline.filtered_anon_mib.median=180
 ```
 
 | 场景 | 样本和计时方式 |
@@ -53,7 +54,9 @@ SDL 或 CPAL 输出线程（`output`）和其余线程（`other`）。只有采�
 
 三组曲库都记录搜索前的进程 PSS、匿名 PSS 和截至此时的峰值 RSS（`VmHWM`），单位 MiB。
 查询在匹配 50% 和 5% 的条目之间切换，计时到前两行像素均符合预期。
-最后一次筛选完成后再次记录匿名 PSS（`filtered_anon_mib`），检查搜索后的常驻开销。
+最后一次筛选完成后记录匿名 PSS（`filtered_anon_mib`）及其相对搜索前的增量
+（`search_growth_mib`）。增量包含搜索索引、列表模型和分配器保留的内存。
+清空查询后，脚本先核对前两行恢复原样，再等待 450 毫秒记录 `cleared_anon_mib`。
 窗口宽度在 540 和 680 像素之间切换，计时到尺寸和标题栏按钮都更新。
 切歌、点击跳转、拖动、两种搜索和调整宽度每轮各十次。汇总给出中位数、范围、P95 和 P99。
 少于一百个样本时，按最近秩法计算的 P99 就是最大值。要观察尾部延迟，建议至少跑十轮。

@@ -178,6 +178,11 @@ def search(window, screen, player, result):
             wait_for(lambda: rows() == target, "未显示预期搜索结果", interval=.001)
             result.setdefault(metric, []).append((time.monotonic() - start) * 1000)
     result["filtered_anon_mib"] = anonymous_mib(player)
+    result["search_growth_mib"] = result["filtered_anon_mib"] - result["library_anon_mib"]
+    xdo("key", "ctrl+a", "BackSpace")
+    wait_for(lambda: rows() == empty, "清空查询后未恢复原始列表")
+    time.sleep(.45)
+    result["cleared_anon_mib"] = anonymous_mib(player)
 
 
 def title_buttons(window, screen):
