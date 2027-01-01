@@ -4,6 +4,39 @@
 `9ba25b3`。下文保留 Qt、Slint 和播放核心的历史测量，测试数量对应当时的工作区。
 当前 Rust 窗口测试使用 Slint。历史数据不能直接代表当前构建的性能。
 
+## 发布程序加固验收
+
+在仓库根目录构建 Release 版，使用 Python 3 检查当前平台的可执行文件。
+检查器遇到工具缺失、无法识别的输出或缺少保护时返回非零状态。
+
+| 平台 | 所需工具 | 验收条件 |
+|---|---|---|
+| Linux | GNU `readelf` | PIE、不可执行栈、GNU RELRO 和立即绑定 |
+| macOS | Xcode `otool` | 各架构均为 PIE 可执行文件，未请求可执行栈 |
+| Windows x64 | Visual Studio 开发者终端中的 `dumpbin` | 动态基址、高熵地址空间、DEP、CFG 标志及函数表 |
+
+```sh
+python3 tests/test_verify_hardening.py
+python3 tests/verify_hardening.py build-release/MusicPlayer
+python3 tests/verify_hardening.py target/release/musicplayer-slint
+```
+
+macOS 传入 `build-macos/MusicPlayer.app/Contents/MacOS/MusicPlayer`。
+Windows 用 `python` 执行脚本，传入 `build-windows/Release/MusicPlayer.exe`
+或 `target/release/musicplayer-slint.exe`。Rust 发布构建使用
+`cargo --config rust/release.toml build --release --locked`。
+
+Qt 的播放器和测试共用 `musicplayer_options`。配置参考
+[OpenSSF 编译加固指南](https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C%2B%2B.html)。
+Linux 在 Release、RelWithDebInfo 和 MinSizeRel 中使用探测通过的 glibc FORTIFY 级别，
+优先 3，回退到 2。未优化的 Debug 不主动设置该宏。需要带调试符号的优化构建时使用 RelWithDebInfo。
+使用 libstdc++ 时启用断言，支持快速检查且未启用加固的 libc++ 使用 FAST 模式。
+
+若要单独评估寄存器清零，请在另一构建目录加入 `-DENABLE_ZERO_CALL_USED_REGS=ON`。
+该选项默认关闭，要求编译器支持 `-fzero-call-used-regs=used-gpr`。
+按下一节对照相同曲库、播放路径和构建类型。二进制检查只覆盖表中的属性，
+无法证明每个函数都插入了检查，也不涵盖单独构建的 FFmpeg、Qt、SDL 或其他依赖。
+
 ## Qt 和 Slint 同机对照
 
 在 Linux 仓库根目录运行两个发布版。安装 Xvfb、xauth、xdotool、D-Bus、PulseAudio、

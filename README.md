@@ -54,7 +54,7 @@ Rust 版使用 Slint。在仓库根目录运行或构建发布版。
 
 ```sh
 cargo run --locked
-cargo build --release --locked
+cargo --config rust/release.toml build --release --locked
 ```
 
 发布版可执行文件为 `target/release/musicplayer-slint`。
@@ -109,6 +109,11 @@ ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 \
 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 ctest --test-dir build-sanitize --output-on-failure
 ```
+
+## 发布程序加固
+
+Qt 和 Slint 的 CI 都检查链接后的可执行文件。检查命令、各平台要求以及调试构建的区别见
+[发布程序加固验收](docs/verification.md#发布程序加固验收)。
 
 ## 线上打包
 

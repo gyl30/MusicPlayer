@@ -27,10 +27,18 @@ Slint 使用 winit 窗口后端和软件渲染。在 Linux 上，rfd 通过桌�
 ```sh
 cargo build --locked
 cargo run --locked -- "$HOME/Music"
-cargo build --release --locked
+cargo --config rust/release.toml build --release --locked
 ```
 
 可执行文件名为 `musicplayer-slint`，发布构建位于 `target/release/`，调试构建位于 `target/debug/`。
+
+在 Windows MSVC 上，`rust/release.toml` 为 Rust 代码启用控制流保护。直接运行
+`cargo build --release` 不会自动加载该文件。其他平台沿用目标工具链的链接设置。
+发布前按[加固验收](verification.md#发布程序加固验收)检查实际程序。
+
+三个包默认拒绝 `unsafe`。仅在 `rust/core/src/av.rs` 中借用 FFmpeg 封面和标签时
+允许两个局部代码块使用它。封面数据由输入上下文持有，字典原始字节的借用期受字典约束。
+更新 FFmpeg 时应同时复测内嵌封面、非 UTF-8 标签、解码和跳转。
 
 ## 界面与操作
 
