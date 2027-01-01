@@ -8,6 +8,9 @@ edition = "2024"
 version = "0.1.0"
 publish = false
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [workspace.dependencies]
 player-core = { path = "rust/core" }
 player-desktop = { path = "rust/desktop" }

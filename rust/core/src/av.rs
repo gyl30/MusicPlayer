@@ -86,7 +86,10 @@ impl Input {
             s.disposition()
                 .contains(format::stream::Disposition::ATTACHED_PIC)
         })?;
-        // attached_pic 由输入上下文持有，切片的借用期限不超过该上下文。
+        #[expect(
+            unsafe_code,
+            reason = "attached_pic 归输入上下文所有，切片只在借用期间有效"
+        )]
         unsafe {
             let pic = &(*stream.as_ptr()).attached_pic;
             if pic.data.is_null() || !(1..=16 * 1024 * 1024).contains(&pic.size) {
@@ -99,19 +102,24 @@ impl Input {
 
 fn tags(dict: ffmpeg::DictionaryRef<'_>) -> impl Iterator<Item = (&[u8], &[u8])> {
     let mut entry = std::ptr::null_mut();
-    // FFmpeg 字典的键和值均为以 NUL 结尾的字节串，可能不是 UTF-8。只在字典存活时借用。
-    std::iter::from_fn(move || unsafe {
-        entry = ffmpeg::ffi::av_dict_get(
-            dict.as_ptr(),
-            c"".as_ptr(),
-            entry,
-            ffmpeg::ffi::AV_DICT_IGNORE_SUFFIX,
-        );
-        let tag = entry.as_ref()?;
-        Some((
-            CStr::from_ptr(tag.key).to_bytes(),
-            CStr::from_ptr(tag.value).to_bytes(),
-        ))
+    std::iter::from_fn(move || {
+        #[expect(
+            unsafe_code,
+            reason = "FFmpeg 字典持有以 NUL 结尾的原始键值，借用期限受字典约束"
+        )]
+        unsafe {
+            entry = ffmpeg::ffi::av_dict_get(
+                dict.as_ptr(),
+                c"".as_ptr(),
+                entry,
+                ffmpeg::ffi::AV_DICT_IGNORE_SUFFIX,
+            );
+            let tag = entry.as_ref()?;
+            Some((
+                CStr::from_ptr(tag.key).to_bytes(),
+                CStr::from_ptr(tag.value).to_bytes(),
+            ))
+        }
     })
     .filter(|(_, value)| !value.is_empty() && value.len() <= 1024 * 1024)
 }
