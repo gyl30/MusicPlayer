@@ -132,7 +132,7 @@ pub struct Audio {
     decoder: codec::decoder::Audio,
     converter: Option<resampling::Context>,
     rate: SampleRate,
-    layout: ChannelLayout,
+    channels: ChannelCount,
     aac_end: Option<i64>,
     samples: Vec<f32>,
     offset: usize,
@@ -149,17 +149,13 @@ impl Audio {
         context.set_packet_time_base(input.time_base);
         let decoder = context.audio()?;
         let rate = SampleRate::new(decoder.rate()).context("无效采样率")?;
-        let layout = if decoder.channels() == 1 {
-            ChannelLayout::MONO
-        } else {
-            ChannelLayout::STEREO
-        };
+        let channels = ChannelCount::new(if decoder.channels() == 1 { 1 } else { 2 }).unwrap();
         let aac_end = (decoder.id() == codec::Id::AAC
             && stream.duration() > 0
             && stream.start_time() != ffmpeg::ffi::AV_NOPTS_VALUE)
             .then(|| stream.start_time().saturating_add(stream.duration()));
         let mut audio = Self {
-            layout,
+            channels,
             aac_end,
             input,
             decoder,
@@ -230,7 +226,7 @@ impl Audio {
                     decoded.channel_layout(),
                     rate,
                     format::Sample::F32(format::sample::Type::Packed),
-                    self.layout,
+                    ChannelLayout::default(self.channels.get().into()),
                     rate,
                 )?);
             }
@@ -274,7 +270,7 @@ impl Iterator for Audio {
 
 impl Source for Audio {
     fn channels(&self) -> ChannelCount {
-        ChannelCount::new(self.layout.channels() as u16).unwrap()
+        self.channels
     }
     fn sample_rate(&self) -> SampleRate {
         self.rate
@@ -316,8 +312,14 @@ mod tests {
     #[ignore = "需要 FFmpeg 生成 Opus 静音样本"]
     fn seek_discards_preceding_samples_and_drains_the_end() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        for (ext, offset) in [("ogg", "0"), ("webm", "0"), ("webm", "3")] {
-            let path = dir.path().join(format!("静音{offset}.{ext}"));
+        for (ext, offset, layout, channels) in [
+            ("ogg", "0", "mono", 1),
+            ("ogg", "0", "stereo", 2),
+            ("ogg", "0", "5.1", 2),
+            ("webm", "0", "stereo", 2),
+            ("webm", "3", "stereo", 2),
+        ] {
+            let path = dir.path().join(format!("静音{layout}-{offset}.{ext}"));
             let result = std::process::Command::new("ffmpeg")
                 .args([
                     "-nostdin",
@@ -326,7 +328,7 @@ mod tests {
                     "-f",
                     "lavfi",
                     "-i",
-                    "anullsrc=r=48000:cl=stereo",
+                    &format!("anullsrc=r=48000:cl={layout}"),
                     "-t",
                     "2",
                     "-c:a",
@@ -338,6 +340,7 @@ mod tests {
                 .status()?;
             assert!(result.success());
             let mut source = Audio::open(&path)?;
+            assert_eq!(source.channels().get(), channels, "{layout}");
             let rate = source.sample_rate().get() as usize * source.channels().get() as usize;
             for start in [0, 1455, 215] {
                 if start != 0 {

@@ -148,7 +148,7 @@ void library_catalog::organize()
         if (it == sections.cend())
         {
             it = sections.insert(item.section, static_cast<int>(groups.size()));
-            groups.append({item.section, {}, {}});
+            groups.append(group{item.section, {}, {}});
         }
         groups[*it].members.append(pos);
     }

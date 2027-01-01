@@ -210,14 +210,14 @@ mod native {
                 click(TrayEvent::Toggle);
             }
         }));
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if event.id == toggle_id {
                 handler(TrayEvent::Toggle);
             }
             if event.id == quit_id {
                 handler(TrayEvent::Quit);
             }
-        }));
+        })));
         ICON.with(|slot| slot.replace(Some(icon)));
         Ok(())
     }
