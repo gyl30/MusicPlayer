@@ -7,7 +7,7 @@
 #include <QFileInfo>
 #include <QBuffer>
 #include <QImageReader>
-#include <QSettings>
+#include "app_settings.h"
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <QResizeEvent>
@@ -233,7 +233,7 @@ void player_window::setup_ui()
     volume_meter_ = new volume_meter(controls_);
     volume_meter_->setObjectName("volumeMeter");
     volume_meter_->setRange(0, 100);
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
     const auto saved_volume = [&settings](const QString& key)
     {
         bool ok = false;
@@ -375,7 +375,7 @@ void player_window::on_stop_clicked() { emit stop_requested(); }
 
 void player_window::on_volume_changed(int value)
 {
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
     settings.setValue("playback/volume", value);
     // 拖到 0 途中经过的音量不算静音前的音量。
     if (value > 0 && !volume_meter_->is_dragging())

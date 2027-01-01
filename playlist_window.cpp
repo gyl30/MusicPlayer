@@ -11,7 +11,7 @@
 #include <QShortcut>
 #include <QKeySequence>
 #include <QTimer>
-#include <QSettings>
+#include "app_settings.h"
 #include <QLabel>
 #include <QLineEdit>
 #include <QStackedWidget>
@@ -253,7 +253,7 @@ playlist_window::~playlist_window()
 
 void playlist_window::restore_window_size()
 {
-    const QSettings settings("MusicPlayer", "MusicPlayer");
+    const app_settings settings;
     const QSize saved = settings.value("window/size", QSize(540, 740)).toSize();
     resize(saved.boundedTo(screen()->availableGeometry().size()).expandedTo(kMinWindowSize));
     if (settings.value("window/maximized", false).toBool()) setWindowState(Qt::WindowMaximized);
@@ -265,7 +265,7 @@ void playlist_window::save_window_size() const
     QSize normal = enlarged ? normalGeometry().size() : size();
     // 启动时歌词是关闭的，不计入为歌词加宽的部分。
     if (lyrics_widened_window_ && normal.width() >= kMinWindowSize.width() + kLyricsPanelWidth) normal.rwidth() -= lyrics_window_growth_;
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
     settings.setValue("window/size", normal);
     settings.setValue("window/maximized", isMaximized());
 }
@@ -293,7 +293,7 @@ void playlist_window::closeEvent(QCloseEvent* event)
         save_window_size();
         hide();
         event->ignore();
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         if (!settings.value("ui/tray_hint_shown", false).toBool())
         {
             tray_icon_->show_message("MusicPlayer 仍在运行", "窗口已隐藏到系统托盘，可从托盘图标重新打开或退出。");
@@ -1044,7 +1044,7 @@ void playlist_window::handle_playback_error_strategy(const QString& error_messag
 
 void playlist_window::restore_playback_state()
 {
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
 
     const QString file_path = settings.value("playback/filePath").toString();
     const qint64 position_ms = qMax<qint64>(0, settings.value("playback/positionMs", 0).toLongLong());
@@ -1105,7 +1105,7 @@ void playlist_window::save_playback_state()
     playback_saves_.start([path = session_->queue.path(), position = current_progress_ms_,
                            duration = current_duration_ms_, mode = static_cast<int>(session_->queue.mode())]
     {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         settings.beginGroup("playback");
         settings.setValue("mode", mode);
         if (path.isEmpty())

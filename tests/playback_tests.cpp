@@ -1,7 +1,7 @@
 #include <QtTest>
 #include <QtEndian>
 #include <QProcess>
-#include <QSettings>
+#include "app_settings.h"
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -33,6 +33,7 @@
 #include <QMenu>
 #include <QToolButton>
 #include <QPainter>
+#include <QPaintEngine>
 #include "app_frame.h"
 #include "app_theme.h"
 #include "default_cover.h"
@@ -136,7 +137,7 @@ private:
     static void save_theme(app_theme theme)
     {
         const char* name = theme == app_theme::dark ? "dark" : theme == app_theme::xp ? "xp" : theme == app_theme::mac ? "mac" : "light";
-        QSettings("MusicPlayer", "MusicPlayer").setValue("appearance/theme", name);
+        app_settings().setValue("appearance/theme", name);
     }
 
     // 控件截图中与底色对比最强的像素，即文字笔画的对比度。
@@ -155,7 +156,7 @@ private:
         QProcess process;
         process.start(FFMPEG_EXECUTABLE, QStringList{"-v", "error", "-y"} + arguments);
         QVERIFY(process.waitForFinished(10000));
-        QCOMPARE(process.exitCode(), 0);
+        QVERIFY2(process.exitCode() == 0, process.readAllStandardError().constData());
     }
 
     // 点击“+”按钮，依次选择菜单项，并在随后的文件或文件夹对话框中选中 selection；返回各级菜单的项目文本。
@@ -471,7 +472,7 @@ private:
 
     static void save_playback_settings(const QString& file_path)
     {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         settings.setValue("playback/filePath", file_path);
         settings.setValue("playback/positionMs", 5000);
         settings.setValue("playback/durationMs", 12000);
@@ -480,7 +481,7 @@ private:
 
     static void compare_playback_settings(const QString& file_path)
     {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         QTRY_COMPARE(settings.value("playback/filePath").toString(), file_path);
         QCOMPARE(settings.value("playback/positionMs").toInt(), 5000);
         QCOMPARE(settings.value("playback/durationMs").toInt(), 12000);
@@ -523,6 +524,8 @@ private slots:
         qputenv("XDG_CONFIG_HOME", temp_.path().toUtf8());
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temp_.path());
+        QCOMPARE(app_settings().format(), QSettings::IniFormat);
+        QVERIFY(app_settings().fileName().startsWith(temp_.path() + '/'));
         tone_ = temp_.filePath("tone.wav");
         encode({"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=12", tone_});
     }
@@ -1047,7 +1050,7 @@ private slots:
         QTRY_COMPARE(manager->get_playlist_by_id(list).songs.first().file_path, after);
         compare_playback_settings(after);
         QVERIFY(manager->remove_songs_from_playlist(list, {0}));
-        QTRY_VERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+        QTRY_VERIFY(!app_settings().contains("playback/filePath"));
     }
 
     void folder_offline()
@@ -1423,7 +1426,7 @@ private slots:
         view->set_grouping(music_library_view::grouping::album);
         QCOMPARE(top_texts(), QStringList({"专辑一 [2]", "专辑二 [1]", "未知专辑 [1]"}));
         music_library_view restored(manager);
-        QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("library/grouping").toString(), QString("album"));
+        QCOMPARE(app_settings().value("library/grouping").toString(), QString("album"));
         restored.show();
         QCOMPARE(restored.model()->index(0, 0).data().toString(), QString("专辑一 [2]"));
         view->set_grouping(music_library_view::grouping::none);
@@ -2084,7 +2087,7 @@ private slots:
         }
     }
 
-    // 时长、歌名和分组标题的数字底部在同一高度，不受中文后备字体影响。
+    // 时长、歌名和分组标题共用基线，不受中文后备字体影响。
     void song_row_baseline()
     {
         playlist_window window;
@@ -2095,39 +2098,44 @@ private slots:
         auto* song = group->child(0);
         auto* latin = group->child(1);
         group->setExpanded(true);
-        const QImage image = viewport_image(tree);
-        // 行内 [left, right) 中最后一个字符的底部相对行顶的位置。
-        const auto digit_bottom = [&](playlist_row* item, int left, int right)
+        // 抗锯齿和字重会影响笔画底部的像素，直接记录绘制数字时的基线。
+        class text_engine final : public QPaintEngine
         {
-            const QRect row = tree->visualItemRect(item);
-            const QColor background = image.pixelColor(right - 1, row.top() + 3);
-            const auto ink = [&](int x, int y) { return contrast_ratio(image.pixelColor(x, y), background) > 2; };
-            const auto column = [&](int x)
+        public:
+            qreal baseline = -1;
+            bool begin(QPaintDevice*) override { return true; }
+            bool end() override { return true; }
+            Type type() const override { return User; }
+            void updateState(const QPaintEngineState&) override {}
+            void drawPixmap(const QRectF&, const QPixmap&, const QRectF&) override {}
+            void drawTextItem(const QPointF& point, const QTextItem& text) override
             {
-                for (int y = row.bottom() - 3; y > row.top() + 3; --y)
-                {
-                    if (ink(x, y)) return y - row.top();
-                }
-                return -1;
-            };
-            int x = right - 1;
-            while (x > left && column(x) < 0) --x;
-            if (item == group)
-            {
-                while (x > left && column(x) >= 0) --x;
-                while (x > left && column(x) < 0) --x;
+                if (text.text().contains('1')) baseline = point.y();
             }
-            int bottom = -1;
-            for (; x > left && column(x) >= 0; --x) bottom = qMax(bottom, column(x));
-            return bottom;
         };
-        const int split = tree->columnViewportPosition(1);
-        const int right = split + tree->columnWidth(1);
-        const int duration = digit_bottom(song, split, right);
+        class text_device final : public QImage
+        {
+        public:
+            using QImage::QImage;
+            mutable text_engine engine;
+            QPaintEngine* paintEngine() const override { return &engine; }
+        };
+        const auto baseline = [&](playlist_row* item, int column)
+        {
+            QStyleOptionViewItem option;
+            option.initFrom(tree);
+            option.widget = tree;
+            option.rect = QRect(0, 0, tree->columnWidth(column), tree->visualItemRect(item).height());
+            text_device device(option.rect.size(), QImage::Format_RGB32);
+            QPainter painter(&device);
+            tree->itemDelegate()->paint(&painter, option, tree->playlists()->index_of(item, column));
+            return device.engine.baseline;
+        };
+        const qreal duration = baseline(song, 1);
         QVERIFY(duration > 0);
-        QCOMPARE(digit_bottom(song, kGroupArrowWidth, split), duration);
-        QCOMPARE(digit_bottom(latin, kGroupArrowWidth, split), duration);
-        QCOMPARE(digit_bottom(group, kGroupArrowWidth, split), duration);
+        QCOMPARE(baseline(song, 0), duration);
+        QCOMPARE(baseline(latin, 0), duration);
+        QCOMPARE(baseline(group, 0), duration);
     }
 
     // 刷新会重建列表，之前选中的歌曲（含不相邻的和分组内的）应保持选中，且不多选。
@@ -2689,7 +2697,7 @@ private slots:
     void system_theme_restore()
     {
         auto restore = preserve_theme();
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         settings.remove("appearance");
         // 兼容旧配置，只保存了当前主题，尚无夜间模式记录。
         save_theme(app_theme::xp);
@@ -2732,7 +2740,7 @@ private slots:
     void theme_toggle()
     {
         auto restore = preserve_theme();
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         save_theme(app_theme::light);
 
         playlist_window window;
@@ -3861,7 +3869,7 @@ private slots:
 
     void volume_mute()
     {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         settings.setValue("playback/volume", 60);
         const auto icon_of = [](QPushButton* button) { return button->icon().pixmap(18, 18).toImage(); };
         {
@@ -4481,7 +4489,7 @@ private slots:
         }
 
         // 保存的大小超出屏幕、过小或无效时调整到可用范围。
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         for (const auto& [saved, expected] : {std::pair(QVariant(QSize(5000, 5000)), screen),
                                               std::pair(QVariant(QSize(10, 10)), QSize(340, 400)),
                                               std::pair(QVariant("损坏"), QSize(340, 400))})
@@ -4766,7 +4774,7 @@ private slots:
             volume->setValue(50);
             QTest::keyClick(volume, Qt::Key_End);
         }
-        QSettings saved("MusicPlayer", "MusicPlayer");
+        app_settings saved;
         const int position = saved.value("playback/positionMs").toInt();
         QVERIFY(position >= 2900);
         playlist_window restored;
@@ -4780,7 +4788,9 @@ private slots:
     void restored_track_info()
     {
         const QString picture = temp_.filePath("restored-cover.png");
-        encode({"-f", "lavfi", "-i", "color=c=green:s=8x8", "-frames:v", "1", picture});
+        QImage artwork(8, 8, QImage::Format_RGB32);
+        artwork.fill(Qt::green);
+        QVERIFY(artwork.save(picture));
         const QString tagged = temp_.filePath("809.tagged.mp3");
         encode({"-i", tone_, "-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic",
                 "-metadata", "title=Hyperballad", "-metadata", "artist=Björk", "-metadata", "album=Post",
@@ -4793,7 +4803,7 @@ private slots:
             QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tagged}));
             QVERIFY(manager->add_songs_to_library({plain}));
         }
-        QSettings saved("MusicPlayer", "MusicPlayer");
+        app_settings saved;
         const auto save = [&saved](const QString& path)
         {
             saved.setValue("playback/filePath", path);
@@ -4869,7 +4879,7 @@ private slots:
                 QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
                                                   Q_ARG(playlist_row*, list->child(i % 2)), Q_ARG(int, 0)));
         }
-        QCOMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), other);
+        QCOMPARE(app_settings().value("playback/filePath").toString(), other);
         playlist_window window;
         auto* manager = window.findChild<playlist_manager*>();
         QVERIFY(manager->add_songs_to_playlist(manager->get_all_playlists().first().id, {tone_}));
@@ -4878,7 +4888,7 @@ private slots:
         QSignalSpy progress(controller, &playback_controller::progress_updated);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_tree_item_double_clicked",
                                           Q_ARG(playlist_row*, tree->topLevelItem(0)->child(0)), Q_ARG(int, 0)));
-        QSettings saved("MusicPlayer", "MusicPlayer");
+        app_settings saved;
         QTRY_COMPARE(saved.value("playback/filePath").toString(), tone_);
         QTRY_VERIFY_WITH_TIMEOUT(!progress.isEmpty(), 1000);
         QSignalSpy seek(controller, &playback_controller::seek_completed);
@@ -6181,7 +6191,8 @@ private slots:
             const auto sample = qFromLittleEndian<qint16>(data.constData() + i);
             if (sample == 4096 && negative == 0) ++positive;
             else if (std::abs(sample + 4096) <= (next_rate == 48000 ? 0 : 1)) ++negative;
-            else QVERIFY(sample == 0 && (positive == 0 || negative == 19200 * channels));
+            else QVERIFY2(sample == 0 && (positive == 0 || negative == 19200 * channels),
+                          qPrintable(QString("sample=%1 positive=%2 negative=%3").arg(sample).arg(positive).arg(negative)));
         }
         QCOMPARE(positive, frames * channels);
         QCOMPARE(negative, 19200 * channels);
@@ -6833,42 +6844,45 @@ private slots:
         tree->topLevelItem(0)->child(0)->setSelected(true);
         const auto before = database_snapshot();
 
-        QStringList titles;
+        // macOS 不显示消息框标题，逐项核对用户看到的警告正文。
+        const QString library_error = "音乐库读取失败，没有进行任何修改，请稍后重试。";
+        const QString playlist_error = "歌单读取失败，没有进行任何修改，请稍后重试。";
+        QStringList messages;
         QTimer close_boxes;
         connect(&close_boxes, &QTimer::timeout, &window, [&]
         {
             if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
             {
-                titles.append(box->windowTitle());
+                messages.append(box->text());
                 box->reject();
             }
         });
         close_boxes.start(20);
         QSqlQuery query;
-        const auto attempt = [&](const std::function<void()>& action)
+        const auto attempt = [&](const QString& expected, const std::function<void()>& action)
         {
-            titles.clear();
+            messages.clear();
             QVERIFY(query.exec("ALTER TABLE Songs RENAME COLUMN title TO broken_title"));
             action();
-            QTest::qWait(50);
+            const bool shown = QTest::qWaitFor([&] { return !messages.isEmpty(); }, 3000);
             QVERIFY(query.exec("ALTER TABLE Songs RENAME COLUMN broken_title TO title"));
-            QCOMPARE(titles, QStringList{"读取失败"});
+            QVERIFY(shown);
+            QCOMPARE(messages, QStringList{expected});
             QCOMPARE(database_snapshot(), before);
         };
-        attempt([&] { QMetaObject::invokeMethod(&window, "on_cleanup_invalid_action"); });
+        attempt(library_error, [&] { QMetaObject::invokeMethod(&window, "on_cleanup_invalid_action"); });
         if (QTest::currentTestFailed()) return;
-        attempt([&] { QMetaObject::invokeMethod(&window, "on_remove_songs_action"); });
+        attempt(playlist_error, [&] { QMetaObject::invokeMethod(&window, "on_remove_songs_action"); });
         if (QTest::currentTestFailed()) return;
-        attempt([&]
+        attempt(playlist_error, [&]
         {
             const QPoint target = tree->visualItemRect(tree->topLevelItem(1)).center();
             QMetaObject::invokeMethod(&window, "handle_song_drop", Q_ARG(QPoint, target));
         });
         if (QTest::currentTestFailed()) return;
-        attempt([&]
+        attempt(playlist_error, [&]
         {
             QMetaObject::invokeMethod(&window, "handle_file_drop", Q_ARG(QList<QUrl>, {QUrl::fromLocalFile(tone_)}), Q_ARG(QPoint, QPoint(5, 5)));
-            QTest::qWait(50);
         });
     }
 
@@ -6963,7 +6977,7 @@ private slots:
 
     void invalid_volume_setting()
     {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        app_settings settings;
         settings.setValue("playback/volume", "abc");
         settings.setValue("playback/unmutedVolume", "abc");
         QCOMPARE(playlist_window().findChild<volume_meter*>()->value(), 80);
@@ -7332,7 +7346,7 @@ private slots:
             QSKIP("该用例需要系统托盘服务");
         }
         QApplication::setWindowIcon(QIcon(":/icons/app_icon.svg"));
-        QSettings("MusicPlayer", "MusicPlayer").remove("ui/tray_hint_shown");
+        app_settings().remove("ui/tray_hint_shown");
         const auto visible_balloons = []
         {
             int count = 0;
@@ -7351,7 +7365,7 @@ private slots:
         QVERIFY(!window.close());
         QVERIFY(!window.isVisible());
         QTRY_COMPARE(visible_balloons(), 1);
-        QVERIFY(QSettings("MusicPlayer", "MusicPlayer").value("ui/tray_hint_shown").toBool());
+        QVERIFY(app_settings().value("ui/tray_hint_shown").toBool());
         for (auto* widget : QApplication::topLevelWidgets())
         {
             if (QByteArray(widget->metaObject()->className()) == "QBalloonTip")
@@ -7695,8 +7709,8 @@ private slots:
             QVERIFY(query.exec());
         }
         save_playback_settings(tone_);
-        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "none");
-        QSettings("MusicPlayer", "MusicPlayer").setValue("playback/mode", static_cast<int>(playback_mode::Sequential));
+        app_settings().setValue("library/grouping", "none");
+        app_settings().setValue("playback/mode", static_cast<int>(playback_mode::Sequential));
         playlist_window window;
         auto* library = window.findChild<music_library_view*>();
         auto* controller = window.findChild<playback_controller*>();
@@ -7708,7 +7722,7 @@ private slots:
         QCOMPARE(started.first().first().toString(), tone_);
         QVERIFY(QMetaObject::invokeMethod(&window, "on_next_requested"));
         QCOMPARE(started.size(), 1);
-        QSettings("MusicPlayer", "MusicPlayer").setValue("library/grouping", "artist");
+        app_settings().setValue("library/grouping", "artist");
         QTRY_COMPARE(started.size(), 2);
         QCOMPARE(started.last().first().toString(), second);
         QCOMPARE(library->model()->rowCount(), 0);
@@ -8617,12 +8631,12 @@ private slots:
         QVERIFY(controller->is_media_loaded());
         library->song_paths();
         QCOMPARE(playing_paths(library), QStringList{tone_});
-        QTRY_COMPARE(QSettings("MusicPlayer", "MusicPlayer").value("playback/filePath").toString(), tone_);
+        QTRY_COMPARE(app_settings().value("playback/filePath").toString(), tone_);
 
         QVERIFY(QMetaObject::invokeMethod(&window, "handle_playback_finished"));
         QVERIFY(!window.findChild<lyrics_widget*>()->has_lyrics());
         QCOMPARE(playing_paths(library), QStringList());
-        QTRY_VERIFY(!QSettings("MusicPlayer", "MusicPlayer").contains("playback/filePath"));
+        QTRY_VERIFY(!app_settings().contains("playback/filePath"));
     }
 
     void last_playlist_kept()

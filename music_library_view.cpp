@@ -3,7 +3,7 @@
 #include <QMenu>
 #include <QMap>
 #include <QMessageBox>
-#include <QSettings>
+#include "app_settings.h"
 #include <QShortcut>
 #include <QScrollBar>
 #include <QTimer>
@@ -123,7 +123,7 @@ music_library_view::music_library_view(playlist_manager* manager, QWidget* paren
         if (isVisible()) QToolTip::showText(mapToGlobal(rect().center()), message, this);
     });
     grouping_saves_.setMaxThreadCount(1);
-    const QString saved = QSettings("MusicPlayer", "MusicPlayer").value(kGroupingSettingKey).toString();
+    const QString saved = app_settings().value(kGroupingSettingKey).toString();
     grouping_ = saved == "artist" ? grouping::artist : saved == "album" ? grouping::album : grouping::none;
     update_row_layout();
 }
@@ -136,7 +136,7 @@ void music_library_view::set_grouping(grouping mode)
     }
     grouping_ = mode;
     collapsed_groups_.clear();
-    auto settings = QSharedPointer<QSettings>::create("MusicPlayer", "MusicPlayer");
+    auto settings = QSharedPointer<app_settings>::create();
     const auto value = mode == grouping::artist ? "artist" : mode == grouping::album ? "album" : "none";
     settings->setValue(kGroupingSettingKey, value);
     // 其他视图立即可读，磁盘同步交给后台线程。

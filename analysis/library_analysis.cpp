@@ -7,7 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QSettings>
+#include "../app_settings.h"
 #include <QStandardPaths>
 #include <algorithm>
 #include <memory>
@@ -56,7 +56,7 @@ snapshot read_snapshot(QPromise<snapshot>& promise, const QString& path, bool re
 
 library_analysis::library_analysis(database_manager* db, QObject* parent) : QObject(parent), db_(db)
 {
-    const int saved = QSettings("MusicPlayer", "MusicPlayer").value(mode_key, 0).toInt();
+    const int saved = app_settings().value(mode_key, 0).toInt();
     if (saved >= 0 && saved <= 2) mode_ = static_cast<normalization>(saved);
     QFile profile(":/analysis/ffmpeg.args");
     if (profile.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -88,7 +88,7 @@ void library_analysis::schedule()
 void library_analysis::set_mode(normalization mode)
 {
     mode_ = mode;
-    QSettings("MusicPlayer", "MusicPlayer").setValue(mode_key, static_cast<int>(mode));
+    app_settings().setValue(mode_key, static_cast<int>(mode));
     if (mode == normalization::off && !review_) cancel();
     else if (!busy_ && groups_.isEmpty()) start(false);
     emit updated();

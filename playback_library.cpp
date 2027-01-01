@@ -3,7 +3,7 @@
 #include "playlist_manager.h"
 #include "library_repository.h"
 
-#include <QSettings>
+#include "app_settings.h"
 #include <QSqlDatabase>
 #include <QtConcurrentRun>
 #include <utility>
@@ -50,7 +50,7 @@ void playback_library::set_review(bool on)
 
 void playback_library::request()
 {
-    const auto saved = QSettings("MusicPlayer", "MusicPlayer").value("library/grouping").toString();
+    const auto saved = app_settings().value("library/grouping").toString();
     const auto mode = saved == "artist" ? library_grouping::artist :
                       saved == "album" ? library_grouping::album : library_grouping::none;
     pending_ = true;

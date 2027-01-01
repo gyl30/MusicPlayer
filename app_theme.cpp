@@ -1,7 +1,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QFont>
-#include <QSettings>
+#include "app_settings.h"
 #include <array>
 
 #include "app_theme.h"
@@ -41,7 +41,7 @@ app_theme current_theme() { return static_cast<app_theme>(qApp->property(kThemeP
 
 app_theme saved_theme()
 {
-    const QSettings settings("MusicPlayer", "MusicPlayer");
+    const app_settings settings;
     // 旧版本只保存是否使用暗色。
     const auto fallback = settings.value("appearance/dark", false).toBool() ? app_theme::dark : app_theme::light;
     return theme_from_name(settings.value(kThemeSetting).toString(), fallback);
@@ -60,14 +60,14 @@ void apply_app_theme(app_theme theme)
     QApplication::setFont(font);
     qApp->setProperty(kThemeProperty, static_cast<int>(theme));
     qApp->setStyleSheet(QString::fromUtf8(style.readAll()));
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
     settings.setValue(kThemeSetting, entry.name);
     if (theme != app_theme::dark) settings.setValue(kLightThemeSetting, entry.name);
 }
 
 void apply_system_theme(bool dark)
 {
-    QSettings settings("MusicPlayer", "MusicPlayer");
+    app_settings settings;
     if (settings.value(kSystemDarkSetting, false).toBool() == dark) return;
 
     auto target = app_theme::dark;
