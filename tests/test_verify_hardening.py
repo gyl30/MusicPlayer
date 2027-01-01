@@ -10,6 +10,7 @@ class HardeningTests(unittest.TestCase):
   GNU_RELRO  0x003000 0x004000 0x004000 0x00200 0x00200 R   0x1
   0x6ffffffb (FLAGS_1) Flags: NOW PIE"""
         self.assertTrue(all(elf(report).values()))
+        self.assertTrue(all(elf(report.replace("RW  0x10", "RW  0")).values()))
         for token in ("GNU_RELRO", "NOW", "PIE", "RW"):
             with self.subTest(token=token):
                 self.assertFalse(all(elf(report.replace(token, "RWE")).values()))

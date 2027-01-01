@@ -1,5 +1,3 @@
-"""检查当前平台的发布程序。Qt 与 Slint 共用同一套验收条件。"""
-
 import os
 from pathlib import Path
 import re
@@ -10,7 +8,7 @@ import sys
 def elf(report):
     return {
         "PIE": re.search(r"Type:\s+DYN\b", report) and re.search(r"\(FLAGS_1\).*\bPIE\b", report),
-        "NX stack": re.search(r"^\s*GNU_STACK\s+.*\sRW\s+0x", report, re.MULTILINE),
+        "NX stack": re.search(r"^\s*GNU_STACK\s+.*\sRW\s+\S+$", report, re.MULTILINE),
         "RELRO": re.search(r"^\s*GNU_RELRO\s", report, re.MULTILINE),
         "BIND_NOW": re.search(r"\(FLAGS(?:_1)?\).*\b(?:BIND_NOW|NOW)\b|\(BIND_NOW\)", report),
     }
