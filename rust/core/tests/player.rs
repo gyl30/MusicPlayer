@@ -809,14 +809,20 @@ fn library_play_uses_first_membership_without_switching_pages() {
 #[ignore = "需要可用的音频输出设备"]
 fn automatic_skip_keeps_the_missing_file_notice() {
     let dir = tempdir().unwrap();
-    let files = ["missing.wav", "next.wav"].map(|name| dir.path().join(name));
+    let drive = dir.path().join("音乐盘");
+    fs::create_dir(&drive).unwrap();
+    let files = [drive.join("missing.wav"), dir.path().join("next.wav")];
     for file in &files {
         silence(file);
     }
     let player = Player::open(dir.path(), "skip").unwrap();
     player.send(Import(files.to_vec()));
-    let state = until(&player, |s| s.tracks.len() == 2);
-    fs::remove_file(&files[0]).unwrap();
+    until(&player, |s| !s.scanning && s.tracks.len() == 2);
+    fs::rename(drive, dir.path().join("离线")).unwrap();
+    player.send(RefreshFolders);
+    let state = until(&player, |s| s.status.contains("已刷新音乐库"));
+    assert_eq!(state.tracks.len(), 2);
+    assert_eq!(state.tracks[0].path, files[0].to_str().unwrap());
     player.send(Play(state.tracks[0].id));
     let next = until(&player, |s| s.playback == Playback::Playing);
     assert_eq!(next.current.unwrap().id, state.tracks[1].id);
