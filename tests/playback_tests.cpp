@@ -151,6 +151,13 @@ private:
         return best;
     }
 
+    static bool save_picture(const QString& path, Qt::GlobalColor color)
+    {
+        QImage image(16, 16, QImage::Format_RGB32);
+        image.fill(color);
+        return image.save(path);
+    }
+
     void encode(const QStringList& arguments)
     {
         QProcess process;
@@ -550,6 +557,23 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
         QStringList measured;
         for (const auto& batch : std::as_const(changed)) measured += batch.first().toStringList();
+        QProcess muxers;
+        muxers.start(QStandardPaths::findExecutable("ffmpeg"), {"-hide_banner", "-muxers"});
+        QVERIFY(muxers.waitForFinished(5000));
+        QCOMPARE(muxers.exitCode(), 0);
+        const auto formats = muxers.readAllStandardOutput();
+        QVERIFY(formats.contains("wav"));
+        if (!formats.contains("chromaprint"))
+        {
+            QVERIFY(measured.isEmpty());
+            QVERIFY(analysis->cache().isEmpty());
+            QVERIFY(analysis->groups().isEmpty());
+            QVERIFY(finished.first().at(1).toString().contains("失败 2 首"));
+            QVERIFY(finished.first().at(1).toString().contains("Chromaprint"));
+            QCOMPARE(manager.get_playlist_by_id(first).songs.size(), 2);
+            QCOMPARE(manager.get_playlist_by_id(second).songs.size(), 1);
+            return;
+        }
         QCOMPARE(measured.size(), 2);
         QCOMPARE(analysis->cache().size(), 2);
         QCOMPARE(analysis->groups().size(), 1);
@@ -1072,8 +1096,10 @@ private slots:
         music_library_view view(&manager);
         view.show();
         auto* model = static_cast<music_library_model*>(view.model());
-        const auto path = root + "/Disc1/歌曲.wav";
-        QTRY_VERIFY(model->find_song(path).isValid());
+        const auto path = QFileInfo(root + "/Disc1/歌曲.wav").canonicalFilePath();
+        QVERIFY(!path.isEmpty());
+        QCOMPARE(manager.get_library_songs().first().song.file_path, path);
+        QTRY_VERIFY_WITH_TIMEOUT(model->find_song(path).isValid(), 3000);
         QTRY_VERIFY(model->find_song(path).data(Qt::ToolTipRole).toString().contains(path));
         QTRY_VERIFY(model->find_song(path).siblingAtColumn(1).data().toString() != "失效");
         view.setCurrentIndex(model->find_song(path));
@@ -1713,10 +1739,10 @@ private slots:
     void short_song_queries()
     {
         music_library_model model(nullptr);
-        const Song first{"/first", "a.wav", 1000, "9 Y9 AX9", "ΟΣ", "🎵"};
+        const Song first{"/first", "a.wav", 1000, "9 Y9 AX9", "ΟΣ", "🎵LIVE"};
         const Song other{"/other", "b.wav", 1000, "AX0 Y9", "ΟΑ", "🎶"};
         model.load({{first, {}, 1}, {other, {}, 2}}, library_grouping::none, false);
-        for (const auto& query : QStringList{"x9", "ax9", "ος", "🎵"})
+        for (const auto& query : QStringList{"x9", "ax9", "ος", "🎵", "🎵Live"})
         {
             model.filter(query);
             QCOMPARE(model.rowCount(), 1);
@@ -4787,10 +4813,8 @@ private slots:
 
     void restored_track_info()
     {
-        const QString picture = temp_.filePath("restored-cover.png");
-        QImage artwork(8, 8, QImage::Format_RGB32);
-        artwork.fill(Qt::green);
-        QVERIFY(artwork.save(picture));
+        const QString picture = temp_.filePath("restored-cover.jpg");
+        QVERIFY(save_picture(picture, Qt::green));
         const QString tagged = temp_.filePath("809.tagged.mp3");
         encode({"-i", tone_, "-i", picture, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic",
                 "-metadata", "title=Hyperballad", "-metadata", "artist=Björk", "-metadata", "album=Post",
@@ -5050,16 +5074,16 @@ private slots:
         QVERIFY(cover.isEmpty());
 
         // 目录图片按 cover、folder、front、album 的顺序选用，文件名不区分大小写。
-        encode({"-f", "lavfi", "-i", "color=c=blue:s=8x8", "-frames:v", "1", dir.filePath("Folder.JPG")});
+        QVERIFY(save_picture(dir.filePath("Folder.JPG"), Qt::blue));
         load_cover(audio);
         QCOMPARE(cover, read(dir.filePath("Folder.JPG")));
-        encode({"-f", "lavfi", "-i", "color=c=red:s=8x8", "-frames:v", "1", dir.filePath("cover.png")});
+        QVERIFY(save_picture(dir.filePath("cover.png"), Qt::red));
         load_cover(audio);
         QCOMPARE(cover, read(dir.filePath("cover.png")));
 
         // 内嵌封面优先于目录图片。
-        const QString picture = temp_.filePath("embedded-cover.png");
-        encode({"-f", "lavfi", "-i", "color=c=green:s=8x8", "-frames:v", "1", picture});
+        const QString picture = temp_.filePath("embedded-cover.jpg");
+        QVERIFY(save_picture(picture, Qt::green));
         const QString embedded = dir.filePath("embedded.mp3");
         encode({"-i", tone_, "-i", picture, "-t", "1", "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic", embedded});
         load_cover(embedded);
@@ -5837,8 +5861,8 @@ private slots:
     void decoder_open_failure_log()
     {
         // 没有音频流的文件以前只提示“无法打开音频文件”，日志里看不出失败在哪一步。
-        const QString image = temp_.filePath("no-audio.png");
-        encode({"-f", "lavfi", "-i", "color=c=red:s=16x16", "-frames:v", "1", image});
+        const QString image = temp_.filePath("no-audio.jpg");
+        QVERIFY(save_picture(image, Qt::red));
         std::ostringstream output;
         auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(output);
         auto& sinks = spdlog::default_logger()->sinks();

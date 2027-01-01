@@ -1,5 +1,7 @@
 #include <QByteArray>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QString>
 #include <QtGlobal>
 #include <cstdarg>
@@ -16,7 +18,7 @@ extern "C"
 #include <libavutil/log.h>
 }
 
-static void init_default_log(const spdlog::filename_t& filename);
+static void init_default_log(const QString& path);
 static void set_log_level();
 static uint32_t get_log_file_size();
 static uint32_t get_log_file_count();
@@ -25,12 +27,7 @@ static void forward_ffmpeg_message(void* avcl, int level, const char* format, va
 
 void init_log(const QString& filename)
 {
-#ifdef SPDLOG_WCHAR_FILENAMES
-    init_default_log(filename.toStdWString());
-#else
-    init_default_log(QFile::encodeName(filename).toStdString());
-#endif
-
+    init_default_log(filename);
     set_log_level();
     // Qt 与 FFmpeg 默认只写 stderr，图形界面启动时会丢失，统一写入日志文件。
     qInstallMessageHandler(forward_qt_message);
@@ -62,20 +59,32 @@ void shutdown_log()
     spdlog::shutdown();
 }
 
-static void init_default_log(const spdlog::filename_t& filename)
+static void init_default_log(const QString& path)
 {
     uint32_t file_size = get_log_file_size();
     uint32_t file_count = get_log_file_count();
     std::vector<spdlog::sink_ptr> sinks;
     sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
     std::string file_error;
-    try
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
     {
-        sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filename, file_size, file_count));
+        file_error = "无法创建日志目录";
     }
-    catch (const spdlog::spdlog_ex& e)
+    else
     {
-        file_error = e.what();
+#ifdef SPDLOG_WCHAR_FILENAMES
+        const auto filename = path.toStdWString();
+#else
+        const auto filename = QFile::encodeName(path).toStdString();
+#endif
+        try
+        {
+            sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(filename, file_size, file_count));
+        }
+        catch (const spdlog::spdlog_ex& e)
+        {
+            file_error = e.what();
+        }
     }
     auto logger = std::make_shared<spdlog::logger>("", begin(sinks), end(sinks));
     spdlog::set_default_logger(logger);
